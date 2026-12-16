@@ -384,11 +384,105 @@ async def test_export_visual_qa_pass_audits_rendered_pdf(tmp_path: Any) -> None:
             job_id="job_vqa",
             target_lang="zh",
         )
-        summary = await run_decision_visual_qa_pass(ctx, provider, pdf_path)  # type: ignore[arg-type]
+        out_path, summary = await run_decision_visual_qa_pass(ctx, provider, pdf_path)  # type: ignore[arg-type]
+        assert out_path == pdf_path
         assert summary is not None
         assert summary["pages_audited"] == 1
         assert summary["rejected_pages"] == []
+        assert summary["heal_attempted"] is False
         stored = ledger.get_job_metadata_value("job_vqa", "decision_visual_qa")
         assert isinstance(stored, dict) and stored["pages_audited"] == 1
+    finally:
+        ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_export_visual_qa_closed_loop_auto_heal_recovers_rejected_page(tmp_path: Any) -> None:
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import pikepdf
+
+    from ubt.core.config import UBTConfig
+    from ubt.core.engine.ledger import SQLiteJobLedger
+    from ubt.core.engine.stages.export_gates import run_decision_visual_qa_pass
+    from ubt.core.ir.models import BookManifest, ChapterMeta
+
+    pdf_path = Path(tmp_path) / "out.pdf"
+    healed_path = Path(tmp_path) / "out_healed.pdf"
+    for p in (pdf_path, healed_path):
+        with pikepdf.new() as pdf:
+            pdf.add_blank_page(page_size=(595, 842))
+            pdf.save(p)
+
+    ledger = SQLiteJobLedger(Path(tmp_path) / "job.sqlite")
+    try:
+        manifest = BookManifest(
+            doc_id="doc_vqa_heal",
+            title="VQA Heal",
+            source_path=str(pdf_path),
+            chapters=[ChapterMeta(chapter_id="c1", title="C1", spine_index=1)],
+        )
+        ledger.init_job_from_manifest("job_vqa_heal", manifest)
+
+        call_num = 0
+
+        async def fake_post(
+            url: str, headers: dict[str, str], payload: dict[str, Any]
+        ) -> dict[str, Any]:
+            nonlocal call_num
+            call_num += 1
+            if call_num == 1:
+                return {
+                    "answers": {
+                        "text_overlap": {"type": "noul", "noul": 0.92},
+                        "formula_collision": {"type": "noul", "noul": 0.05},
+                        "content_clipped": {"type": "noul", "noul": 0.05},
+                        "table_broken": {"type": "noul", "noul": 0.02},
+                        "untranslated_prose": {"type": "noul", "noul": 0.01},
+                        "unreadable_font": {"type": "noul", "noul": 0.02},
+                        "publishability": {"type": "score", "score": 0.8, "confidence": 0.90},
+                    }
+                }
+            return {
+                "answers": {
+                    "text_overlap": {"type": "noul", "noul": 0.04},
+                    "formula_collision": {"type": "noul", "noul": 0.02},
+                    "content_clipped": {"type": "noul", "noul": 0.02},
+                    "table_broken": {"type": "noul", "noul": 0.01},
+                    "untranslated_prose": {"type": "noul", "noul": 0.01},
+                    "unreadable_font": {"type": "noul", "noul": 0.02},
+                    "publishability": {"type": "score", "score": 2.9, "confidence": 0.96},
+                }
+            }
+
+        heal_calls: list[tuple[list[int], dict[int, list[str]]]] = []
+
+        async def fake_heal(pages: list[int], defects: dict[int, list[str]]) -> Path:
+            heal_calls.append((pages, defects))
+            return healed_path
+
+        provider = GeminiDecisionProvider(api_key="k", post_fn=fake_post)
+        ctx = SimpleNamespace(
+            config=UBTConfig(decision_enabled=True, decision_visual_qa_enabled=True),
+            ledger=ledger,
+            job_id="job_vqa_heal",
+            target_lang="zh",
+        )
+        final_path, summary = await run_decision_visual_qa_pass(
+            ctx,  # type: ignore[arg-type]
+            provider,
+            pdf_path,
+            heal_fn=fake_heal,
+        )
+        assert final_path == healed_path
+        assert len(heal_calls) == 1
+        assert heal_calls[0][0] == [1]
+        assert "text_overlap" in heal_calls[0][1][1]
+        assert summary is not None
+        assert summary["heal_attempted"] is True
+        assert summary["before_rejected_pages"] == [1]
+        assert summary["rejected_pages"] == []
+        assert summary["healed_pages"] == [1]
     finally:
         ledger.close()

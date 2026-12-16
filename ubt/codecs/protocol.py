@@ -106,6 +106,12 @@ class OverflowItem:
     target_char_budget: int
     applied_font_scale: float
     clipped: bool
+    #: HarfBuzz-measured shaped paragraph height vs available box height (pt).
+    measured_height_pt: float = 0.0
+    available_height_pt: float = 0.0
+    #: HarfBuzz-measured total shaped glyph advance width vs available box capacity (pt).
+    measured_advance_pt: float = 0.0
+    available_advance_pt: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)

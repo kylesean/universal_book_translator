@@ -691,6 +691,10 @@ def map_iterated_items(
             restored,
             pdf_path.name if pdf_path is not None else "document",
         )
+    if pdf_path is not None:
+        from ubt.adapters.pdf.tagged_pdf import enrich_blocks_from_tagged_pdf
+
+        enrich_blocks_from_tagged_pdf(pdf_path, typed)
     return typed
 
 

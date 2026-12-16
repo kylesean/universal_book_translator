@@ -940,7 +940,7 @@ class TranslationMemory:
         source_text: str,
         *,
         fuzzy_threshold: float = 0.85,
-        semantic_threshold: float = 0.72,
+        semantic_threshold: float = 0.65,
         top_k: int = 3,
         context_hash: str = "",
         domain: str | None = None,

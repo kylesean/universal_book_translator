@@ -797,7 +797,35 @@ async def run_export_stage(
     rendered_path, artifact_report_path, gate = await _run_artifact_gate(
         ctx, adapter, final_blocks, rendered_path, render, claims_finality=owning_run
     )
-    await run_decision_visual_qa_pass(ctx, services.decision_provider, rendered_path)
+
+    async def _visual_qa_heal(
+        rejected_pages: list[int], defects_by_page: dict[int, list[str]]
+    ) -> Path:
+        """Closed-loop visual auto-heal callback invoked when Visual QA rejects pages."""
+        if hasattr(manifest, "metadata") and isinstance(manifest.metadata, dict):
+            manifest.metadata["visual_qa_heal_pages"] = list(rejected_pages)
+            manifest.metadata["visual_qa_heal_defects"] = defects_by_page
+        # Enable aggressive layout auto-heal on adapters that expose it and re-render.
+        if hasattr(adapter, "enable_layout_auto_heal"):
+            adapter.enable_layout_auto_heal = True
+        if hasattr(adapter, "layout_auto_heal_max_passes"):
+            adapter.layout_auto_heal_max_passes = max(
+                2, int(getattr(adapter, "layout_auto_heal_max_passes", 2))
+            )
+        return await adapter.render_blocks(
+            manifest,
+            final_blocks,
+            target_lang,
+            rendered_path,
+            bilingual_mode=render.bilingual_mode,
+        )
+
+    rendered_path, _visual_qa_summary = await run_decision_visual_qa_pass(
+        ctx,
+        services.decision_provider,
+        rendered_path,
+        heal_fn=_visual_qa_heal,
+    )
 
     # Page geometry: what the renderer measured off the source and what it
     # actually delivered, per page. Persisted because this fact existed only

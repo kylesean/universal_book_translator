@@ -555,15 +555,24 @@ def typeset_paragraph(
     overflow: OverflowItem | None = None
     if actual_h > max_h + 1.5:
         ratio = actual_h / max(1.0, max_h)
+        measured_adv = sum(adv for line in best_lines for _, adv in line)
+        max_fitting_lines = max(1, int(max_h / max(1.0, best_leading)))
+        avail_adv = max(1.0, box_w * max_fitting_lines)
+        adv_ratio = measured_adv / avail_adv
+        effective_ratio = max(ratio, adv_ratio)
         plain_len = len(re.sub(r"</?[a-z]\d+/?\s*>", "", marked_text).strip())
-        char_budget = max(8, int(plain_len / ratio * 0.92))
+        char_budget = max(8, int(plain_len / effective_ratio * 0.92))
         overflow = OverflowItem(
             unit_id=unit_id,
             page_no=page_no,
-            overflow_ratio=round(ratio, 3),
+            overflow_ratio=round(effective_ratio, 3),
             target_char_budget=char_budget,
             applied_font_scale=round(best_scale, 3),
             clipped=True,
+            measured_height_pt=round(actual_h, 2),
+            available_height_pt=round(max_h, 2),
+            measured_advance_pt=round(measured_adv, 2),
+            available_advance_pt=round(avail_adv, 2),
         )
 
     return TypesetParagraph(

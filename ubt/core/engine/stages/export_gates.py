@@ -426,15 +426,20 @@ async def run_decision_visual_qa_pass(
     decision_provider: Any | None,
     rendered_path: Path,
     *,
+    heal_fn: Any | None = None,
+    max_heal_passes: int = 1,
     max_pages: int = 8,
     dpi: int = 120,
-) -> dict[str, Any] | None:
-    """Run multimodal Decision Model Visual QA over sampled rendered PDF pages.
+) -> tuple[Path, dict[str, Any] | None]:
+    """Closed-loop multimodal Decision Model Visual QA & auto-heal over rendered PDF pages.
 
-    Rasterizes up to ``max_pages`` evenly spaced pages via PyMuPDF (keeping
-    ``ubt.core`` free of ``ubt.adapters`` imports) and evaluates them in a
-    batched zero-output-token pass. Persists calibrated page verdicts to
-    ``job_meta["decision_visual_qa"]``. Non-fatal by design.
+    1. Rasterizes up to ``max_pages`` evenly spaced pages via PyMuPDF (keeping
+       ``ubt.core`` free of ``ubt.adapters`` imports) and evaluates them in a
+       single batched zero-output-token pass.
+    2. When ``rejected_pages`` are detected and ``heal_fn`` is supplied, runs a
+       bounded visual auto-heal re-render pass (``max_heal_passes``, default 1)
+       and re-audits the exact rejected pages to verify recovery.
+    3. Persists calibrated before/after page verdicts to ``job_meta["decision_visual_qa"]``.
     """
     if (
         decision_provider is None
@@ -442,21 +447,25 @@ async def run_decision_visual_qa_pass(
         or rendered_path.suffix.lower() != ".pdf"
         or not rendered_path.exists()
     ):
-        return None
+        return rendered_path, None
     try:
         import pymupdf
 
         from ubt.core.decision.models import CalibratedGate
         from ubt.core.decision.visual_qa import PageImageInput, evaluate_rendered_pages
 
-        def _render_samples() -> list[PageImageInput]:
+        def _render_pages(
+            pdf_path: Path, explicit_pages: list[int] | None = None
+        ) -> list[PageImageInput]:
             fitz_mod: Any = pymupdf
             inputs: list[PageImageInput] = []
-            with fitz_mod.open(str(rendered_path)) as doc:
+            with fitz_mod.open(str(pdf_path)) as doc:
                 total = len(doc)
                 if total <= 0:
                     return []
-                if total <= max_pages:
+                if explicit_pages is not None:
+                    indices = [p - 1 for p in explicit_pages if 1 <= p <= total]
+                elif total <= max_pages:
                     indices = list(range(total))
                 else:
                     step = max(1, total // max_pages)
@@ -474,20 +483,57 @@ async def run_decision_visual_qa_pass(
                     )
             return inputs
 
-        page_inputs = await asyncio.to_thread(_render_samples)
+        page_inputs = await asyncio.to_thread(_render_pages, rendered_path, None)
         if not page_inputs:
-            return None
+            return rendered_path, None
         gate = CalibratedGate(
             high_threshold=float(ctx.config.decision_high_threshold),
             low_threshold=float(ctx.config.decision_low_threshold),
         )
         results = await evaluate_rendered_pages(decision_provider, page_inputs, gate=gate)
+        before_rejected = [r.page_no for r in results if r.verdict.value == "reject"]
+        heal_attempted = False
+        healed_pages: list[int] = []
+        active_path = rendered_path
+
+        if before_rejected and heal_fn is not None and max_heal_passes >= 1:
+            heal_attempted = True
+            defects_by_page = {
+                r.page_no: list(r.flagged_defects) for r in results if r.page_no in before_rejected
+            }
+            logger.info(
+                "Decision Visual QA triggering closed-loop auto-heal for job %s on page(s) %s (%s)",
+                ctx.job_id,
+                before_rejected,
+                defects_by_page,
+            )
+            new_path = await heal_fn(before_rejected, defects_by_page)
+            if isinstance(new_path, Path) and new_path.exists():
+                active_path = new_path
+                recheck_inputs = await asyncio.to_thread(
+                    _render_pages, active_path, before_rejected
+                )
+                if recheck_inputs:
+                    recheck_results = await evaluate_rendered_pages(
+                        decision_provider, recheck_inputs, gate=gate
+                    )
+                    by_page = {r.page_no: r for r in results}
+                    for r in recheck_results:
+                        by_page[r.page_no] = r
+                        if r.verdict.value != "reject":
+                            healed_pages.append(r.page_no)
+                    results = [by_page[p] for p in sorted(by_page)]
+
+        after_rejected = [r.page_no for r in results if r.verdict.value == "reject"]
         summary: dict[str, Any] = {
             "backend": getattr(decision_provider, "backend", "unknown"),
             "model": getattr(decision_provider, "model", ""),
             "pages_audited": len(results),
-            "rejected_pages": [r.page_no for r in results if r.verdict.value == "reject"],
+            "before_rejected_pages": before_rejected,
+            "rejected_pages": after_rejected,
             "uncertain_pages": [r.page_no for r in results if r.verdict.value == "uncertain"],
+            "heal_attempted": heal_attempted,
+            "healed_pages": healed_pages,
             "pages": [r.model_dump(mode="json") for r in results],
         }
         await asyncio.to_thread(
@@ -496,13 +542,20 @@ async def run_decision_visual_qa_pass(
             "decision_visual_qa",
             summary,
         )
-        if summary["rejected_pages"]:
+        if after_rejected:
             logger.warning(
-                "Decision Visual QA flagged rejected page(s) %s for job %s",
-                summary["rejected_pages"],
+                "Decision Visual QA still flagged rejected page(s) %s for job %s (healed=%s)",
+                after_rejected,
+                ctx.job_id,
+                healed_pages,
+            )
+        elif healed_pages:
+            logger.info(
+                "Decision Visual QA closed-loop auto-heal recovered page(s) %s for job %s",
+                healed_pages,
                 ctx.job_id,
             )
-        return summary
+        return active_path, summary
     except (JobInterruptedError, LedgerWriterLeaseLostError, BudgetExceededError):
         raise
     except Exception as exc:  # noqa: BLE001
@@ -511,7 +564,7 @@ async def run_decision_visual_qa_pass(
             ctx.job_id,
             exc,
         )
-        return None
+        return rendered_path, None
 
 
 async def _persist_crashed_gate_report(

@@ -15,6 +15,7 @@ from ubt.adapters.pdf.docling_adapter import ScanPDFToTypstCodec
 from ubt.adapters.pdf.encryption import reject_encrypted_pdf
 from ubt.adapters.pdf.native_adapter import NativePDFAdapter
 from ubt.adapters.pdf.pdf_profiler import inspect_pdf_profile
+from ubt.adapters.pdf.vlm_pdf_adapter import VlmPdfAdapter
 from ubt.codecs.registry import CODEC_SUFFIXES
 from ubt.core.exceptions import (
     DocumentParseError,
@@ -138,6 +139,7 @@ _PDF_ENGINE_REGISTRY.update(
     {
         "docling": ScanPDFToTypstCodec,
         "native": NativePDFAdapter,
+        "vlm": VlmPdfAdapter,
     }
 )
 

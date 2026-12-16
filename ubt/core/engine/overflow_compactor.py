@@ -14,9 +14,31 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 
 from ubt.codecs.protocol import OverflowItem, TranslationUnit
+from ubt.core.cjk_ranges import is_cjk_char
 from ubt.core.validators.inline_tags import strip_inline_tags, validate_inline_tags
 
 CompleteFn = Callable[[str, str], Awaitable[str]]
+
+
+def estimate_visual_width_em(text: str) -> float:
+    """Estimate typographic horizontal advance in ``em`` units (CJK≈1.0em, Latin≈0.52em).
+
+    Used alongside HarfBuzz-measured point budgets from :class:`OverflowItem` so
+    compaction checks verify real visual width reduction rather than raw codepoint
+    length (replacing 4 ASCII letters with 3 CJK ideographs is visually wider!).
+    """
+    plain = strip_inline_tags(text).strip()
+    total = 0.0
+    for ch in plain:
+        if ch.isspace():
+            total += 0.28
+        elif is_cjk_char(ch) or "\u3000" <= ch <= "\u303f" or "\uff00" <= ch <= "\uffef":
+            total += 1.0
+        elif ch.isupper():
+            total += 0.64
+        else:
+            total += 0.52
+    return round(total, 2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,10 +68,29 @@ def build_compaction_prompt(
         "translation with no commentary."
     )
     pct_over = max(5, int(round((overflow.overflow_ratio - 1.0) * 100)))
+    target_cut_pct = max(
+        8, min(60, int(round((1.0 - 1.0 / max(1.05, overflow.overflow_ratio)) * 100)) + 4)
+    )
+    metric_lines: list[str] = [
+        f"Overflow: +{pct_over}% beyond source box capacity "
+        f"(font already scaled to {int(round(overflow.applied_font_scale * 100))}%).",
+        f"Required visual-width reduction: trim by at least ~{target_cut_pct}%.",
+    ]
+    if overflow.measured_advance_pt > 0 and overflow.available_advance_pt > 0:
+        metric_lines.append(
+            f"HarfBuzz shaped advance: {overflow.measured_advance_pt:.1f}pt vs "
+            f"{overflow.available_advance_pt:.1f}pt available box capacity."
+        )
+    if overflow.measured_height_pt > 0 and overflow.available_height_pt > 0:
+        metric_lines.append(
+            f"Measured paragraph height: {overflow.measured_height_pt:.1f}pt vs "
+            f"{overflow.available_height_pt:.1f}pt box height."
+        )
+    metric_lines.append(
+        f"Target length budget: <= {overflow.target_char_budget} characters (excluding tags)."
+    )
     user = (
-        f"Target language: {target_lang}\n"
-        f"Overflow: +{pct_over}% taller than source column box.\n"
-        f"Target length budget: <= {overflow.target_char_budget} characters (excluding tags).\n\n"
+        f"Target language: {target_lang}\n" + "\n".join(metric_lines) + "\n\n"
         f"Source:\n{source_marked}\n\n"
         f"Current translation (too long):\n{current_target}\n\n"
         "Concise revised translation:"
@@ -107,9 +148,7 @@ async def compact_overflowing_units(
         check = validate_inline_tags(unit.source_marked, revised)
         if not check.valid:
             return ov.unit_id, None, "tag"
-        if len(strip_inline_tags(check.normalized_text).strip()) >= len(
-            strip_inline_tags(cur).strip()
-        ):
+        if estimate_visual_width_em(check.normalized_text) >= estimate_visual_width_em(cur):
             return ov.unit_id, None, "length"
         return ov.unit_id, check.normalized_text, "ok"
 

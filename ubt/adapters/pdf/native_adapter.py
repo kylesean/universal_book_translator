@@ -215,12 +215,15 @@ class NativePDFAdapter(BasePDFEngineAdapter):
         for u in units:
             by_chap.setdefault(u.chapter_id, []).append(u)
 
+        from ubt.adapters.pdf.tagged_pdf import enrich_blocks_from_tagged_pdf
+
         spine = 0
         for chap_idx, (chap_id, chap_units) in enumerate(by_chap.items()):
             blocks: list[IRBlock] = []
             for u in chap_units:
                 blocks.append(_unit_to_ir_block(u, spine))
                 spine += 1
+            await asyncio.to_thread(enrich_blocks_from_tagged_pdf, input_path, blocks)
             yield ChapterIR(
                 doc_id=doc_id,
                 chapter_id=chap_id,

@@ -74,6 +74,8 @@ class AdapterRuntimeConfig:
     pdf_optimize_profile: str = "lossless"
     #: Whether wide tables in single-column pages may flip to dedicated landscape pages.
     allow_landscape_tables: bool | None = None
+    #: Optional 2026-12 compact VLM OCR profile (``ovisocr2``, ``paddleocr-vl-1.6``, ``glm-ocr``, ...).
+    ocr_vlm_profile: str | None = None
 
 
 def adapter_runtime_config(config: Any) -> AdapterRuntimeConfig:
@@ -101,6 +103,7 @@ def adapter_runtime_config(config: Any) -> AdapterRuntimeConfig:
         enable_pdf_optimization=config.enable_pdf_optimization,
         pdf_optimize_profile=config.pdf_optimize_profile,
         allow_landscape_tables=getattr(config, "allow_landscape_tables", None),
+        ocr_vlm_profile=getattr(config, "ocr_vlm_profile", None),
     )
 
 

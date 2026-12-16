@@ -298,6 +298,12 @@ class DraftRuntime:
     active_fast_pass: FastPassFilter
     counters: dict[str, int]
     flusher: CheckpointBatchFlusher
+    #: Optional zero-output-token calibrated Decision Model provider.
+    decision_provider: Any | None = None
+    #: Per-batch calibrated routing assignments populated by ``resolve_blocks_with_decision``.
+    decision_assignments: dict[str, Any] = field(default_factory=dict)
+    #: Per-batch disambiguated glossary table when polysemous terms are resolved.
+    disambiguated_glossary: list[dict[str, Any]] | None = None
     # Job-level fail-fast circuit. A non-retryable provider error
     # (401/402/400 — bad credential, no credit, malformed) recurs on every
     # block, so without a breaker a whole book's worth of blocks each burns the
@@ -330,6 +336,9 @@ class DraftPolicy:
     dynamic_routing_enabled: bool = False
     dynamic_scheduler: Any | None = None
     enable_coreference_hints: bool = False
+    tm_semantic_enabled: bool = True
+    decision_enabled: bool = False
+    decision_routing_enabled: bool = False
 
 
 def _routing_scheduler(policy: Any) -> Any | None:
@@ -349,6 +358,91 @@ def _routing_scheduler(policy: Any) -> Any | None:
         return None
     scheduler: Any | None = getattr(policy, "dynamic_scheduler", None)
     return scheduler
+
+
+def _split_polysemous_candidates(entry: dict[str, Any]) -> tuple[str, ...]:
+    """Extract distinct candidate target renderings for a polysemous glossary entry."""
+    primary = str(entry.get("translation") or entry.get("target") or "").strip()
+    cands: list[str] = []
+    seen: set[str] = set()
+    for raw in (primary, *(str(v) for v in entry.get("inflected_variants") or ())):
+        for piece in re.split(r"\s*[/|;；]\s*", raw):
+            clean = piece.strip()
+            if clean and clean.lower() not in seen:
+                seen.add(clean.lower())
+                cands.append(clean)
+    return tuple(cands)
+
+
+async def disambiguate_batch_glossary(
+    blocks: Sequence[IRBlock],
+    glossary_dicts: Sequence[dict[str, Any]],
+    decision_provider: Any | None,
+) -> list[dict[str, Any]]:
+    """Resolve polysemous glossary entries for one batch in a single Decision Model call.
+
+    Returns a shallow copy of ``glossary_dicts`` with ambiguous terms pinned to
+    their contextually selected target rendering. Non-fatal on provider errors.
+    """
+    if decision_provider is None or not glossary_dicts or not blocks:
+        return list(glossary_dicts)
+
+    from ubt.core.decision.triage import PolysemousTermCandidate, disambiguate_polysemous_terms
+    from ubt.core.memory.cjk_matcher import term_appears_in_text
+
+    chapter_text = "\n".join(b.source_text.strip() for b in blocks if b.source_text.strip())
+    if not chapter_text:
+        return list(glossary_dicts)
+
+    candidates: list[PolysemousTermCandidate] = []
+    entry_index_by_id: dict[str, int] = {}
+    for idx, entry in enumerate(glossary_dicts):
+        src = str(entry.get("source") or "").strip()
+        if not src:
+            continue
+        targets = _split_polysemous_candidates(entry)
+        if len(targets) < 2:
+            continue
+        if not term_appears_in_text(entry, chapter_text):
+            continue
+        # Extract the first matching block as the local snippet.
+        snippet = next(
+            (b.source_text.strip() for b in blocks if term_appears_in_text(entry, b.source_text)),
+            chapter_text[:500],
+        )
+        tid = f"term_{idx}"
+        candidates.append(
+            PolysemousTermCandidate(
+                term_id=tid,
+                source_term=src,
+                candidate_targets=targets,
+                context_snippet=snippet,
+            )
+        )
+        entry_index_by_id[tid] = idx
+
+    if not candidates:
+        return list(glossary_dicts)
+
+    try:
+        resolved = await disambiguate_polysemous_terms(
+            decision_provider,
+            candidates,
+            chapter_context=chapter_text[:2000],
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Decision glossary disambiguation skipped (non-fatal): %s", exc)
+        return list(glossary_dicts)
+
+    updated = [dict(e) for e in glossary_dicts]
+    for item in resolved:
+        if item.selected_target is None:
+            continue
+        idx = entry_index_by_id[item.term_id]
+        updated[idx]["translation"] = item.selected_target
+        if "target" in updated[idx]:
+            updated[idx]["target"] = item.selected_target
+    return updated
 
 
 def _glossary_source_terms(policy: Any) -> list[str]:
@@ -770,23 +864,41 @@ class _DraftProcessor:
 
         few_shot_reference = ""
         if self.runtime.tm is not None:
-            fuzzy_hit = await asyncio.to_thread(
-                self.runtime.tm.lookup_fuzzy,
-                self.policy.source_lang,
-                self.policy.target_lang,
-                block.source_text,
-                self.policy.tm_fuzzy_threshold,
-                self.policy.tm_context,
-                None,
-            )
+            fuzzy_hit = None
+            if getattr(self.policy, "tm_semantic_enabled", True) and hasattr(
+                self.runtime.tm, "lookup_hybrid"
+            ):
+                hybrid_hits = await asyncio.to_thread(
+                    self.runtime.tm.lookup_hybrid,
+                    self.policy.source_lang,
+                    self.policy.target_lang,
+                    block.source_text,
+                    fuzzy_threshold=self.policy.tm_fuzzy_threshold,
+                    top_k=1,
+                    context_hash=self.policy.tm_context,
+                    domain=self.policy.domain,
+                )
+                fuzzy_hit = hybrid_hits[0] if hybrid_hits else None
+            else:
+                fuzzy_hit = await asyncio.to_thread(
+                    self.runtime.tm.lookup_fuzzy,
+                    self.policy.source_lang,
+                    self.policy.target_lang,
+                    block.source_text,
+                    self.policy.tm_fuzzy_threshold,
+                    self.policy.tm_context,
+                    None,
+                )
             if fuzzy_hit is not None:
                 # The formatter drops the reference when the pair diverges
                 # on a polarity cue, so an inverted neighbour is never shown.
                 few_shot_reference = format_few_shot_reference(fuzzy_hit, block.source_text)
 
+        disambiguated = getattr(self.runtime, "disambiguated_glossary", None)
+        active_glossary = disambiguated if disambiguated is not None else self.policy.glossary_dicts
         current_ch = extract_chapter_id(block.id)
         glossary_table = build_chunk_glossary_table(
-            self.policy.glossary_dicts,
+            active_glossary,
             self.policy.abbreviation_entries,
             block.source_text,
             context=self._scope_context(block),
@@ -796,7 +908,7 @@ class _DraftProcessor:
         # the global top-N here is what made a chunk carry the same rows once
         # per block.
         macro_glossary_table = build_chunk_glossary_table(
-            self.policy.glossary_dicts,
+            active_glossary,
             self.policy.abbreviation_entries,
             block.source_text,
             context=self._scope_context(block),
@@ -1051,7 +1163,7 @@ class _DraftProcessor:
             # prompt in the chapter with the corrupted sentence.
             self.runtime.memory_mgr.record_drafted_block(drafted_block)
 
-        update = {
+        update: dict[str, Any] = {
             "block_id": block.id,
             "target_text": final_draft,
             "status": BlockStatus.DRAFTED if restore_clean else BlockStatus.REPAIR_PENDING,
@@ -1059,6 +1171,8 @@ class _DraftProcessor:
             "error_flags": error_flags or None,
             "style": new_style,
         }
+        if block.route_tier is not None:
+            update["route_tier"] = block.route_tier
         await self.runtime.flusher.enqueue(update)
         return restore_clean
 
@@ -1113,12 +1227,20 @@ class _DraftProcessor:
 
             effective_model: str | None = None
             if (scheduler := _routing_scheduler(self.policy)) is not None:
-                initial_preview = scheduler.resolve_model_for_block(
-                    routing_block,
-                    glossary_terms=_glossary_source_terms(self.policy),
-                    is_retry_or_repair=False,
+                pre_routed = (getattr(self.runtime, "decision_assignments", None) or {}).get(
+                    block.id
+                )
+                initial_preview = (
+                    pre_routed
+                    if pre_routed is not None
+                    else scheduler.resolve_model_for_block(
+                        routing_block,
+                        glossary_terms=_glossary_source_terms(self.policy),
+                        is_retry_or_repair=False,
+                    )
                 )
                 effective_model = initial_preview.assigned_model
+                block.route_tier = initial_preview.tier.value
 
             async def generate(masked_source: str) -> str:
                 """The generate half: one provider draft, with this stage's retries.
@@ -1132,12 +1254,20 @@ class _DraftProcessor:
                 last_exc: Exception | None = None
                 model_override: str | None = None
                 if (scheduler := _routing_scheduler(self.policy)) is not None:
-                    initial_assignment = scheduler.resolve_model_for_block(
-                        routing_block,
-                        glossary_terms=_glossary_source_terms(self.policy),
-                        is_retry_or_repair=False,
+                    pre_routed = (getattr(self.runtime, "decision_assignments", None) or {}).get(
+                        block.id
+                    )
+                    initial_assignment = (
+                        pre_routed
+                        if pre_routed is not None
+                        else scheduler.resolve_model_for_block(
+                            routing_block,
+                            glossary_terms=_glossary_source_terms(self.policy),
+                            is_retry_or_repair=False,
+                        )
                     )
                     model_override = initial_assignment.assigned_model
+                    block.route_tier = initial_assignment.tier.value
 
                 # ModelRouter._execute_with_retry already owns provider retries and
                 # backoff. Avoid multiplying outer retries on top of it: only run an
@@ -1386,12 +1516,16 @@ class _DraftProcessor:
                 chunk_model_override: str | None = None
                 if (scheduler := _routing_scheduler(self.policy)) is not None:
                     glossary_sources = _glossary_source_terms(self.policy)
-                    assignments = [
-                        scheduler.resolve_model_for_block(
-                            rb, glossary_terms=glossary_sources, is_retry_or_repair=False
-                        )
-                        for rb in routing_blocks
-                    ]
+                    assignments = []
+                    decision_map = getattr(self.runtime, "decision_assignments", None) or {}
+                    for (orig_b, _), rb in zip(chunk, routing_blocks, strict=True):
+                        assigned = decision_map.get(orig_b.id)
+                        if assigned is None:
+                            assigned = scheduler.resolve_model_for_block(
+                                rb, glossary_terms=glossary_sources, is_retry_or_repair=False
+                            )
+                        orig_b.route_tier = assigned.tier.value
+                        assignments.append(assigned)
                     tier_ranks = {"trivial": 1, "standard": 2, "complex": 3, "extreme": 4}
                     chunk_model_override = max(
                         assignments, key=lambda a: tier_ranks.get(a.tier.value, 2)
@@ -1598,6 +1732,44 @@ class _DraftProcessor:
         blocks: list[IRBlock],
         current_batch: list[IRBlock],
     ) -> None:
+        # Pre-batch Decision Model passes (each runs in ONE shared-context call):
+        # 1. Polysemous glossary disambiguation for this batch's domain context.
+        decision_provider = getattr(self.runtime, "decision_provider", None)
+        if (
+            getattr(self.policy, "decision_enabled", False)
+            and decision_provider is not None
+            and self.policy.glossary_dicts
+        ):
+            self.runtime.disambiguated_glossary = await disambiguate_batch_glossary(
+                blocks,
+                self.policy.glossary_dicts,
+                decision_provider,
+            )
+        else:
+            self.runtime.disambiguated_glossary = None
+
+        # 2. Single-pass calibrated complexity routing for dynamic multi-model dispatch.
+        self.runtime.decision_assignments = {}
+        if (
+            getattr(self.policy, "decision_routing_enabled", False)
+            and decision_provider is not None
+            and (scheduler := _routing_scheduler(self.policy)) is not None
+        ):
+            active_blocks = [b for b in blocks if not is_already_final(b) and not is_static_skip(b)]
+            if active_blocks:
+                try:
+                    routed = await scheduler.resolve_blocks_with_decision(
+                        active_blocks,
+                        decision_provider,
+                        glossary_terms=_glossary_source_terms(self.policy),
+                    )
+                    self.runtime.decision_assignments = {a.block_id: a for a in routed}
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "Decision batch routing skipped (falling back to structural heuristic): %s",
+                        exc,
+                    )
+
         prepared = await self.prepare_blocks(blocks, current_batch)
 
         if not prepared:
@@ -1933,7 +2105,9 @@ async def _build_draft_runtime(
     )
 
     dynamic_scheduler = None
-    if getattr(config, "enable_dynamic_routing", False):
+    if getattr(config, "enable_dynamic_routing", False) or getattr(
+        config, "decision_routing_enabled", False
+    ):
         from ubt.core.router.dynamic_scheduler import (
             DynamicParetoScheduler,
             DynamicRoutingPolicy,
@@ -1976,6 +2150,7 @@ async def _build_draft_runtime(
             active_fast_pass=active_fast_pass,
             counters=counters,
             flusher=flusher,
+            decision_provider=getattr(services, "decision_provider", None),
         ),
         policy=DraftPolicy(
             glossary_dicts=glossary_dicts,
@@ -1994,6 +2169,9 @@ async def _build_draft_runtime(
             dynamic_routing_enabled=bool(dynamic_scheduler is not None),
             dynamic_scheduler=dynamic_scheduler,
             enable_coreference_hints=bool(getattr(config, "enable_coreference_hints", False)),
+            tm_semantic_enabled=bool(getattr(config, "tm_semantic_enabled", True)),
+            decision_enabled=bool(getattr(config, "decision_enabled", False)),
+            decision_routing_enabled=bool(getattr(config, "decision_routing_enabled", False)),
         ),
         chapter_index=chapter_index,
         chapter_title=chapter_title,

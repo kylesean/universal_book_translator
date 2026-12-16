@@ -14,11 +14,15 @@ already shipped semantic structure.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pikepdf
+
+if TYPE_CHECKING:
+    from ubt.core.ir.models import IRBlock
 
 logger = logging.getLogger(__name__)
 
@@ -287,8 +291,119 @@ def inspect_tagged_pdf(path: Path | str, *, collect_nodes: bool = True) -> Tagge
         )
 
 
+_NORM_WS_RE = re.compile(r"\s+")
+
+
+def _norm_key(text: str) -> str:
+    return _NORM_WS_RE.sub(" ", text or "").strip().lower()
+
+
+def enrich_blocks_from_tagged_pdf(
+    pdf_path: Path | str | None,
+    blocks: list[IRBlock],
+) -> int:
+    """Enrich extracted ``IRBlock``s using native PDF/UA ``/StructTreeRoot`` semantics.
+
+    When the source PDF carries a healthy Logical Structure Tree:
+    - Exact/prefix text matches against ``H1``..``H6`` nodes restore true heading depth
+      and elevate structural confidence to ``Confidence.STRUCTURAL``;
+    - Matching ``P`` / ``Code`` / ``Formula`` / ``Note`` / ``BibEntry`` / ``Caption``
+      nodes stamp ``provenance.parser = "tagged_pdf"`` so downstream layout and
+      triage stages trust publisher-declared structure.
+
+    Returns the count of blocks enriched. Returns 0 immediately on untagged or
+    unhealthy PDFs with no mutations.
+    """
+    if pdf_path is None or not blocks:
+        return 0
+    path = Path(pdf_path)
+    if not path.exists():
+        return 0
+    try:
+        summary = inspect_tagged_pdf(path, collect_nodes=True)
+    except Exception as exc:  # noqa: BLE001 - structure read never fails ingest
+        logger.debug("Tagged PDF inspection skipped for %s: %s", path.name, exc)
+        return 0
+
+    if not summary.is_healthy or not summary.nodes:
+        return 0
+
+    from ubt.model.ast import Confidence, Heading
+
+    # Index nodes with ActualText by (page_no, normalized_text) and global normalized_text.
+    by_page_text: dict[tuple[int | None, str], TaggedStructureNode] = {}
+    by_text: dict[str, TaggedStructureNode] = {}
+    heading_levels_by_page: dict[int, list[int]] = {}
+    for node in summary.nodes:
+        if node.heading_level is not None and node.page_no is not None:
+            heading_levels_by_page.setdefault(node.page_no, []).append(node.heading_level)
+        key = _norm_key(node.actual_text)
+        if key:
+            by_page_text.setdefault((node.page_no, key), node)
+            by_text.setdefault(key, node)
+
+    heading_cursor_by_page: dict[int, int] = {}
+    enriched = 0
+    for block in blocks:
+        page_no = block.bbox.page if block.bbox is not None else None
+        key = _norm_key(block.source_text)
+        matched = by_page_text.get((page_no, key)) or by_text.get(key)
+
+        if matched is not None:
+            if isinstance(block.element, Heading) and matched.heading_level is not None:
+                block.element = replace(
+                    block.element,
+                    level=matched.heading_level,
+                    confidence=Confidence.VERIFIED,
+                )
+            elif block.element.confidence is Confidence.INFERRED:
+                block.element = replace(
+                    block.element,
+                    confidence=Confidence.VERIFIED,
+                )
+            block.provenance.parser = (
+                f"tagged_pdf+{block.provenance.parser}"
+                if block.provenance.parser and "tagged_pdf" not in block.provenance.parser
+                else "tagged_pdf"
+            )
+            enriched += 1
+            continue
+
+        # Even without /ActualText, ordered H1..H6 nodes per page restore exact
+        # publisher heading depth for Heading blocks on that page.
+        if (
+            isinstance(block.element, Heading)
+            and page_no is not None
+            and page_no in heading_levels_by_page
+        ):
+            levels = heading_levels_by_page[page_no]
+            idx = heading_cursor_by_page.get(page_no, 0)
+            if idx < len(levels):
+                block.element = replace(
+                    block.element,
+                    level=levels[idx],
+                    confidence=Confidence.VERIFIED,
+                )
+                heading_cursor_by_page[page_no] = idx + 1
+                block.provenance.parser = (
+                    f"tagged_pdf+{block.provenance.parser}"
+                    if block.provenance.parser and "tagged_pdf" not in block.provenance.parser
+                    else "tagged_pdf"
+                )
+                enriched += 1
+
+    if enriched:
+        logger.info(
+            "Enriched %d block(s) of '%s' from native PDF/UA /StructTreeRoot",
+            enriched,
+            path.name,
+        )
+    return enriched
+
+
 __all__ = [
     "TaggedPdfSummary",
     "TaggedStructureNode",
+    "enrich_blocks_from_tagged_pdf",
     "inspect_tagged_pdf",
 ]

@@ -205,3 +205,132 @@ def test_inspect_tagged_pdf_untagged_vs_tagged(tmp_path: Path) -> None:
     assert tagged.nodes[0].actual_text == "Chapter 1: Foundations"
     assert tagged.nodes[1].role == "P"
     assert tagged.nodes[1].mcids == (1, 2)
+
+
+def test_enrich_blocks_from_tagged_pdf_restores_heading_depth(tmp_path: Path) -> None:
+    from ubt.adapters.pdf.tagged_pdf import enrich_blocks_from_tagged_pdf
+    from ubt.core.ir.models import BlockType, FlowID, IRBlock, make_element
+    from ubt.model.ast import Confidence, Heading
+    from ubt.model.span import Span
+
+    tagged_path = tmp_path / "tagged_enrich.pdf"
+    with pikepdf.new() as pdf:
+        page = pdf.add_blank_page(page_size=(595, 842))
+        h3 = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/StructElem"),
+                S=pikepdf.Name("/H3"),
+                Pg=page.obj,
+                K=0,
+                ActualText="1.2.1 Attention Scaling",
+            )
+        )
+        p = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/StructElem"),
+                S=pikepdf.Name("/P"),
+                Pg=page.obj,
+                K=1,
+            )
+        )
+        doc_node = pdf.make_indirect(
+            pikepdf.Dictionary(
+                Type=pikepdf.Name("/StructElem"),
+                S=pikepdf.Name("/Document"),
+                K=pikepdf.Array([h3, p]),
+            )
+        )
+        pdf.Root.MarkInfo = pikepdf.Dictionary(Marked=True)
+        pdf.Root.StructTreeRoot = pdf.make_indirect(
+            pikepdf.Dictionary(Type=pikepdf.Name("/StructTreeRoot"), K=doc_node)
+        )
+        pdf.save(tagged_path)
+
+    heading_block = IRBlock(
+        element=make_element(
+            id="h1",
+            spine_index=0,
+            block_type=BlockType.HEADING,
+            flow_id=FlowID.MAIN_STORY,
+            source_text="1.2.1 Attention Scaling",
+            span=Span(page=1, bbox=(50.0, 50.0, 400.0, 80.0)),
+            level=1,
+            confidence=Confidence.INFERRED,
+        )
+    )
+    count = enrich_blocks_from_tagged_pdf(tagged_path, [heading_block])
+    assert count == 1
+    assert isinstance(heading_block.element, Heading)
+    assert heading_block.element.level == 3
+    assert heading_block.element.confidence is Confidence.VERIFIED
+    assert heading_block.provenance.parser == "tagged_pdf"
+
+
+@pytest.mark.asyncio
+async def test_vlm_pdf_adapter_registered_and_parses_directly(tmp_path: Path) -> None:
+    from ubt.adapters.factory import get_adapter_for_path, is_pdf_engine_registered
+    from ubt.adapters.pdf.vlm.types import PageTranscript, VlmLine
+    from ubt.adapters.pdf.vlm_pdf_adapter import VlmPdfAdapter
+    from ubt.core.ir.models import BlockType
+    from ubt.delivery.contracts import DeliveryContract
+    from ubt.delivery.planning import engine_supports_contract
+
+    assert is_pdf_engine_registered("vlm") is True
+    assert engine_supports_contract("vlm", DeliveryContract.READABLE) is True
+    assert engine_supports_contract("vlm", DeliveryContract.FAITHFUL) is False
+
+    pdf_path = tmp_path / "scan.pdf"
+    with pikepdf.new() as pdf:
+        pdf.add_blank_page(page_size=(595, 842))
+        pdf.save(pdf_path)
+
+    resolved = get_adapter_for_path(pdf_path, pdf_engine="vlm")
+    assert isinstance(resolved, VlmPdfAdapter)
+
+    class _FakeStructuredDriver:
+        profile = VLM_OCR_PROFILES["ovisocr2"]
+        endpoint = "http://127.0.0.1:8000/v1"
+
+        def recognize(
+            self,
+            image: Any,
+            page_size_pt: tuple[float, float],
+            scale: float,
+            rotation: int = 0,
+            origin_pt: tuple[float, float] = (0.0, 0.0),
+        ) -> PageTranscript:
+            return PageTranscript(
+                lines=(
+                    VlmLine(
+                        text="# 1. Quantum Foundations",
+                        confidence=0.99,
+                        measured_box=(50.0, 60.0, 450.0, 95.0),
+                    ),
+                    VlmLine(
+                        text="$$E = mc^2$$",
+                        confidence=0.98,
+                        measured_box=(100.0, 120.0, 300.0, 160.0),
+                    ),
+                    VlmLine(
+                        text="Every isolated system evolves unitarily.",
+                        confidence=0.99,
+                        measured_box=(50.0, 180.0, 520.0, 220.0),
+                    ),
+                ),
+                engine="vlm-structured:ovisocr2:AIDC-AI/OvisOCR2",
+                measured_boxes=True,
+            )
+
+    adapter = VlmPdfAdapter(driver=_FakeStructuredDriver())  # type: ignore[arg-type]
+    manifest = await adapter.extract_manifest(pdf_path)
+    assert manifest.metadata["pdf_engine"] == "vlm"
+    chapters = [ch async for ch in adapter.parse_stream(pdf_path)]
+    assert len(chapters) == 1
+    blocks = chapters[0].blocks
+    assert len(blocks) == 3
+    assert blocks[0].block_type is BlockType.HEADING
+    assert blocks[0].source_text == "1. Quantum Foundations"
+    assert blocks[0].bbox is not None
+    assert blocks[1].block_type is BlockType.FORMULA
+    assert blocks[1].skip_translate is True
+    assert blocks[2].block_type is BlockType.NARRATIVE
