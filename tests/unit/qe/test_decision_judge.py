@@ -1,4 +1,4 @@
-"""Unit tests for DecisionQERunner (Gemini Decisions API / Jev)."""
+"""Unit tests for v2 DecisionQERunner (Gemini Decision 2 / SystemOne / Brier Logprob)."""
 
 from __future__ import annotations
 
@@ -6,92 +6,109 @@ from typing import Any
 
 import pytest
 
-from ubt.core.qe.decision_judge import DecisionQERunner, _extract_decision_scores
+from ubt.core.decision.models import GateVerdict
+from ubt.core.qe.decision_judge import (
+    DEFAULT_GEMINI_DECISION_MODEL,
+    DecisionQERunner,
+    summarize_decision_risk_distribution,
+)
 from ubt.core.qe.heuristic import HeuristicQERunner
 from ubt.core.qe.llm_judge import TieredQERunner
 
 pytestmark = pytest.mark.fast
 
 
-def test_extract_decision_scores_supports_scalar_probs_and_choices() -> None:
-    payload = {
-        "decisions": [
-            {"score": 0.91},
-            {"score": 82},
-            {
-                "probabilities": {
-                    "accurate_faithful_fluent": 0.8,
-                    "minor_style_or_fluency_issue": 0.2,
-                }
-            },
-            {
-                "choices": [
-                    {"label": "critical_corruption_or_untranslated", "probability": 1.0},
-                ]
-            },
-        ]
-    }
-    scores = _extract_decision_scores(payload, 4)
-    assert len(scores) == 4
-    assert scores[0] == pytest.approx(0.91)
-    assert scores[1] == pytest.approx(0.82)
-    assert scores[2] == pytest.approx(0.8 * 0.95 + 0.2 * 0.78)
-    assert scores[3] == pytest.approx(0.15)
-
-
 @pytest.mark.asyncio
-async def test_decision_qe_runner_gemini_batches_and_counts_calls() -> None:
-    calls: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+async def test_gemini_decision_2_wire_contract_and_mqm_scoring() -> None:
+    captured: list[tuple[str, dict[str, str], dict[str, Any]]] = []
 
     async def fake_post(
         url: str, headers: dict[str, str], payload: dict[str, Any]
     ) -> dict[str, Any]:
-        calls.append((url, headers, payload))
-        n = len(payload["questions"])
-        return {"decisions": [{"score": 0.93} for _ in range(n)]}
-
-    counted = 0
-
-    def on_call() -> None:
-        nonlocal counted
-        counted += 1
+        captured.append((url, headers, payload))
+        return {
+            "answers": {
+                "q:0:quality": {
+                    "type": "score",
+                    "score": 2.91,
+                    "confidence": 0.94,
+                    "probabilities": {"0": 0.0, "1": 0.02, "2": 0.05, "3": 0.93},
+                },
+                "q:0:omission": {"type": "noul", "noul": 0.04, "confidence": 0.96},
+                "q:0:term_error": {"type": "noul", "noul": 0.05, "confidence": 0.95},
+                "q:1:quality": {
+                    "type": "score",
+                    "score": 1.2,
+                    "confidence": 0.88,
+                    "probabilities": {"0": 0.1, "1": 0.65, "2": 0.2, "3": 0.05},
+                },
+                "q:1:omission": {"type": "noul", "noul": 0.85, "confidence": 0.85},
+                "q:1:term_error": {"type": "noul", "noul": 0.72, "confidence": 0.72},
+            },
+            "usage": {"total_tokens": 312, "total_input_tokens": 312, "total_output_tokens": 0},
+        }
 
     runner = DecisionQERunner(
         backend="gemini_decision",
         api_key="test-key",
-        batch_size=2,
         post_fn=fake_post,
-        on_call=on_call,
     )
+    scores = await runner.score_pairs(
+        [
+            {"src": "Hello world.", "mt": "你好，世界。"},
+            {"src": "Entropy increases in isolated systems.", "mt": "熵增。"},
+        ]
+    )
+
+    assert len(captured) == 1
+    url, headers, payload = captured[0]
+    assert url.endswith("/v1beta/decisions")
+    assert headers["x-goog-api-key"] == "test-key"
+    assert payload["model"] == DEFAULT_GEMINI_DECISION_MODEL == "gemini-decision-2"
+    assert "input" in payload
+    assert "q:0:quality" in payload["questions"]
+    assert payload["questions"]["q:0:quality"]["type"] == "score"
+    assert payload["questions"]["q:0:omission"]["type"] == "noul"
+
     assert runner.is_calibrated() is True
     assert runner.score_source() == "decision_judge:gemini_decision"
+    assert scores[0] > 0.90
+    assert scores[1] < 0.25
+    assert runner.last_confidences == [0.94, 0.88]
+    assert runner.last_verdicts == [GateVerdict.PASS, GateVerdict.REJECT]
+    assert runner.last_risk_tags[0] == ()
+    assert "decision:omission" in runner.last_risk_tags[1]
+    assert "decision:terminology_error" in runner.last_risk_tags[1]
 
-    pairs = [
-        {"src": "Hello world", "mt": "你好世界"},
-        {"src": "Second sentence", "mt": "第二句话"},
-        {"src": "Third sentence", "mt": "第三句话"},
-    ]
-    scores = await runner.score_pairs(pairs)
-    assert scores == pytest.approx([0.93, 0.93, 0.93])
-    assert counted == 2
-    assert len(calls) == 2
-    assert calls[0][0].endswith("/models/gemini-decision-1:decide")
-    assert calls[0][1]["x-goog-api-key"] == "test-key"
+    summary = summarize_decision_risk_distribution(runner.last_verdicts)
+    assert summary["total"] == 2
+    assert summary["auto_pass_rate"] == 0.5
+    assert summary["reject_rate"] == 0.5
 
 
 @pytest.mark.asyncio
-async def test_decision_qe_runner_jev_and_tiered_integration() -> None:
+async def test_systemone_backend_and_tiered_integration() -> None:
+    captured: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+
     async def fake_post(
         url: str, headers: dict[str, str], payload: dict[str, Any]
     ) -> dict[str, Any]:
-        assert url.endswith("/decide")
-        assert headers["Authorization"] == "Bearer jev-secret"
-        n = len(payload["items"])
-        return {"results": [{"score": 0.88} for _ in range(n)]}
+        captured.append((url, headers, payload))
+        return {
+            "id": "sysone_test_1",
+            "model": payload["model"],
+            "answers": {
+                "q:0:quality": {"type": "score", "score": 2.7, "confidence": 0.91},
+                "q:0:omission": {"type": "noul", "noul": 0.1},
+                "q:0:term_error": {"type": "noul", "noul": 0.1},
+            },
+        }
 
     decision_judge = DecisionQERunner(
-        backend="jev",
-        api_key="jev-secret",
+        backend="systemone",
+        api_key="sysone-secret",
+        model="opendecider-small",
+        base_url="http://localhost:8080/v1",
         post_fn=fake_post,
     )
     tiered = TieredQERunner(
@@ -99,21 +116,27 @@ async def test_decision_qe_runner_jev_and_tiered_integration() -> None:
         judge=decision_judge,
         pass_sample=1.0,
     )
-    scores = await tiered.score_pairs(
-        [{"src": "Neural networks learn representations.", "mt": "神经网络学习表征。"}]
-    )
-    assert len(scores) == 1
-    assert scores[0] <= 0.88
-    assert tiered.judge_calls == 1
+    scores = await tiered.score_pairs([{"src": "Gradient descent.", "mt": "梯度下降。"}])
+
+    assert len(captured) == 1
+    url, headers, payload = captured[0]
+    assert url == "http://localhost:8080/v1/systemone"
+    assert headers["Authorization"] == "Bearer sysone-secret"
+    assert "state" in payload
+    assert payload["questions"]["q:0:quality"]["type"] == "score"
+    assert isinstance(payload["questions"]["q:0:quality"]["criteria"], list)
+    assert scores[0] == pytest.approx(0.9, abs=0.01)
 
 
 @pytest.mark.asyncio
-async def test_decision_qe_runner_degrades_gracefully_on_http_error() -> None:
+async def test_decision_runner_degrades_gracefully_on_http_error() -> None:
     async def failing_post(
         url: str, headers: dict[str, str], payload: dict[str, Any]
     ) -> dict[str, Any]:
         raise RuntimeError("network timeout")
 
     runner = DecisionQERunner(backend="gemini_decision", post_fn=failing_post)
-    scores = await runner.score_pairs([{"src": "a", "mt": "甲"}])
-    assert scores == [0.5]
+    scores = await runner.score_pairs([{"src": "A", "mt": "甲"}, {"src": "B", "mt": "乙"}])
+    assert scores == [0.5, 0.5]
+    assert runner.last_verdicts == [GateVerdict.UNCERTAIN, GateVerdict.UNCERTAIN]
+    assert runner.last_confidences == [0.0, 0.0]

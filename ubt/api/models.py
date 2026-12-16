@@ -519,6 +519,8 @@ class SegmentItem(BaseModel):
     quarantined: bool = False
     mtqe_score: float | None = None
     mtqe_score_source: str | None = None
+    decision_confidence: float | None = None
+    route_tier: str | None = None
     error_flags: list[str] = Field(default_factory=list)
     issues: list[str] = Field(default_factory=list)
     human_verified: bool = False
@@ -828,11 +830,12 @@ class QESettingsResponse(BaseModel):
     judge_enabled: bool = Field(
         description="Whether the LLM judge wrapper is on — the switch that scores anything"
     )
-    judge_backend: Literal["llm", "gemini_decision", "jev"] = Field(
+    judge_backend: Literal["llm", "gemini_decision", "systemone", "brier_logprob"] = Field(
         default="llm",
         description=(
             "Scoring backend when judge is enabled: generative LLM ('llm') or "
-            "zero-output-token Decision Model API ('gemini_decision' / 'jev')"
+            "zero-output-token calibrated Decision Model API "
+            "('gemini_decision' / 'systemone' / 'brier_logprob')"
         ),
     )
     judge_provider: str | None = Field(
@@ -887,7 +890,7 @@ class QESettingsRequest(BaseModel):
 
     qe_engine: Literal["heuristic", "tiered"] | None = None
     qe_judge_enabled: bool | None = None
-    qe_judge_backend: Literal["llm", "gemini_decision", "jev"] | None = None
+    qe_judge_backend: Literal["llm", "gemini_decision", "systemone", "brier_logprob"] | None = None
     qe_judge_provider: str | None = None
     qe_judge_model: str | None = None
     qe_threshold: float | None = Field(default=None, ge=0.0, le=1.0)

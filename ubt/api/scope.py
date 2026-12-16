@@ -187,6 +187,7 @@ class ApiScope:
         block_type: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        sort: str = "spine",
         filter_fn: Any = None,
     ) -> tuple[int, list[IRBlock]] | None:
         """A page of blocks for a job, or ``None`` when the ledger does not exist."""
@@ -204,6 +205,7 @@ class ApiScope:
                     block_type=block_type,
                     limit=limit,
                     offset=offset,
+                    sort=sort,
                     filter_fn=filter_fn,
                 )
 

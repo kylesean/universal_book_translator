@@ -104,6 +104,7 @@ dependencies = [
     "defusedxml>=0.7.1",
     "tomlkit>=0.13.0",
     "python-multipart>=0.0.32",
+    "sqlite-vec>=0.1.9",
 ]
 
 [project.scripts]
@@ -274,6 +275,7 @@ module = [
     "pymupdf.*",
     "fitz.*",
     "bidi.*",
+    "sqlite_vec.*",
 ]
 ignore_missing_imports = true
 

@@ -186,6 +186,8 @@ def serialize_segment(block: IRBlock) -> dict[str, Any]:
         "quarantined": is_placeholder(target),
         "mtqe_score": block.mtqe_score,
         "mtqe_score_source": block.mtqe_score_source,
+        "decision_confidence": block.decision_confidence,
+        "route_tier": block.route_tier,
         "error_flags": list(block.error_flags or ()),
         "issues": segment_issue_kinds(block),
         "human_verified": FLAG_HUMAN_PE_IMPORTED in (block.error_flags or ()),

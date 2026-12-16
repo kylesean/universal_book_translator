@@ -392,9 +392,13 @@ class IRBlock(BaseModel):
     #: Which engine produced ``mtqe_score``. ``"heuristic"`` is a discrete
     #: defect-class band, not a measurement, and must never be aggregated as
     #: one. ``"tm"`` is the exact-hit pass stamp. Calibrated runners write
-    #: ``"llm_judge"`` / ``"tiered"``. ``None`` is a legacy row (treated as a
-    #: measurement for backward compatibility).
+    #: ``"llm_judge"`` / ``"decision_judge:*"`` / ``"tiered"``.
     mtqe_score_source: str | None = None
+    #: Calibrated statistical confidence (0.00 ~ 1.00) emitted by a Decision Model
+    #: (Gemini Decision 2 / SystemOne / Brier Logprob). Drives uncertainty-first HITL review.
+    decision_confidence: float | None = None
+    #: Dynamic complexity/model routing tier assigned to this block (trivial/standard/complex/extreme).
+    route_tier: str | None = None
     repair_rounds: int = 0  # Completed targeted repair iterations (max 2)
     #: Lifetime count of full re-drafts (text-NULLing PENDING resets). Unlike
     #: ``repair_rounds`` this survives resumes on purpose: without a cumulative

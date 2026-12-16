@@ -47,7 +47,9 @@ export function QESettingsCard({ providerNames }: QESettingsCardProps) {
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
   const [tiered, setTiered] = useState(false)
-  const [judgeBackend, setJudgeBackend] = useState<'llm' | 'gemini_decision' | 'jev'>('llm')
+  const [judgeBackend, setJudgeBackend] = useState<
+    'llm' | 'gemini_decision' | 'systemone' | 'brier_logprob'
+  >('llm')
   const [judgeProvider, setJudgeProvider] = useState('')
   const [judgeModel, setJudgeModel] = useState('')
   const [threshold, setThreshold] = useState('0.75')
@@ -61,7 +63,9 @@ export function QESettingsCard({ providerNames }: QESettingsCardProps) {
     // with the judge off does not score anything.
     setTiered(Boolean(next.judge_enabled))
     setJudgeBackend(
-      next.judge_backend === 'gemini_decision' || next.judge_backend === 'jev'
+      next.judge_backend === 'gemini_decision' ||
+        next.judge_backend === 'systemone' ||
+        next.judge_backend === 'brier_logprob'
         ? next.judge_backend
         : 'llm'
     )
@@ -193,7 +197,11 @@ export function QESettingsCard({ providerNames }: QESettingsCardProps) {
                 value={judgeBackend}
                 onValueChange={(value) =>
                   setJudgeBackend(
-                    value === 'gemini_decision' || value === 'jev' ? value : 'llm'
+                    value === 'gemini_decision' ||
+                      value === 'systemone' ||
+                      value === 'brier_logprob'
+                      ? value
+                      : 'llm'
                   )
                 }
               >
@@ -203,7 +211,8 @@ export function QESettingsCard({ providerNames }: QESettingsCardProps) {
                 <SelectContent>
                   <SelectItem value="llm">{t.doctor.qeJudgeBackendLlm}</SelectItem>
                   <SelectItem value="gemini_decision">{t.doctor.qeJudgeBackendGeminiDecision}</SelectItem>
-                  <SelectItem value="jev">{t.doctor.qeJudgeBackendJev}</SelectItem>
+                  <SelectItem value="systemone">{t.doctor.qeJudgeBackendSystemOne}</SelectItem>
+                  <SelectItem value="brier_logprob">{t.doctor.qeJudgeBackendBrierLogprob}</SelectItem>
                 </SelectContent>
               </Select>
             </DoctorField>
@@ -360,9 +369,11 @@ export function QESettingsCard({ providerNames }: QESettingsCardProps) {
               <span className="truncate font-mono">
                 {settings.judge_backend === 'gemini_decision'
                   ? t.doctor.qeJudgeBackendGeminiDecision
-                  : settings.judge_backend === 'jev'
-                    ? t.doctor.qeJudgeBackendJev
-                    : t.doctor.qeJudgeBackendLlm}
+                  : settings.judge_backend === 'systemone'
+                    ? t.doctor.qeJudgeBackendSystemOne
+                    : settings.judge_backend === 'brier_logprob'
+                      ? t.doctor.qeJudgeBackendBrierLogprob
+                      : t.doctor.qeJudgeBackendLlm}
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">

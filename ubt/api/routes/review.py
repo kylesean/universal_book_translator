@@ -6,7 +6,7 @@ import asyncio
 import json
 import tempfile
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from fastapi import Body, FastAPI, Header, HTTPException, Query, status
 from fastapi.responses import JSONResponse, Response
@@ -63,6 +63,7 @@ def register_review_routes(api_app: FastAPI, scope: ApiScope) -> None:
         job_id: str,
         status_filter: str | None = Query(default=None, alias="status"),
         block_type: str | None = None,
+        sort: Literal["spine", "uncertainty", "lowest_score"] = "spine",
         limit: int = 100,
         offset: int = 0,
         x_ubt_tenant: str | None = Header(default=None),
@@ -71,8 +72,8 @@ def register_review_routes(api_app: FastAPI, scope: ApiScope) -> None:
 
         ``status=issues`` returns everything the fault ribbon counts plus the
         PE-queue members; a concrete ``BlockStatus`` value filters by lifecycle
-        status. Blocks are projected with their source/target, QE score, flags
-        and grouped issue kinds.
+        status. ``sort=uncertainty`` surfaces blocks with the lowest calibrated
+        decision confidence first for uncertainty-prioritized HITL review.
         """
         valid_id = validate_job_id(job_id)
         if not await _tenant_allows_async(valid_id, scope.tenant_from_header(x_ubt_tenant)):
@@ -83,6 +84,7 @@ def register_review_routes(api_app: FastAPI, scope: ApiScope) -> None:
             block_type=block_type,
             limit=limit,
             offset=offset,
+            sort=sort,
             filter_fn=segment_matches_filter,
         )
         if paged_result is None:

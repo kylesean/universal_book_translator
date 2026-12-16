@@ -28,17 +28,28 @@ The prefilter can only cause a miss (one extra LLM call), never a wrong hit.
 
 import hashlib
 import logging
+import math
 import random
 import re
 import sqlite3
+import struct
 import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol, runtime_checkable
 
+import httpx
 from rapidfuzz import fuzz, process
+
+try:
+    import sqlite_vec
+
+    _HAS_SQLITE_VEC = True
+except ImportError:  # pragma: no cover - installed as core dependency
+    sqlite_vec = None
+    _HAS_SQLITE_VEC = False
 
 from ubt.core.fs_perms import ensure_private_dir, restrict_sqlite_family
 
@@ -368,8 +379,113 @@ def format_few_shot_reference(hit: TMHit, query_source: str) -> str:
     )
 
 
+#: Default dimension for the zero-dependency offline hash embedder.
+DEFAULT_SEMANTIC_DIM = 128
+
+
+@runtime_checkable
+class EmbeddingProvider(Protocol):
+    """Pluggable dense text embedding provider for ``sqlite-vec`` hybrid TM."""
+
+    dim: int
+
+    def embed_text(self, text: str) -> list[float]: ...
+
+
+class CharNgramHashEmbedder:
+    """Fast, zero-network multilingual dense embedder using signed char/word n-gram hashing.
+
+    Produces L2-normalized float32 vectors suitable for ``sqlite-vec`` cosine KNN
+    retrieval on both Latin and CJK text without downloading external model weights.
+    """
+
+    def __init__(self, dim: int = DEFAULT_SEMANTIC_DIM) -> None:
+        self.dim = max(16, int(dim))
+
+    def embed_text(self, text: str) -> list[float]:
+        norm = normalize_for_tm(text).lower()
+        vec = [0.0] * self.dim
+        if not norm:
+            return vec
+        tokens = _WORD_RE.findall(norm)
+        features: list[str] = list(tokens)
+        padded = f" {norm} "
+        for n in (3, 4):
+            for i in range(max(0, len(padded) - n + 1)):
+                features.append(padded[i : i + n])
+        for feat in features:
+            digest = hashlib.blake2b(feat.encode("utf-8"), digest_size=8).digest()
+            raw = int.from_bytes(digest, "little")
+            bucket = raw % self.dim
+            sign = 1.0 if (raw >> 63) == 0 else -1.0
+            vec[bucket] += sign
+        mag = math.sqrt(sum(v * v for v in vec))
+        if mag > 0.0:
+            vec = [v / mag for v in vec]
+        return vec
+
+
+class OpenAIEmbeddingProvider:
+    """Embedding provider talking to any OpenAI-compatible ``/v1/embeddings`` server
+    (local vLLM, Ollama, llama.cpp, or cloud).
+    """
+
+    def __init__(
+        self,
+        *,
+        base_url: str,
+        model: str,
+        dim: int,
+        api_key: str = "",
+        timeout_s: float = 15.0,
+    ) -> None:
+        self._base_url = base_url.rstrip("/")
+        self._model = model
+        self.dim = max(8, int(dim))
+        self._api_key = api_key
+        self._timeout_s = timeout_s
+
+    def embed_text(self, text: str) -> list[float]:
+        url = (
+            self._base_url
+            if self._base_url.endswith("/embeddings")
+            else f"{self._base_url}/embeddings"
+        )
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+        with httpx.Client(timeout=self._timeout_s) as client:
+            resp = client.post(url, headers=headers, json={"model": self._model, "input": text})
+            resp.raise_for_status()
+            payload = resp.json()
+        raw = payload["data"][0]["embedding"]
+        vec = [float(v) for v in raw[: self.dim]]
+        if len(vec) < self.dim:
+            vec.extend([0.0] * (self.dim - len(vec)))
+        return vec
+
+
+def _serialize_vector(vec: Sequence[float]) -> bytes:
+    """Pack a sequence of floats into raw little-endian float32 BLOB for ``sqlite-vec``."""
+    return struct.pack(f"<{len(vec)}f", *vec)
+
+
+def _load_sqlite_vec(conn: sqlite3.Connection) -> bool:
+    """Load the ``sqlite-vec`` extension onto ``conn`` if available."""
+    if not _HAS_SQLITE_VEC or sqlite_vec is None:
+        return False
+    try:
+        conn.enable_load_extension(True)
+        sqlite_vec.load(conn)
+        conn.enable_load_extension(False)
+        return True
+    except (sqlite3.Error, AttributeError) as exc:
+        logger.debug("sqlite-vec extension unavailable on this SQLite build: %s", exc)
+        return False
+
+
 class TranslationMemory:
-    """SQLite-backed sentence-level translation memory shared across jobs."""
+    """SQLite-backed sentence-level translation memory with ``sqlite-vec`` hybrid semantic KNN."""
 
     def __init__(
         self,
@@ -378,6 +494,8 @@ class TranslationMemory:
         prefilter_min_pool: int = FTS_PREFILTER_MIN_POOL,
         prefilter_limit: int = FTS_PREFILTER_LIMIT,
         busy_timeout_sec: float = 30.0,
+        embedder: EmbeddingProvider | None = None,
+        enable_semantic: bool = True,
     ) -> None:
         self.db_path = Path(db_path)
         self._busy_timeout_sec = float(busy_timeout_sec)
@@ -400,6 +518,12 @@ class TranslationMemory:
         self._prefilter_min_pool = prefilter_min_pool
         self._prefilter_limit = prefilter_limit
         self._fts_ok = False
+        self._embedder: EmbeddingProvider | None = (
+            embedder
+            if embedder is not None
+            else (CharNgramHashEmbedder() if enable_semantic else None)
+        )
+        self._vec_ok = False
         self._init_db()
         # tm.sqlite accumulates the bilingual sentence pool of every book this
         # machine has touched, and SQLite creates it 0666&~umask -- world
@@ -421,6 +545,8 @@ class TranslationMemory:
             conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_sec * 1000)};")
             conn.execute("PRAGMA synchronous=NORMAL;")
+            if self._embedder is not None:
+                _load_sqlite_vec(conn)
             self._conn = conn
         return self._conn
 
@@ -444,6 +570,8 @@ class TranslationMemory:
                 timeout=self._busy_timeout_sec,
             )
             conn.execute(f"PRAGMA busy_timeout={int(self._busy_timeout_sec * 1000)};")
+            if self._embedder is not None:
+                _load_sqlite_vec(conn)
             self._read_local.conn = conn
         return conn
 
@@ -563,6 +691,18 @@ class TranslationMemory:
                 # SQLite builds without FTS5: degrade to full-pool scans.
                 logger.warning("TM FTS5 index unavailable, using full scans: %s", exc)
                 self._fts_ok = False
+            if self._embedder is not None and _load_sqlite_vec(conn):
+                try:
+                    dim = int(self._embedder.dim)
+                    conn.execute(
+                        f"CREATE VIRTUAL TABLE IF NOT EXISTS tm_vec USING vec0("
+                        f"entry_id INTEGER PRIMARY KEY, "
+                        f"embedding FLOAT[{dim}] distance_metric=cosine)"
+                    )
+                    self._vec_ok = True
+                except sqlite3.Error as exc:
+                    logger.warning("TM sqlite-vec index unavailable: %s", exc)
+                    self._vec_ok = False
             self._sync_data_version(conn)
 
     def _sync_data_version(self, conn: sqlite3.Connection) -> None:
@@ -738,6 +878,112 @@ class TranslationMemory:
         return self._lookup_fuzzy_scan(
             src_lang, tgt_lang, normalized, threshold, context_hash, domain
         )
+
+    def lookup_semantic(
+        self,
+        src_lang: str,
+        tgt_lang: str,
+        source_text: str,
+        *,
+        min_similarity: float = 0.72,
+        top_k: int = 5,
+        context_hash: str = "",
+        domain: str | None = None,
+    ) -> list[TMHit]:
+        """Retrieve semantically similar TM entries via ``sqlite-vec`` cosine KNN.
+
+        Applies the same polarity/antonym guard, identity-echo rejection, and
+        context/``human_pe`` gate as lexical lookups.
+        """
+        if not self._vec_ok or self._embedder is None:
+            return []
+        normalized = normalize_for_tm(source_text)
+        if not normalized:
+            return []
+        query_blob = _serialize_vector(self._embedder.embed_text(normalized))
+        k_limit = max(top_k * 4, 20)
+        conn = self._get_read_conn()
+        try:
+            rows = conn.execute(
+                """
+                SELECT v.entry_id, v.distance, e.src_lang, e.tgt_lang
+                FROM tm_vec AS v
+                JOIN tm_entries AS e ON e.id = v.entry_id
+                WHERE v.embedding MATCH ? AND k = ?
+                ORDER BY v.distance
+                """,
+                (query_blob, k_limit),
+            ).fetchall()
+        except sqlite3.Error as exc:
+            logger.debug("TM sqlite-vec semantic query skipped: %s", exc)
+            return []
+
+        hits: list[TMHit] = []
+        for entry_id, distance, r_src_lang, r_tgt_lang in rows:
+            if r_src_lang != src_lang or r_tgt_lang != tgt_lang:
+                continue
+            similarity = max(0.0, min(1.0, 1.0 - float(distance)))
+            if similarity < min_similarity:
+                continue
+            hit = self._fetch_hit_if_allowed(int(entry_id), similarity, context_hash, domain)
+            if hit is None or _polarity_diverges(source_text, hit.source_text):
+                continue
+            hits.append(hit)
+            if len(hits) >= top_k:
+                break
+        return hits
+
+    def lookup_hybrid(
+        self,
+        src_lang: str,
+        tgt_lang: str,
+        source_text: str,
+        *,
+        fuzzy_threshold: float = 0.85,
+        semantic_threshold: float = 0.72,
+        top_k: int = 3,
+        context_hash: str = "",
+        domain: str | None = None,
+    ) -> list[TMHit]:
+        """Hybrid lexical (exact/rapidfuzz) + semantic (``sqlite-vec`` cosine KNN) retrieval.
+
+        Fuses lexical and dense semantic candidates using Reciprocal Rank Fusion (RRF),
+        promoting ``human_pe`` exemplars so the translator stays stylistically consistent
+        across the entire book.
+        """
+        candidates: dict[str, tuple[float, TMHit]] = {}
+        rrf_k = 60.0
+
+        exact = self.lookup_exact(src_lang, tgt_lang, source_text, context_hash, domain)
+        if exact is not None:
+            candidates[normalize_for_tm(exact.source_text)] = (2.0, exact)
+
+        fuzzy = self.lookup_fuzzy(
+            src_lang, tgt_lang, source_text, fuzzy_threshold, context_hash, domain
+        )
+        if fuzzy is not None and not _polarity_diverges(source_text, fuzzy.source_text):
+            key = normalize_for_tm(fuzzy.source_text)
+            prev_score, _ = candidates.get(key, (0.0, fuzzy))
+            candidates[key] = (prev_score + 1.0 / (rrf_k + 1.0), fuzzy)
+
+        semantic_hits = self.lookup_semantic(
+            src_lang,
+            tgt_lang,
+            source_text,
+            min_similarity=semantic_threshold,
+            top_k=max(top_k * 2, 5),
+            context_hash=context_hash,
+            domain=domain,
+        )
+        for rank, hit in enumerate(semantic_hits, start=1):
+            key = normalize_for_tm(hit.source_text)
+            prev_score, existing = candidates.get(key, (0.0, hit))
+            human_boost = 0.015 if hit.provenance == PROVENANCE_HUMAN_PE else 0.0
+            merged_hit = existing if existing.similarity >= hit.similarity else hit
+            candidates[key] = (prev_score + 1.0 / (rrf_k + rank) + human_boost, merged_hit)
+
+        ranked = sorted(candidates.values(), key=lambda pair: pair[0], reverse=True)
+        return [hit for _, hit in ranked[:top_k]]
 
     def _fts_path_active(self, src_lang: str, tgt_lang: str) -> bool:
         """Whether the FTS prefilter owns this pair (large pool, index healthy)."""
@@ -987,6 +1233,7 @@ class TranslationMemory:
                         normalized = normalize_for_tm(entry.source_text)
                         if not normalized or not normalize_for_tm(entry.target_text):
                             continue
+                        src_hash = _source_hash(normalized)
                         conn.execute(
                             """
                             INSERT INTO tm_entries (
@@ -1018,7 +1265,7 @@ class TranslationMemory:
                             (
                                 entry.src_lang,
                                 entry.tgt_lang,
-                                _source_hash(normalized),
+                                src_hash,
                                 entry.source_text,
                                 entry.target_text,
                                 entry.provenance,
@@ -1027,6 +1274,20 @@ class TranslationMemory:
                                 entry.runs_json,
                             ),
                         )
+                        if self._vec_ok and self._embedder is not None:
+                            row_id_res = conn.execute(
+                                "SELECT id FROM tm_entries "
+                                "WHERE src_lang = ? AND tgt_lang = ? AND src_hash = ? AND context_hash = ?",
+                                (entry.src_lang, entry.tgt_lang, src_hash, entry.context_hash),
+                            ).fetchone()
+                            if row_id_res is not None:
+                                eid = int(row_id_res[0])
+                                vec_blob = _serialize_vector(self._embedder.embed_text(normalized))
+                                conn.execute("DELETE FROM tm_vec WHERE entry_id = ?", (eid,))
+                                conn.execute(
+                                    "INSERT INTO tm_vec(entry_id, embedding) VALUES (?, ?)",
+                                    (eid, vec_blob),
+                                )
                         stored += 1
                         touched.add((entry.src_lang, entry.tgt_lang))
                     if touched:
@@ -1186,6 +1447,8 @@ class TranslationMemory:
                 touched.update((str(r[0]), str(r[1])) for r in rows)
                 cursor = conn.execute(f"DELETE FROM tm_entries WHERE id IN ({placeholders})", chunk)
                 removed += cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0
+                if self._vec_ok:
+                    conn.execute(f"DELETE FROM tm_vec WHERE entry_id IN ({placeholders})", chunk)
             if touched:
                 self._bump_generations(conn, touched)
         for pair in touched:
@@ -1247,6 +1510,18 @@ class TranslationMemory:
                     params,
                 ).fetchall()
                 touched.update((str(row[0]), str(row[1])) for row in rows)
+                if self._vec_ok:
+                    evicted_ids = [
+                        int(r[0])
+                        for r in conn.execute(
+                            f"SELECT id FROM tm_entries{clause}",
+                            params,
+                        ).fetchall()
+                    ]
+                    for start in range(0, len(evicted_ids), 500):
+                        vchunk = evicted_ids[start : start + 500]
+                        vph = ",".join("?" * len(vchunk))
+                        conn.execute(f"DELETE FROM tm_vec WHERE entry_id IN ({vph})", vchunk)
                 cursor = conn.execute(f"DELETE FROM tm_entries{clause}", params)
                 removed = cursor.rowcount if cursor.rowcount and cursor.rowcount > 0 else 0
                 if touched:

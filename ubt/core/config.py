@@ -556,7 +556,7 @@ class QualityConfig(BaseModel):
     consistency_max_repairs: int = Field(default=50, ge=0)
     qe_engine: QeEngine = "heuristic"
     qe_judge_enabled: bool = False
-    qe_judge_backend: Literal["llm", "gemini_decision", "jev"] = "llm"
+    qe_judge_backend: Literal["llm", "gemini_decision", "systemone", "brier_logprob"] = "llm"
     qe_judge_model: str | None = None
     qe_judge_pass_sample: float = Field(default=0.0, ge=0.0, le=1.0)
     qe_judge_base_url: str | None = Field(default=None, validation_alias="UBT_QE_JUDGE_BASE_URL")
@@ -567,6 +567,16 @@ class QualityConfig(BaseModel):
         default=None, validation_alias="UBT_QE_JUDGE_API_MODE"
     )
     qe_judge_sentences: bool = Field(default=True, validation_alias="UBT_QE_JUDGE_SENTENCES")
+    #: First-class Decision Model plane (Gemini Decision 2 / SystemOne / Brier Logprob).
+    decision_enabled: bool = False
+    decision_backend: Literal["gemini_decision", "systemone", "brier_logprob"] = "gemini_decision"
+    decision_model: str | None = None
+    decision_base_url: str | None = None
+    decision_api_key: SecretStr | None = None
+    decision_high_threshold: float = Field(default=0.88, ge=0.0, le=1.0)
+    decision_low_threshold: float = Field(default=0.45, ge=0.0, le=1.0)
+    decision_visual_qa_enabled: bool = False
+    decision_routing_enabled: bool = False
     artifact_gate_enabled: bool = True
     render_preflight_enabled: bool = True
     artifact_blocking_gate_enabled: bool = False
@@ -596,6 +606,15 @@ class EngineConfig(BaseModel):
     ocr_mode: OcrMode = "auto"
     ocr_endpoint: str = ""
     ocr_model: str = ""
+    ocr_vlm_profile: Literal[
+        "auto",
+        "ovisocr2",
+        "paddleocr-vl-1.6",
+        "glm-ocr",
+        "lightonocr-3",
+        "hunyuanocr-1.5",
+        "granite-docling",
+    ] = "auto"
     ocr_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
     ocr_fallback: OcrFallback = "off"
     db_dir: Path = Field(default_factory=lambda: Path(".ubt/ledgers"))
@@ -654,6 +673,10 @@ class EngineConfig(BaseModel):
     #: across books that share the same model/profile/glossary fingerprint;
     #: human PE imports remain global either way.
     tm_cross_book: bool = False
+    #: Hybrid semantic vector TM powered by ``sqlite-vec`` (``vec0`` cosine KNN).
+    tm_semantic_enabled: bool = True
+    tm_embedding_model: str | None = None
+    tm_embedding_base_url: str | None = None
 
 
 class UBTConfig(RouterConfig, TypstConfig, QualityConfig, EngineConfig, BaseSettings):

@@ -16,7 +16,7 @@ _PRODUCTION_IMPORT_ROOTS = ("ubt", "scripts")
 
 _DYNAMIC_ENTRY_POINTS: frozenset[str] = frozenset(
     {
-        "ubt.adapters.pdf.vlm.drivers.unlimited_ocr2_worker",
+        # Retired: unlimited_ocr2_worker replaced by StructuredVlmOcrDriver (vLLM / llama.cpp).
     }
 )
 

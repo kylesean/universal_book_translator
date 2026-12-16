@@ -1500,16 +1500,29 @@ class LedgerBlocksMixin(_LedgerHost):
         block_type: str | None = None,
         limit: int = 100,
         offset: int = 0,
+        sort: str = "spine",
         filter_fn: Callable[[IRBlock, str | None], bool] | None = None,
     ) -> tuple[int, list[IRBlock]]:
         """Fetch a page of blocks for workbench review with SQL-level pagination and filtering.
 
-        Eliminates the full-scan memory overhead on large manuscripts by pushing counting
-        and pagination down to SQLite, converting only the requested window of rows.
+        Supports ``sort="spine"`` (reading order), ``sort="uncertainty"`` (lowest
+        decision confidence first for uncertainty-prioritized HITL review), and
+        ``sort="lowest_score"`` (lowest MTQE score first).
         """
         valid_statuses = {s.value for s in BlockStatus}
         effective_limit = min(max(limit, 1), 500)
         effective_offset = max(offset, 0)
+        order_sql = {
+            "spine": "spine_index ASC",
+            "uncertainty": (
+                "CASE WHEN decision_confidence IS NULL THEN 1 ELSE 0 END ASC, "
+                "decision_confidence ASC, COALESCE(mtqe_score, 1.0) ASC, spine_index ASC"
+            ),
+            "lowest_score": (
+                "CASE WHEN mtqe_score IS NULL THEN 1 ELSE 0 END ASC, "
+                "mtqe_score ASC, spine_index ASC"
+            ),
+        }.get(sort, "spine_index ASC")
 
         with self._get_read_conn() as conn:
             actual_id = self._resolve_actual_job_id(conn, job_id)
@@ -1533,7 +1546,7 @@ class LedgerBlocksMixin(_LedgerHost):
                 total = int(count_cur.fetchone()[0])
 
                 page_cur = conn.execute(
-                    f"SELECT * FROM blocks WHERE {where_sql} ORDER BY spine_index ASC LIMIT ? OFFSET ?",
+                    f"SELECT * FROM blocks WHERE {where_sql} ORDER BY {order_sql} LIMIT ? OFFSET ?",
                     (*params, effective_limit, effective_offset),
                 )
                 rows = page_cur.fetchall()
@@ -1554,7 +1567,7 @@ class LedgerBlocksMixin(_LedgerHost):
 
             where_sql = " AND ".join(clauses)
             cursor = conn.execute(
-                f"SELECT * FROM blocks WHERE {where_sql} ORDER BY spine_index ASC",
+                f"SELECT * FROM blocks WHERE {where_sql} ORDER BY {order_sql}",
                 tuple(params),
             )
             candidate_rows = cursor.fetchall()

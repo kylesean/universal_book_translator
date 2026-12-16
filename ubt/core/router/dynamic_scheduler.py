@@ -35,6 +35,7 @@ from ubt.core.ir.models import BlockType
 from ubt.core.router.pricing import resolve_model_prices
 
 if TYPE_CHECKING:
+    from ubt.core.decision.providers import DecisionProvider
     from ubt.core.ir.models import IRBlock
 
 
@@ -394,6 +395,129 @@ class DynamicParetoScheduler:
             estimated_cost_usd=est_cost,
             monolithic_flagship_cost_usd=flagship_cost,
             savings_ratio=max(0.0, savings_ratio),
+        )
+
+    async def resolve_blocks_with_decision(
+        self,
+        blocks: Sequence[IRBlock | dict[str, Any]],
+        decision_provider: DecisionProvider,
+        *,
+        glossary_terms: Sequence[str] | None = None,
+        confidence_floor: float = 0.65,
+    ) -> list[DynamicModelAssignment]:
+        """Batch-route a chapter of blocks using a single-pass calibrated Decision Model.
+
+        Evaluates all blocks in ONE shared-context ``decide_batch`` call (zero output
+        tokens), fusing calibrated semantic difficulty (literary nuance, dense math,
+        technical rigor, idioms) with deterministic structural metrics. Whenever the
+        decision model's confidence is below ``confidence_floor``, falls back to the
+        deterministic structural tier.
+        """
+        if not blocks:
+            return []
+
+        from ubt.core.decision.models import ChoiceQuestion, DecisionContext, DecisionQuestion
+
+        base_assignments = [
+            self.resolve_model_for_block(b, glossary_terms=glossary_terms) for b in blocks
+        ]
+        tier_choices = tuple(t.value for t in ComplexityTier)
+        ctx_lines: list[str] = [
+            "Classify the translation difficulty tier of each block for model routing."
+        ]
+        questions: dict[str, DecisionQuestion] = {}
+
+        for block, base in zip(blocks, base_assignments, strict=True):
+            source_text = str(
+                getattr(block, "source_text", None)
+                or (block.get("source_text") if isinstance(block, dict) else "")
+            ).strip()
+            ctx_lines.append(
+                f"\n[{base.block_id}] (type={base.metrics.block_type})\n{source_text[:700]}"
+            )
+            questions[base.block_id] = ChoiceQuestion(
+                instructions=f"Select the translation complexity tier for block [{base.block_id}].",
+                choices=tier_choices,
+                choice_descriptions={
+                    ComplexityTier.TRIVIAL.value: "Short headings, labels, or simple boilerplate",
+                    ComplexityTier.STANDARD.value: "Straightforward narrative or expository prose",
+                    ComplexityTier.COMPLEX.value: "Dense terminology, subtle literary nuance, tables, or inline math",
+                    ComplexityTier.EXTREME.value: "Formal proofs, deep technical/philosophical argumentation, or complex code",
+                },
+            )
+
+        resp = await decision_provider.decide_batch(
+            DecisionContext(text="\n".join(ctx_lines)),
+            questions,
+        )
+
+        tier_rank = {
+            ComplexityTier.TRIVIAL: 0,
+            ComplexityTier.STANDARD: 1,
+            ComplexityTier.COMPLEX: 2,
+            ComplexityTier.EXTREME: 3,
+        }
+        upgraded: list[DynamicModelAssignment] = []
+        for base in base_assignments:
+            ans = resp.answers.get(base.block_id)
+            if ans is None or ans.confidence < confidence_floor or ans.choice not in tier_choices:
+                upgraded.append(base)
+                continue
+            decided_tier = ComplexityTier(ans.choice)
+            # Never downgrade an EXTREME structural block (e.g. display proof) below COMPLEX.
+            if (
+                base.metrics.tier == ComplexityTier.EXTREME
+                and tier_rank[decided_tier] < tier_rank[ComplexityTier.COMPLEX]
+            ):
+                decided_tier = ComplexityTier.COMPLEX
+
+            assigned_model, dispatch_reason = self._select_model_for_tier(decided_tier)
+            est_cost = self._estimate_block_cost(assigned_model, base.metrics.char_count)
+            flagship_cost = base.monolithic_flagship_cost_usd
+            savings_ratio = (
+                round((flagship_cost - est_cost) / flagship_cost, 4) if flagship_cost > 0 else 0.0
+            )
+            upgraded.append(
+                DynamicModelAssignment(
+                    block_id=base.block_id,
+                    assigned_model=assigned_model,
+                    tier=decided_tier,
+                    metrics=base.metrics,
+                    reason=(
+                        f"{dispatch_reason} "
+                        f"[decision:{decision_provider.backend} p={ans.confidence:.2f}]"
+                    ),
+                    is_escalated=tier_rank[decided_tier] > tier_rank[base.tier],
+                    estimated_cost_usd=est_cost,
+                    monolithic_flagship_cost_usd=flagship_cost,
+                    savings_ratio=max(0.0, savings_ratio),
+                )
+            )
+        return upgraded
+
+    def _select_model_for_tier(self, tier: ComplexityTier) -> tuple[str, str]:
+        """Map an effective complexity tier to ``(model_name, reason)`` under active policy."""
+        if self.policy == DynamicRoutingPolicy.QUALITY_FIRST:
+            if tier in (ComplexityTier.COMPLEX, ComplexityTier.EXTREME):
+                return (
+                    self.flagship_model,
+                    "Quality-First policy: escalated to Flagship model for complex block",
+                )
+            return self.standard_model, "Quality-First policy: standard tier for non-complex block"
+        if self.policy == DynamicRoutingPolicy.COST_FIRST:
+            if tier == ComplexityTier.EXTREME:
+                return (
+                    self.standard_model,
+                    "Cost-First policy: capped at Standard model for extreme block",
+                )
+            return self.budget_model, "Cost-First policy: Budget model assigned"
+        if tier in (ComplexityTier.TRIVIAL, ComplexityTier.STANDARD):
+            return self.budget_model, f"Pareto sweet-spot: Budget model for {tier.value} block"
+        if tier == ComplexityTier.COMPLEX:
+            return self.standard_model, "Pareto sweet-spot: Standard model for complex block"
+        return (
+            self.flagship_model,
+            "Pareto sweet-spot: Flagship model for extreme mathematical/code proof",
         )
 
     def simulate_document_routing(

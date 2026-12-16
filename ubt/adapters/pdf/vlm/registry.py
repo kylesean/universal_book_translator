@@ -106,16 +106,16 @@ def _vision_factory() -> VlmDriver:
     return VisionEndpointDriver()
 
 
-def _unlimited_ocr2_factory() -> VlmDriver:
-    from ubt.adapters.pdf.vlm.drivers.unlimited_ocr2_driver import UnlimitedOcr2Driver
+def _structured_vlm_factory() -> VlmDriver:
+    from ubt.adapters.pdf.vlm.drivers.structured_vlm_driver import StructuredVlmOcrDriver
 
-    return UnlimitedOcr2Driver()
+    return StructuredVlmOcrDriver()
 
 
 register_driver("rapidocr", _rapidocr_factory, local=True)
 register_driver("sidecar", _sidecar_factory, local=True)
 register_driver("vision", _vision_factory, local=False)
-register_driver("unlimited-ocr2", _unlimited_ocr2_factory, local=True)
+register_driver("vlm-structured", _structured_vlm_factory, local=True)
 
 
 def _probe_local(
@@ -135,8 +135,26 @@ def _probe_local(
     egress choke point, not this function, owns the exception.
     """
     # 1. An explicitly configured local vision endpoint.
+    # Compact 2026-12 document-parsing VLMs (OvisOCR2, PaddleOCR-VL-1.6,
+    # GLM-OCR, LightOnOCR-3, HunyuanOCR-1.5, Granite-Docling) route through
+    # StructuredVlmOcrDriver so grounded bounding boxes are preserved.
     vision_ep = endpoint or os.environ.get("UBT_OCR_ENDPOINT") or ""
+    vlm_profile = os.environ.get("UBT_OCR_VLM_PROFILE", "").strip().lower()
     if vision_ep and model and endpoint_on_this_machine(vision_ep):
+        from ubt.adapters.pdf.vlm.drivers.structured_vlm_driver import (
+            VLM_OCR_PROFILES,
+            StructuredVlmOcrDriver,
+            is_structured_vlm_model,
+        )
+
+        if vlm_profile in VLM_OCR_PROFILES or is_structured_vlm_model(model):
+            return "vlm-structured", StructuredVlmOcrDriver(
+                endpoint=vision_ep,
+                api_key=api_key,
+                model=model,
+                profile=vlm_profile or None,
+            )
+
         from ubt.adapters.pdf.vlm.drivers.cloud_driver import VisionEndpointDriver
 
         return "vision", VisionEndpointDriver(endpoint=vision_ep, api_key=api_key, model=model)
@@ -165,11 +183,6 @@ def _probe_local(
             "so the vision endpoint has something to serve.",
             vision_ep,
         )
-
-    # 5. In-process Unlimited-OCR-2 (proofread only): configured via its model
-    # path env, runs behind a resident worker on this machine.
-    if os.environ.get("UBT_UNLIMITED_OCR2_MODEL", "").strip():
-        return "unlimited-ocr2", get_driver("unlimited-ocr2")
 
     return None, None
 

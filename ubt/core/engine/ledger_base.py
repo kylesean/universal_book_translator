@@ -46,15 +46,9 @@ from ubt.core.ir.models import (
 from ubt.model.ast import Confidence, RegionKind
 from ubt.model.span import CompositeSpan, boxes_from_provenance
 
-#: The single, flattened schema version. Bumped only when ``_SCHEMA_SQL``
-#: changes; there is no longer a migration ladder behind it.
-#:
-#: Deliberately a high sentinel, not ``1``: the retired ladder stamped real
-#: databases with ``user_version`` 1..14, so ``1`` would collide with the old
-#: ladder's first rung and a genuine legacy file could pass the "already at the
-#: baseline" check. A value the old code could never have written makes the
-#: fresh/legacy discrimination unambiguous.
-SCHEMA_VERSION = 1000
+#: The single, flattened v2 schema version. Bumped to 2000 for the v2 frontier
+#: stack (calibrated decision confidence, dynamic route tier, visual QA state).
+SCHEMA_VERSION = 2000
 
 #: The authoritative schema. Fresh databases are created from this directly.
 #: There is no destructive migration ladder; only additive nullable columns and
@@ -88,6 +82,9 @@ _SCHEMA_SQL = """
         glossary_hits_json TEXT,
         mtqe_score REAL,
         mtqe_score_source TEXT DEFAULT NULL,
+        decision_confidence REAL DEFAULT NULL,
+        route_tier TEXT DEFAULT NULL,
+        visual_qa_json TEXT DEFAULT NULL,
         repair_rounds INTEGER DEFAULT 0,
         redraft_count INTEGER DEFAULT 0,
         error_flags_json TEXT,
@@ -141,6 +138,7 @@ _SCHEMA_SQL = """
     -- verified). Fresh databases only — existing ledgers keep working without
     -- it, per the no-in-place-migration rule.
     CREATE INDEX IF NOT EXISTS idx_blocks_spine ON blocks(job_id, spine_index);
+    CREATE INDEX IF NOT EXISTS idx_blocks_uncertainty ON blocks(job_id, decision_confidence, mtqe_score);
 """
 
 #: Per-page typographic geometry, as *measured from the source* and as
@@ -220,6 +218,9 @@ _REQUIRED_BLOCK_COLUMNS = frozenset(
         "glossary_hits_json",
         "mtqe_score",
         "mtqe_score_source",
+        "decision_confidence",
+        "route_tier",
+        "visual_qa_json",
         "repair_rounds",
         "error_flags_json",
         "mqm_severity",
@@ -292,6 +293,8 @@ def _upsert_blocks_batch(cursor: sqlite3.Cursor, job_id: str, blocks: Sequence[I
             json.dumps(b.glossary_hits, ensure_ascii=False),
             b.mtqe_score,
             b.mtqe_score_source,
+            b.decision_confidence,
+            b.route_tier,
             b.repair_rounds,
             json.dumps(b.error_flags, ensure_ascii=False),
             b.region.value if b.region else None,
@@ -323,14 +326,14 @@ def _upsert_blocks_batch(cursor: sqlite3.Cursor, job_id: str, blocks: Sequence[I
             block_id, job_id, flow_id, spine_index, block_type,
             bbox_json, style_json, source_text, draft_text, target_text,
             status, skip_translate, glossary_hits_json, mtqe_score,
-            mtqe_score_source, repair_rounds, error_flags_json,
+            mtqe_score_source, decision_confidence, route_tier, repair_rounds, error_flags_json,
             layout_role,
             policy_translate, policy_reason, provenance_json,
             mqm_severity, mqm_spans_json,
             level, marker, confidence, decorative,
             span_chars_json,
             updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
         ON CONFLICT(job_id, block_id) DO UPDATE SET
             flow_id = excluded.flow_id,
             spine_index = excluded.spine_index,
@@ -376,6 +379,8 @@ def _upsert_blocks_batch(cursor: sqlite3.Cursor, job_id: str, blocks: Sequence[I
                 THEN NULL
                 ELSE COALESCE(excluded.mtqe_score_source, blocks.mtqe_score_source)
             END,
+            decision_confidence = COALESCE(excluded.decision_confidence, blocks.decision_confidence),
+            route_tier = COALESCE(excluded.route_tier, blocks.route_tier),
             error_flags_json = CASE
                 WHEN excluded.skip_translate = 0 AND blocks.skip_translate = 1
                 THEN '[]'
@@ -937,6 +942,8 @@ class LedgerBase:
             glossary_hits=glossary_hits,
             mtqe_score=row["mtqe_score"],
             mtqe_score_source=row["mtqe_score_source"],
+            decision_confidence=row["decision_confidence"],
+            route_tier=row["route_tier"],
             repair_rounds=row["repair_rounds"],
             redraft_count=int(row["redraft_count"] or 0),
             error_flags=error_flags,

@@ -2617,7 +2617,7 @@
           "Jobs"
         ],
         "summary": "List Segments",
-        "description": "A page of a job's finalized blocks for the workbench grid.\n\n``status=issues`` returns everything the fault ribbon counts plus the\nPE-queue members; a concrete ``BlockStatus`` value filters by lifecycle\nstatus. Blocks are projected with their source/target, QE score, flags\nand grouped issue kinds.",
+        "description": "A page of a job's finalized blocks for the workbench grid.\n\n``status=issues`` returns everything the fault ribbon counts plus the\nPE-queue members; a concrete ``BlockStatus`` value filters by lifecycle\nstatus. ``sort=uncertainty`` surfaces blocks with the lowest calibrated\ndecision confidence first for uncertainty-prioritized HITL review.",
         "operationId": "list_segments_jobs__job_id__segments_get",
         "parameters": [
           {
@@ -2659,6 +2659,21 @@
                 }
               ],
               "title": "Block Type"
+            }
+          },
+          {
+            "name": "sort",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "spine",
+                "uncertainty",
+                "lowest_score"
+              ],
+              "type": "string",
+              "default": "spine",
+              "title": "Sort"
             }
           },
           {
@@ -7454,7 +7469,8 @@
                 "enum": [
                   "llm",
                   "gemini_decision",
-                  "jev"
+                  "systemone",
+                  "brier_logprob"
                 ]
               },
               {
@@ -7545,10 +7561,11 @@
             "enum": [
               "llm",
               "gemini_decision",
-              "jev"
+              "systemone",
+              "brier_logprob"
             ],
             "title": "Judge Backend",
-            "description": "Scoring backend when judge is enabled: generative LLM ('llm') or zero-output-token Decision Model API ('gemini_decision' / 'jev')",
+            "description": "Scoring backend when judge is enabled: generative LLM ('llm') or zero-output-token calibrated Decision Model API ('gemini_decision' / 'systemone' / 'brier_logprob')",
             "default": "llm"
           },
           "judge_provider": {
@@ -8143,6 +8160,28 @@
               }
             ],
             "title": "Mtqe Score Source"
+          },
+          "decision_confidence": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decision Confidence"
+          },
+          "route_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Route Tier"
           },
           "error_flags": {
             "items": {

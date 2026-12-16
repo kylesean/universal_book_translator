@@ -70,7 +70,9 @@ def test_an_old_ledger_gains_the_table_without_fresh(tmp_path: Path) -> None:
             block_type TEXT, bbox_json TEXT, style_json TEXT,
             source_text TEXT NOT NULL, draft_text TEXT, target_text TEXT,
             status TEXT NOT NULL, skip_translate INTEGER DEFAULT 0,
-            glossary_hits_json TEXT, mtqe_score REAL, repair_rounds INTEGER DEFAULT 0,
+            glossary_hits_json TEXT, mtqe_score REAL, mtqe_score_source TEXT,
+            decision_confidence REAL, route_tier TEXT, visual_qa_json TEXT,
+            repair_rounds INTEGER DEFAULT 0,
             error_flags_json TEXT, tm_hit INTEGER DEFAULT 0,
             mqm_severity TEXT, mqm_spans_json TEXT, layout_role TEXT,
             policy_translate INTEGER, policy_reason TEXT, provenance_json TEXT,
@@ -106,7 +108,7 @@ def test_an_old_ledger_gains_the_table_without_fresh(tmp_path: Path) -> None:
 
 
 def test_the_schema_version_is_not_bumped_by_this_table() -> None:
-    assert SCHEMA_VERSION == 1000
+    assert SCHEMA_VERSION == 2000
 
 
 def test_a_malformed_page_geometry_table_is_refused(tmp_path: Path) -> None:

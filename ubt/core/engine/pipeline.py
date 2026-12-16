@@ -525,6 +525,21 @@ class PipelineOrchestrator:
         self._judge_provider: Any = None
         self._judge_model: str | None = None
         self._judge_base_url: str | None = None
+        self._decision_provider: Any = None
+        if self.config.decision_enabled:
+            from ubt.core.decision.providers import create_decision_provider
+
+            dec_key = (
+                self.config.decision_api_key.get_secret_value()
+                if self.config.decision_api_key is not None
+                else self.config.api_key.get_secret_value()
+            )
+            self._decision_provider = create_decision_provider(
+                backend=self.config.decision_backend,
+                api_key=dec_key,
+                model=self.config.decision_model,
+                base_url=self.config.decision_base_url,
+            )
 
         if qe_runner is not None:
             self.qe_runner: BaseQERunner = qe_runner
@@ -543,19 +558,25 @@ class PipelineOrchestrator:
             from ubt.core.qe.llm_judge import LLMJudgeQERunner, TieredQERunner
 
             judge: BaseQERunner
-            if self.config.qe_judge_backend in ("gemini_decision", "jev"):
+            if self.config.qe_judge_backend in ("gemini_decision", "systemone", "brier_logprob"):
                 from ubt.core.qe.decision_judge import DecisionQERunner
 
                 raw_key = (
                     self.config.qe_judge_api_key.get_secret_value()
                     if self.config.qe_judge_api_key is not None
-                    else self.config.api_key.get_secret_value()
+                    else (
+                        self.config.decision_api_key.get_secret_value()
+                        if self.config.decision_api_key is not None
+                        else self.config.api_key.get_secret_value()
+                    )
                 )
                 judge = DecisionQERunner(
                     backend=self.config.qe_judge_backend,
                     api_key=raw_key,
-                    model=self.config.qe_judge_model,
-                    base_url=self.config.qe_judge_base_url,
+                    model=self.config.qe_judge_model or self.config.decision_model,
+                    base_url=self.config.qe_judge_base_url or self.config.decision_base_url,
+                    high_threshold=self.config.decision_high_threshold,
+                    low_threshold=self.config.decision_low_threshold,
                 )
                 self._judge_model = judge._model
                 self._judge_base_url = judge._base_url
@@ -1405,6 +1426,7 @@ class PipelineOrchestrator:
             adaptive_policy=adaptive_policy,
             concurrency_sem=concurrency_sem,
             tm=tm,
+            decision_provider=self._decision_provider,
             # Loaded lazily, after ingest has produced the blocks; why it is
             # shared lives in :class:`SourceDocumentIndex`.
             source_document=SourceDocumentIndex(),
@@ -1551,7 +1573,25 @@ class PipelineOrchestrator:
                 # inside the guarded block so construction failures are handled
                 # cleanly.
                 self.config.db_dir.mkdir(parents=True, exist_ok=True)
-                tm = TranslationMemory(self.config.db_dir / "tm.sqlite")
+                tm_embedder: Any = None
+                if (
+                    self.config.tm_semantic_enabled
+                    and self.config.tm_embedding_base_url
+                    and self.config.tm_embedding_model
+                ):
+                    from ubt.core.memory.tm import DEFAULT_SEMANTIC_DIM, OpenAIEmbeddingProvider
+
+                    tm_embedder = OpenAIEmbeddingProvider(
+                        base_url=self.config.tm_embedding_base_url,
+                        model=self.config.tm_embedding_model,
+                        dim=DEFAULT_SEMANTIC_DIM,
+                        api_key=self.config.api_key.get_secret_value(),
+                    )
+                tm = TranslationMemory(
+                    self.config.db_dir / "tm.sqlite",
+                    embedder=tm_embedder,
+                    enable_semantic=bool(self.config.tm_semantic_enabled),
+                )
 
             services, ctx = self._build_stage_context(
                 prep,
@@ -1824,6 +1864,13 @@ class PipelineOrchestrator:
             except Exception as judge_exc:
                 logger.debug(
                     "Error closing judge provider for job %s: %s", actual_job_id, judge_exc
+                )
+        if self._decision_provider is not None:
+            try:
+                await self._decision_provider.aclose()
+            except Exception as dec_exc:
+                logger.debug(
+                    "Error closing decision provider for job %s: %s", actual_job_id, dec_exc
                 )
         if writer_lock is not None:
             try:

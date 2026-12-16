@@ -973,7 +973,8 @@ export interface TranslationDictionary {
     qeJudgeBackendHelp: string
     qeJudgeBackendLlm: string
     qeJudgeBackendGeminiDecision: string
-    qeJudgeBackendJev: string
+    qeJudgeBackendSystemOne: string
+    qeJudgeBackendBrierLogprob: string
     qeEngineHelp: string
     qeJudge: string
     qeJudgeOn: string

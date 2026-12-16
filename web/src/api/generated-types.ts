@@ -705,8 +705,8 @@ export interface paths {
          *
          *     ``status=issues`` returns everything the fault ribbon counts plus the
          *     PE-queue members; a concrete ``BlockStatus`` value filters by lifecycle
-         *     status. Blocks are projected with their source/target, QE score, flags
-         *     and grouped issue kinds.
+         *     status. ``sort=uncertainty`` surfaces blocks with the lowest calibrated
+         *     decision confidence first for uncertainty-prioritized HITL review.
          */
         get: operations["list_segments_jobs__job_id__segments_get"];
         put?: never;
@@ -2387,7 +2387,7 @@ export interface components {
             /** Qe Judge Enabled */
             qe_judge_enabled?: boolean | null;
             /** Qe Judge Backend */
-            qe_judge_backend?: ("llm" | "gemini_decision" | "jev") | null;
+            qe_judge_backend?: ("llm" | "gemini_decision" | "systemone" | "brier_logprob") | null;
             /** Qe Judge Provider */
             qe_judge_provider?: string | null;
             /** Qe Judge Model */
@@ -2423,11 +2423,11 @@ export interface components {
             judge_enabled: boolean;
             /**
              * Judge Backend
-             * @description Scoring backend when judge is enabled: generative LLM ('llm') or zero-output-token Decision Model API ('gemini_decision' / 'jev')
+             * @description Scoring backend when judge is enabled: generative LLM ('llm') or zero-output-token calibrated Decision Model API ('gemini_decision' / 'systemone' / 'brier_logprob')
              * @default llm
              * @enum {string}
              */
-            judge_backend: "llm" | "gemini_decision" | "jev";
+            judge_backend: "llm" | "gemini_decision" | "systemone" | "brier_logprob";
             /**
              * Judge Provider
              * @description Provider block that answers judge calls, when not the translator
@@ -2748,6 +2748,10 @@ export interface components {
             mtqe_score?: number | null;
             /** Mtqe Score Source */
             mtqe_score_source?: string | null;
+            /** Decision Confidence */
+            decision_confidence?: number | null;
+            /** Route Tier */
+            route_tier?: string | null;
             /** Error Flags */
             error_flags?: string[];
             /** Issues */
@@ -4153,6 +4157,7 @@ export interface operations {
             query?: {
                 status?: string | null;
                 block_type?: string | null;
+                sort?: "spine" | "uncertainty" | "lowest_score";
                 limit?: number;
                 offset?: number;
             };

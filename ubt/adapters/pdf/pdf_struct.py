@@ -28,11 +28,20 @@ from typing import Any, cast
 import pikepdf
 from pikepdf import Dictionary, Name, Page, Pdf
 
+from ubt.adapters.pdf.tagged_pdf import (
+    TaggedPdfSummary,
+    TaggedStructureNode,
+    inspect_tagged_pdf,
+)
+
 logger = logging.getLogger(__name__)
 
 __all__ = [
+    "TaggedPdfSummary",
+    "TaggedStructureNode",
     "content_stream_bytes",
     "count_ops",
+    "inspect_tagged_pdf",
     "open_pdf",
     "page_box",
     "page_count",

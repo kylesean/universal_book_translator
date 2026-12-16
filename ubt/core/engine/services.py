@@ -29,6 +29,7 @@ from ubt.core.validators.html_delta import HTMLDeltaValidator
 
 if TYPE_CHECKING:
     from ubt.core.config import UBTConfig
+    from ubt.core.decision.providers import DecisionProvider
     from ubt.core.engine.repair_loop import RepairLoop
     from ubt.core.engine.source_document import SourceDocumentIndex
     from ubt.core.memory.tm import TranslationMemory
@@ -54,6 +55,7 @@ class RunServices:
     adaptive_policy: AdaptivePolicy
     concurrency_sem: asyncio.Semaphore
     tm: TranslationMemory | None = None
+    decision_provider: DecisionProvider | None = None
     html_validator: HTMLDeltaValidator = field(default_factory=HTMLDeltaValidator)
     #: The run's immutable source text, read once and indexed once.
     #:
