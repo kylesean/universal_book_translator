@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 from pdf_builders import write_text_pdf
 
-import ubt.adapters.pdf.oxide_render as oxide_render
+import ubt.adapters.pdf.pdf_backend as pdf_backend
 from ubt.api.review import apply_human_edit
 from ubt.core.config import UBTConfig
 from ubt.core.engine.dry_run import create_dry_run_orchestrator, rehearsal_db_dir
@@ -67,7 +67,7 @@ async def test_a_human_edit_reaches_the_delivered_file(tmp_path: Path) -> None:
     config = _config(tmp_path)
     db_path = rehearsal_db_dir(config.db_dir) / f"{job_id}.sqlite"
 
-    before = _flat("\n".join(oxide_render.extract_page_texts(output)))
+    before = _flat("\n".join(pdf_backend.extract_page_texts(output)))
     assert _EDITED not in before, "the sentinel leaked into the pre-edit render"
 
     event = await re_export_job(
@@ -79,7 +79,7 @@ async def test_a_human_edit_reaches_the_delivered_file(tmp_path: Path) -> None:
     )
 
     assert event.artifact_path == str(output)
-    after = _flat("\n".join(oxide_render.extract_page_texts(output)))
+    after = _flat("\n".join(pdf_backend.extract_page_texts(output)))
     assert _EDITED in after, "the human edit did not reach the delivered PDF"
 
 
@@ -131,4 +131,4 @@ async def test_a_re_export_never_rewrites_a_block(tmp_path: Path) -> None:
 
     changed = {bid for bid in before if before[bid] != after.get(bid)}
     assert not changed, f"re-export rewrote block(s) {sorted(changed)}"
-    assert _EDITED in _flat("\n".join(oxide_render.extract_page_texts(output)))
+    assert _EDITED in _flat("\n".join(pdf_backend.extract_page_texts(output)))

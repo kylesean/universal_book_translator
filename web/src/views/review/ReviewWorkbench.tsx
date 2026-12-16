@@ -62,6 +62,7 @@ import {
   pagePreviewUrl,
   sourcePageUrl,
   type Segment,
+  type SegmentSort,
   type IssuesReport,
 } from '@/api/client'
 import { useI18n } from '@/i18n/useI18n'
@@ -160,6 +161,7 @@ export function ReviewWorkbench() {
     searchParams.get('view') === 'flow' ? 'reading_flow' : 'segments'
   )
   const [filter, setFilter] = useState<Filter>('issues')
+  const [sortOrder, setSortOrder] = useState<SegmentSort>('spine')
 
   const [segments, setSegments] = useState<Segment[]>([])
   const [segmentTotal, setSegmentTotal] = useState(0)
@@ -198,7 +200,7 @@ export function ReviewWorkbench() {
     setError(null)
     try {
       const [segmentData, issueData, listing] = await Promise.all([
-        listSegments(jobId, { status: filter, limit: PAGE_LIMIT, offset: 0 }),
+        listSegments(jobId, { status: filter, sort: sortOrder, limit: PAGE_LIMIT, offset: 0 }),
         listIssues(jobId),
         // The delivered file's freshness, from the ledger — not from this tab's
         // memory. `reExportPending` used to be set only by a save in this
@@ -223,7 +225,7 @@ export function ReviewWorkbench() {
     } finally {
       if (seq === loadSeqRef.current) setLoading(false)
     }
-  }, [jobId, filter, t])
+  }, [jobId, filter, sortOrder, t])
 
   // Append the next window. The backend returns ``total`` with every page, so
   // the "load more" button can state how much is left instead of guessing.
@@ -238,6 +240,7 @@ export function ReviewWorkbench() {
     try {
       const data = await listSegments(jobId, {
         status: filter,
+        sort: sortOrder,
         limit: PAGE_LIMIT,
         offset: segments.length,
       })
@@ -253,7 +256,7 @@ export function ReviewWorkbench() {
     } finally {
       if (seq === loadSeqRef.current) setLoadingMore(false)
     }
-  }, [jobId, filter, segments.length, loadingMore, t])
+  }, [jobId, filter, sortOrder, segments.length, loadingMore, t])
 
   useEffect(() => {
     void load()
@@ -639,6 +642,13 @@ export function ReviewWorkbench() {
         <dl className="mb-5 grid grid-cols-2 gap-2">
           {[
             [t.review.inspectorQe, inspectorSegment.mtqe_score === null ? '—' : `${Math.round(inspectorSegment.mtqe_score * 100)}%`],
+            [
+              t.review.inspectorDecisionConfidence,
+              inspectorSegment.decision_confidence == null
+                ? '—'
+                : `${Math.round(inspectorSegment.decision_confidence * 100)}%`,
+            ],
+            [t.review.inspectorRouteTier, inspectorSegment.route_tier ?? '—'],
             [t.review.inspectorRepairs, String(inspectorSegment.repair_rounds)],
             [t.review.inspectorTmHit, inspectorSegment.tm_hit ? t.common.yes : '—'],
           ].map(([label, value], index) => (
@@ -816,6 +826,39 @@ export function ReviewWorkbench() {
                 </DropdownMenuRadioItem>
                 <DropdownMenuRadioItem value="all" className="text-xs">
                   {t.review.scopeEverything}
+                </DropdownMenuRadioItem>
+              </DropdownMenuRadioGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" className="h-8 gap-1.5 px-2.5 text-xs">
+                {sortOrder === 'uncertainty'
+                  ? t.review.sortUncertainty
+                  : sortOrder === 'lowest_score'
+                    ? t.review.sortLowestScore
+                    : t.review.sortSpine}
+                <ChevronDown className="opacity-60" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuLabel className="text-xs font-medium text-muted-foreground">
+                {t.review.sortLabel}
+              </DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              <DropdownMenuRadioGroup
+                value={sortOrder}
+                onValueChange={(value) => setSortOrder(value as SegmentSort)}
+              >
+                <DropdownMenuRadioItem value="spine" className="text-xs">
+                  {t.review.sortSpine}
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="uncertainty" className="text-xs">
+                  {t.review.sortUncertainty}
+                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value="lowest_score" className="text-xs">
+                  {t.review.sortLowestScore}
                 </DropdownMenuRadioItem>
               </DropdownMenuRadioGroup>
             </DropdownMenuContent>

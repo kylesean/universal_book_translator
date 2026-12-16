@@ -54,11 +54,11 @@ def render_source_page_png(source_pdf: Path, page: int, dpi: int = 110) -> bytes
     # ubt/render reach back into ubt/adapters — the layering acceptance tool
     # (dump_compiler_edges) forbids that edge. The lazily-resolved attribute
     # keeps preview testable with a monkeypatched module function.
-    from ubt.adapters.pdf.oxide_render import render_page_png
+    from ubt.adapters.pdf.pdf_backend import render_page_png
 
     png = render_page_png(source_pdf, page, dpi)
     if png is None:
-        raise PagePreviewUnavailable("source page rasterization failed (pdf_oxide unavailable)")
+        raise PagePreviewUnavailable("source page rasterization failed (pymupdf unavailable)")
     return png
 
 
@@ -116,9 +116,9 @@ def render_page_preview(
         )
 
     # Function-level: same adapters-edge rule as render_source_page_png above.
-    from ubt.adapters.pdf.oxide_render import render_page_png
+    from ubt.adapters.pdf.pdf_backend import render_page_png
 
     png = render_page_png(composed_pdf, 1, dpi)
     if png is None:
-        raise PagePreviewUnavailable("page rasterization failed (pdf_oxide unavailable)")
+        raise PagePreviewUnavailable("page rasterization failed (pymupdf unavailable)")
     return png

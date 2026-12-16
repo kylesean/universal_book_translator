@@ -1152,6 +1152,12 @@ export interface TranslationDictionary {
     scopeLabel: string
     scopeToReview: string
     scopeEverything: string
+    sortLabel: string
+    sortSpine: string
+    sortUncertainty: string
+    sortLowestScore: string
+    inspectorDecisionConfidence: string
+    inspectorRouteTier: string
     blockPosition: string
     layoutPreview: string
     layoutPreviewHint: string

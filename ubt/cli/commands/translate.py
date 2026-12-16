@@ -5,7 +5,7 @@ import contextlib
 import json
 import logging
 from pathlib import Path
-from typing import Annotated, Any, NoReturn
+from typing import Annotated, Any, Literal, NoReturn
 
 import typer
 from rich.console import Console
@@ -685,6 +685,52 @@ def translate(
             help="Budget model for trivial/standard blocks in dynamic routing",
         ),
     ] = None,
+    decision: Annotated[
+        bool | None,
+        typer.Option(
+            "--decision/--no-decision",
+            help="Enable zero-output-token calibrated Decision Model plane (Gemini Decision 2 / SystemOne / Brier Logprob)",
+            show_default=False,
+        ),
+    ] = None,
+    decision_backend: Annotated[
+        Literal["gemini_decision", "systemone", "brier_logprob"] | None,
+        typer.Option(
+            "--decision-backend",
+            help="Decision Model backend: 'gemini_decision' (Gemini Decision 2), 'systemone' (OpenDecider/Kev/GS1), or 'brier_logprob' (local LLM logprobs)",
+            show_default=False,
+        ),
+    ] = None,
+    decision_model: Annotated[
+        str | None,
+        typer.Option(
+            "--decision-model",
+            help="Decision Model identifier (e.g. gemini-decision-2, opendecider-small, qwen3:4b)",
+        ),
+    ] = None,
+    decision_base_url: Annotated[
+        str | None,
+        typer.Option(
+            "--decision-base-url",
+            help="Decision Model endpoint URL (e.g. http://localhost:8080/v1 or http://localhost:11434/v1)",
+        ),
+    ] = None,
+    decision_visual_qa: Annotated[
+        bool | None,
+        typer.Option(
+            "--decision-visual-qa/--no-decision-visual-qa",
+            help="Run multimodal post-render Visual QA on rendered PDF pages using the Decision Model",
+            show_default=False,
+        ),
+    ] = None,
+    decision_routing: Annotated[
+        bool | None,
+        typer.Option(
+            "--decision-routing/--no-decision-routing",
+            help="Use single-pass calibrated Decision Model for chapter-level difficulty routing",
+            show_default=False,
+        ),
+    ] = None,
     fresh: Annotated[
         bool | None,
         typer.Option(
@@ -705,7 +751,24 @@ def translate(
         str | None,
         typer.Option(
             "--ocr-endpoint",
-            help="OCR server endpoint URL (e.g. http://localhost:8765 or https://api.openai.com/v1)",
+            help="OCR server endpoint URL (e.g. http://localhost:8765 or http://localhost:8000/v1)",
+        ),
+    ] = None,
+    ocr_vlm_profile: Annotated[
+        Literal[
+            "auto",
+            "ovisocr2",
+            "paddleocr-vl-1.6",
+            "glm-ocr",
+            "lightonocr-3",
+            "hunyuanocr-1.5",
+            "granite-docling",
+        ]
+        | None,
+        typer.Option(
+            "--ocr-vlm-profile",
+            help="Compact 2026-12 local VLM document parser profile for structured bbox-preserving OCR",
+            show_default=False,
         ),
     ] = None,
     ocr_api_key: Annotated[
@@ -814,6 +877,12 @@ def translate(
         "enable_dynamic_routing": dynamic_routing,
         "flagship_model": flagship_model,
         "budget_model": budget_model,
+        "decision_enabled": decision,
+        "decision_backend": decision_backend,
+        "decision_model": decision_model,
+        "decision_base_url": decision_base_url,
+        "decision_visual_qa_enabled": decision_visual_qa,
+        "decision_routing_enabled": decision_routing,
         "translate_chrome": translate_chrome,
         "preset": preset,
         "pdf_engine": pdf_engine,
@@ -822,6 +891,7 @@ def translate(
         "fresh": fresh,
         "ocr_mode": ocr,
         "ocr_endpoint": ocr_endpoint,
+        "ocr_vlm_profile": ocr_vlm_profile,
         "ocr_api_key": ocr_api_key,
         "short_max_pages": short_max_pages,
         "glossary": glossary,

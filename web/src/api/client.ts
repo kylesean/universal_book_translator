@@ -801,6 +801,9 @@ export interface Segment {
   repair_error: string | null
   quarantined: boolean
   mtqe_score: number | null
+  mtqe_score_source?: string | null
+  decision_confidence?: number | null
+  route_tier?: string | null
   error_flags: string[]
   issues: string[]
   human_verified: boolean
@@ -820,13 +823,22 @@ export interface IssuesReport {
   term_drift: Array<Record<string, unknown>>
 }
 
+export type SegmentSort = 'spine' | 'uncertainty' | 'lowest_score'
+
 export async function listSegments(
   jobId: string,
-  params: { status?: string; block_type?: string; limit?: number; offset?: number } = {}
+  params: {
+    status?: string
+    block_type?: string
+    sort?: SegmentSort
+    limit?: number
+    offset?: number
+  } = {}
 ): Promise<{ total: number; segments: Segment[] }> {
   const query = new URLSearchParams()
   if (params.status) query.set('status', params.status)
   if (params.block_type) query.set('block_type', params.block_type)
+  if (params.sort && params.sort !== 'spine') query.set('sort', params.sort)
   if (params.limit !== undefined) query.set('limit', String(params.limit))
   if (params.offset !== undefined) query.set('offset', String(params.offset))
   const res = await apiFetch(`${BASE_URL}/jobs/${encodeURIComponent(jobId)}/segments?${query.toString()}`)

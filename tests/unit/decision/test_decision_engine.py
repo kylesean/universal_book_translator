@@ -283,3 +283,112 @@ async def test_dynamic_pareto_scheduler_with_decision_provider() -> None:
     assert assignments[1].assigned_model == "gemini-3-pro"
     assert assignments[1].tier == ComplexityTier.EXTREME
     assert assignments[1].is_escalated is True
+
+
+@pytest.mark.asyncio
+async def test_ingest_boundary_disambiguation_marks_header_footer_skip() -> None:
+    from ubt.core.engine.stages.ingest import apply_decision_boundary_disambiguation
+    from ubt.core.ir.models import BlockStatus, BlockType, FlowID, IRBlock, make_element
+    from ubt.model.ast import Confidence
+
+    async def fake_post(
+        url: str, headers: dict[str, str], payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        return {
+            "answers": {
+                "role:b_hdr": {"type": "choice", "choice": "header_footer", "confidence": 0.94},
+                "role:b_body": {"type": "choice", "choice": "prose", "confidence": 0.91},
+                "merge:b_body": {"type": "noul", "noul": 0.1},
+            }
+        }
+
+    provider = GeminiDecisionProvider(api_key="k", post_fn=fake_post)
+    blocks = [
+        IRBlock(
+            element=make_element(
+                id="b_hdr",
+                spine_index=0,
+                block_type=BlockType.NARRATIVE,
+                flow_id=FlowID.MAIN_STORY,
+                source_text="Chapter 4  RUNNING HEADER  42",
+                confidence=Confidence.INFERRED,
+            )
+        ),
+        IRBlock(
+            element=make_element(
+                id="b_body",
+                spine_index=1,
+                block_type=BlockType.NARRATIVE,
+                flow_id=FlowID.MAIN_STORY,
+                source_text="This is a normal short sentence.",
+                confidence=Confidence.INFERRED,
+            )
+        ),
+    ]
+    applied = await apply_decision_boundary_disambiguation(blocks, provider)
+    assert applied == 1
+    assert blocks[0].skip_translate is True
+    assert blocks[0].policy_reason == "decision_boundary:header_footer"
+    assert blocks[0].status == BlockStatus.MTQE_PASSED
+    assert blocks[0].decision_confidence == pytest.approx(0.94)
+    assert blocks[1].skip_translate is False
+    assert blocks[1].decision_confidence == pytest.approx(0.91)
+
+
+@pytest.mark.asyncio
+async def test_export_visual_qa_pass_audits_rendered_pdf(tmp_path: Any) -> None:
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import pikepdf
+
+    from ubt.core.config import UBTConfig
+    from ubt.core.engine.ledger import SQLiteJobLedger
+    from ubt.core.engine.stages.export_gates import run_decision_visual_qa_pass
+    from ubt.core.ir.models import BookManifest, ChapterMeta
+
+    pdf_path = Path(tmp_path) / "out.pdf"
+    with pikepdf.new() as pdf:
+        pdf.add_blank_page(page_size=(595, 842))
+        pdf.save(pdf_path)
+
+    ledger = SQLiteJobLedger(Path(tmp_path) / "job.sqlite")
+    try:
+        manifest = BookManifest(
+            doc_id="doc_vqa",
+            title="VQA",
+            source_path=str(pdf_path),
+            chapters=[ChapterMeta(chapter_id="c1", title="C1", spine_index=1)],
+        )
+        ledger.init_job_from_manifest("job_vqa", manifest)
+
+        async def fake_post(
+            url: str, headers: dict[str, str], payload: dict[str, Any]
+        ) -> dict[str, Any]:
+            return {
+                "answers": {
+                    "text_overlap": {"type": "noul", "noul": 0.02},
+                    "formula_collision": {"type": "noul", "noul": 0.01},
+                    "content_clipped": {"type": "noul", "noul": 0.01},
+                    "table_broken": {"type": "noul", "noul": 0.01},
+                    "untranslated_prose": {"type": "noul", "noul": 0.01},
+                    "unreadable_font": {"type": "noul", "noul": 0.01},
+                    "publishability": {"type": "score", "score": 2.9, "confidence": 0.96},
+                }
+            }
+
+        provider = GeminiDecisionProvider(api_key="k", post_fn=fake_post)
+        ctx = SimpleNamespace(
+            config=UBTConfig(decision_enabled=True, decision_visual_qa_enabled=True),
+            ledger=ledger,
+            job_id="job_vqa",
+            target_lang="zh",
+        )
+        summary = await run_decision_visual_qa_pass(ctx, provider, pdf_path)  # type: ignore[arg-type]
+        assert summary is not None
+        assert summary["pages_audited"] == 1
+        assert summary["rejected_pages"] == []
+        stored = ledger.get_job_metadata_value("job_vqa", "decision_visual_qa")
+        assert isinstance(stored, dict) and stored["pages_audited"] == 1
+    finally:
+        ledger.close()

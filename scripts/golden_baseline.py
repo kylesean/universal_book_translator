@@ -272,9 +272,9 @@ def _sample_pages(total: int, wanted: int = VISUAL_SAMPLE_PAGES) -> list[int]:
 
 def _render_page_png(pdf: Path, page_no: int, resolution: int = 110) -> bytes | None:
     """Rasterise one page with the same pdf_oxide path the artifact gate uses."""
-    from ubt.adapters.pdf import oxide_render
+    from ubt.adapters.pdf import pdf_backend
 
-    return oxide_render.render_page_png(pdf, page_no, dpi=resolution)
+    return pdf_backend.render_page_png(pdf, page_no, dpi=resolution)
 
 
 def _ssim(a_png: bytes, b_png: bytes) -> float | None:

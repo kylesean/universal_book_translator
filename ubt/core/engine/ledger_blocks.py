@@ -866,6 +866,8 @@ class LedgerBlocksMixin(_LedgerHost):
                 draft_text = item.get("draft_text")
                 mtqe_score = item.get("mtqe_score")
                 mtqe_score_source = item.get("mtqe_score_source")
+                decision_confidence = item.get("decision_confidence")
+                route_tier = item.get("route_tier")
                 repair_rounds = item.get("repair_rounds")
                 # Default None so an omitted key preserves
                 # the stored flags instead of overwriting them with "[]".
@@ -907,6 +909,8 @@ class LedgerBlocksMixin(_LedgerHost):
                         draft_text = COALESCE(?, draft_text),
                         mtqe_score = COALESCE(?, mtqe_score),
                         mtqe_score_source = COALESCE(?, mtqe_score_source),
+                        decision_confidence = COALESCE(?, decision_confidence),
+                        route_tier = COALESCE(?, route_tier),
                         repair_rounds = COALESCE(?, repair_rounds),
                         error_flags_json = COALESCE(?, error_flags_json),
                         tm_hit = COALESCE(?, tm_hit),
@@ -923,6 +927,8 @@ class LedgerBlocksMixin(_LedgerHost):
                     draft_text,
                     mtqe_score,
                     mtqe_score_source,
+                    decision_confidence,
+                    route_tier,
                     repair_rounds,
                     json.dumps(error_flags, ensure_ascii=False)
                     if error_flags is not None

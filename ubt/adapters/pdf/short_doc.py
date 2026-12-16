@@ -50,9 +50,9 @@ def probe_pdf_pages(pdf_path: Path) -> tuple[int, int]:
         pass
 
     try:
-        from ubt.adapters.pdf import oxide_render
+        from ubt.adapters.pdf import pdf_backend
 
-        texts = oxide_render.extract_page_texts(Path(pdf_path))
+        texts = pdf_backend.extract_page_texts(Path(pdf_path))
         if not texts:
             return 0, 0
         return len(texts), sum(len(t) for t in texts)

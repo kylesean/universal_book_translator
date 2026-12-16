@@ -204,15 +204,30 @@ async def _audit_pass_sample(
     # audit's entire output. A partly-failed batch has the same shape one level
     # down: one answered pair must not license the bands of the rest.
     measured = _measured_indices(qe_runner, len(scorable))
+    decision_confs = _extract_decision_confidences(qe_runner, len(scorable))
     for index, (block, score) in enumerate(zip(scorable, scores, strict=True)):
         if index not in measured:
             continue
         block.mtqe_score = float(score)
         block.mtqe_score_source = qe_runner.score_source()
+        if decision_confs is not None and index < len(decision_confs):
+            block.decision_confidence = decision_confs[index]
         scored.append(block)
         if score < threshold:
             demoted.append(block)
     return demoted, scored
+
+
+def _extract_decision_confidences(runner: Any, expected: int) -> list[float] | None:
+    """Return per-item calibrated confidences from a DecisionQERunner (direct or wrapped)."""
+    confs = getattr(runner, "last_confidences", None)
+    if isinstance(confs, list) and len(confs) == expected:
+        return [float(c) for c in confs]
+    inner = getattr(runner, "_judge", None)
+    inner_confs = getattr(inner, "last_confidences", None) if inner is not None else None
+    if isinstance(inner_confs, list) and len(inner_confs) == expected:
+        return [float(c) for c in inner_confs]
+    return None
 
 
 def _measured_indices(runner: Any, count: int) -> frozenset[int]:
@@ -387,6 +402,7 @@ async def run_quality_gate_stage(
                     "status": BlockStatus.REPAIR_PENDING,
                     "mtqe_score": b.mtqe_score,
                     "mtqe_score_source": b.mtqe_score_source,
+                    "decision_confidence": b.decision_confidence,
                     "error_flags": b.error_flags,
                     "glossary_hits": b.glossary_hits,
                 }
@@ -395,13 +411,17 @@ async def run_quality_gate_stage(
         if scored:
             # Record what the audit measured for the blocks it let through, so a
             # passing block is not indistinguishable from an unmeasured one.
-            scored_map = {b.id: (b.mtqe_score, b.mtqe_score_source) for b in scored}
+            scored_map = {
+                b.id: (b.mtqe_score, b.mtqe_score_source, b.decision_confidence) for b in scored
+            }
             for update in passed_updates:
                 audit_score = scored_map.get(update["block_id"])
                 if audit_score is not None and audit_score[0] is not None:
                     update["mtqe_score"] = audit_score[0]
                     if audit_score[1] is not None:
                         update["mtqe_score_source"] = audit_score[1]
+                    if audit_score[2] is not None:
+                        update["decision_confidence"] = audit_score[2]
 
     if passed_updates:
         await asyncio.to_thread(ledger.save_checkpoints_batch, passed_updates)
@@ -477,7 +497,10 @@ async def run_quality_gate_stage(
                 )
 
         qe_updates: list[dict[str, Any]] = []
-        for b, score in zip(suspicious_blocks, scores, strict=True):
+        suspicious_confs = (
+            _extract_decision_confidences(runner, len(suspicious_blocks)) if attempt else None
+        )
+        for idx, (b, score) in enumerate(zip(suspicious_blocks, scores, strict=True)):
             # Anchor provenance weighting (pure domain data, no adapter imports)
             # Dual-witness agreement boost (+0.05) when matched and no review needed.
             # Disagreement (needs_review or high vlm_only discrepancy) routes to REPAIR_PENDING.
@@ -506,6 +529,8 @@ async def run_quality_gate_stage(
 
             b.mtqe_score = score
             b.mtqe_score_source = qe_runner.score_source() if score is not None else None
+            if suspicious_confs is not None and idx < len(suspicious_confs):
+                b.decision_confidence = suspicious_confs[idx]
             # Suspicious blocks always enter repair. Every reason the FastPass
             # filter can emit maps to a fatal structural marker, so no measured
             # QE score may release one — the old
@@ -522,6 +547,7 @@ async def run_quality_gate_stage(
                     "status": b.status,
                     "mtqe_score": score,
                     "mtqe_score_source": b.mtqe_score_source,
+                    "decision_confidence": b.decision_confidence,
                     "error_flags": b.error_flags,
                     "glossary_hits": b.glossary_hits,
                 }

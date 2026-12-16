@@ -1303,19 +1303,19 @@ def collect_checks(
             fix_code="poppler.missing",
             params={"missing": list(poppler_missing)},
         )
-    if importlib.util.find_spec("pdf_oxide") is not None:
+    if importlib.util.find_spec("pymupdf") is not None:
         record(
-            "PDF raster (oxide)",
+            "PDF raster (PyMuPDF)",
             "OK",
-            "pdf_oxide in-process page rasterizer",
+            "PyMuPDF (fitz) in-process page rasterizer & text backend",
             code="pdf_raster",
             detail_code="pdf_raster.ok",
         )
     else:
         record(
-            "PDF raster (oxide)",
+            "PDF raster (PyMuPDF)",
             "FAIL",
-            "pdf_oxide is a base dependency but not importable \u2014 pixel gates dead",
+            "pymupdf is a base dependency but not importable \u2014 pixel gates dead",
             fix="reinstall the project environment (uv sync)",
             code="pdf_raster",
             detail_code="pdf_raster.missing",

@@ -57,6 +57,7 @@ from ubt.core.engine.stages.export_gates import (
     _run_artifact_gate,
     apply_render_quality_flags,
     apply_render_skip_flags,
+    run_decision_visual_qa_pass,
 )
 from ubt.core.engine.stages.export_reports import (
     _build_reports,
@@ -796,6 +797,7 @@ async def run_export_stage(
     rendered_path, artifact_report_path, gate = await _run_artifact_gate(
         ctx, adapter, final_blocks, rendered_path, render, claims_finality=owning_run
     )
+    await run_decision_visual_qa_pass(ctx, services.decision_provider, rendered_path)
 
     # Page geometry: what the renderer measured off the source and what it
     # actually delivered, per page. Persisted because this fact existed only

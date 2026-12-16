@@ -6,8 +6,12 @@ from pathlib import Path
 import pytest
 from pdf_builders import write_text_pdf
 
-from ubt.adapters.pdf.oxide_render import extract_page_texts, render_page_png
-from ubt.adapters.pdf.pdf_backend import page_count, render_page_pil
+from ubt.adapters.pdf.pdf_backend import (
+    extract_page_texts,
+    page_count,
+    render_page_pil,
+    render_page_png,
+)
 
 pytestmark = pytest.mark.fast
 
@@ -39,7 +43,7 @@ def test_unified_pymupdf_backend_contract(tmp_path: Path) -> None:
     assert "symbols" in "".join(texts[0].split())
 
 
-def test_oxide_render_legs_map_the_conventions(tmp_path: Path) -> None:
+def test_pymupdf_backend_bounds_and_multipage_texts(tmp_path: Path) -> None:
     pdf = tmp_path / "legs.pdf"
     write_text_pdf(pdf, ["First page body.", "Second page body."])
     png = render_page_png(pdf, page=1, dpi=72)

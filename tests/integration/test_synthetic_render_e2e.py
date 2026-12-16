@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from pdf_builders import write_text_pdf
 
-import ubt.adapters.pdf.oxide_render as oxide_render
+import ubt.adapters.pdf.pdf_backend as pdf_backend
 from ubt.core.config import UBTConfig
 from ubt.core.content.verify import contract_path_for_artifact, load_contract_file
 from ubt.core.engine.dry_run import create_dry_run_orchestrator, rehearsal_db_dir
@@ -105,7 +105,7 @@ async def test_the_synthetic_pdf_reaches_a_delivered_pdf(tmp_path: Path) -> None
 async def test_the_delivered_pdf_carries_every_paragraph(tmp_path: Path) -> None:
     _, output, _ = await _run(tmp_path)
 
-    delivered = _flat("\n".join(oxide_render.extract_page_texts(output)))
+    delivered = _flat("\n".join(pdf_backend.extract_page_texts(output)))
     # The rehearsal translation adds a CJK marker, so a title can wrap inside
     # the source heading box. The pdf-oxide reader may then emit the wrapped
     # lines in a different order; assert every content word survived instead of

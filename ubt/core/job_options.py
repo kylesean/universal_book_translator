@@ -50,6 +50,16 @@ _ENUM_REQUEST_FIELDS: dict[str, tuple[str, ...]] = {
     "ocr_fallback": get_args(OcrFallback),
     "spill_policy": get_args(SpillPolicy),
     "dynamic_routing_policy": ("pareto", "quality_first", "cost_first"),
+    "decision_backend": ("gemini_decision", "systemone", "brier_logprob"),
+    "ocr_vlm_profile": (
+        "auto",
+        "ovisocr2",
+        "paddleocr-vl-1.6",
+        "glm-ocr",
+        "lightonocr-3",
+        "hunyuanocr-1.5",
+        "granite-docling",
+    ),
 }
 
 

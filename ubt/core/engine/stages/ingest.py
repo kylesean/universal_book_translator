@@ -383,8 +383,85 @@ def _reset_job_for_fresh_run(
     ledger.record_job_usage(job_id, {})
 
 
+async def apply_decision_boundary_disambiguation(
+    blocks: list[IRBlock],
+    decision_provider: Any | None,
+    *,
+    high_threshold: float = 0.85,
+    max_candidates: int = 32,
+) -> int:
+    """Disambiguate uncertain/inferred layout blocks in one batched Decision Model call.
+
+    Targets blocks whose heuristic classification has low structural certainty
+    (non-verbatim prose/headings with ``Confidence.INFERRED`` that look like
+    running headers, bibliography lines, or code fragments). High-confidence
+    ``header_footer`` / ``bibliography`` verdicts mark the block skip-translate
+    cleanly so LLM drafting budget is not wasted on chrome or references.
+    """
+    if decision_provider is None or not blocks:
+        return 0
+    from ubt.core.decision.models import CalibratedGate, GateVerdict
+    from ubt.core.decision.triage import BoundaryCandidate, resolve_boundary_blocks
+    from ubt.model.ast import Confidence
+
+    candidates: list[BoundaryCandidate] = []
+    by_id: dict[str, IRBlock] = {}
+    for idx, block in enumerate(blocks):
+        if block.skip_translate or not block.source_text.strip():
+            continue
+        if block.element.confidence is not Confidence.INFERRED:
+            continue
+        # Focus on short or structural-looking boundary candidates to maximize ROI.
+        text = block.source_text.strip()
+        if len(text) > 260:
+            continue
+        prev_text = blocks[idx - 1].source_text.strip() if idx > 0 else ""
+        candidates.append(
+            BoundaryCandidate(
+                block_id=block.id,
+                text=text,
+                prev_text=prev_text,
+                check_merge_with_prev=bool(prev_text),
+            )
+        )
+        by_id[block.id] = block
+        if len(candidates) >= max_candidates:
+            break
+
+    if not candidates:
+        return 0
+
+    try:
+        resolutions = await resolve_boundary_blocks(
+            decision_provider,
+            candidates,
+            gate=CalibratedGate(high_threshold=high_threshold, low_threshold=0.45),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Decision boundary disambiguation skipped (non-fatal): %s", exc)
+        return 0
+
+    applied = 0
+    for res in resolutions:
+        blk = by_id.get(res.block_id)
+        if blk is None or res.role_verdict is not GateVerdict.PASS:
+            continue
+        blk.decision_confidence = res.role_confidence
+        if res.semantic_role in ("header_footer", "bibliography"):
+            blk.policy_translate = False
+            blk.policy_reason = f"decision_boundary:{res.semantic_role}"
+            blk.skip_translate = True
+            blk.status = BlockStatus.MTQE_PASSED
+            blk.target_text = blk.source_text
+            blk.mtqe_score = 1.0
+            applied += 1
+    return applied
+
+
 async def run_ingest_stage(
     ctx: StageContext,
+    *,
+    decision_provider: Any | None = None,
 ) -> AsyncIterator[TranslationProgressEvent]:
     """Register manifest and stream chapters into SQLite ledger with LNDS noise cleaning."""
     adapter = ctx.require_adapter()
@@ -657,6 +734,13 @@ async def run_ingest_stage(
                     "empty book.",
                     parsed_count,
                     input_path.name,
+                )
+
+            if decision_provider is not None and ctx.config.decision_enabled and cleaned_blocks:
+                await apply_decision_boundary_disambiguation(
+                    cleaned_blocks,
+                    decision_provider,
+                    high_threshold=float(ctx.config.decision_high_threshold),
                 )
 
             chapter.blocks = cleaned_blocks

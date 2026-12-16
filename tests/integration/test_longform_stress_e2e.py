@@ -7,7 +7,7 @@ import psutil
 import pytest
 from pdf_builders import write_text_pdf
 
-import ubt.adapters.pdf.oxide_render as oxide_render
+import ubt.adapters.pdf.pdf_backend as pdf_backend
 from ubt.core.config import UBTConfig
 from ubt.core.engine.dry_run import create_dry_run_orchestrator, rehearsal_db_dir
 from ubt.core.engine.events import EventType
@@ -82,7 +82,7 @@ async def test_45_page_pdf_e2e_stress_and_companion_attestation(tmp_path: Path) 
     assert output_pdf.exists()
     assert output_pdf.read_bytes()[:5] == b"%PDF-", "Delivered artifact is not a valid PDF"
 
-    delivered = " ".join(oxide_render.extract_page_texts(output_pdf))
+    delivered = " ".join(pdf_backend.extract_page_texts(output_pdf))
     for i in (1, 10, 25, 45):
         assert f"In chapter {i}, mathematician Gauss and Archimedes" in delivered
         assert f"[模拟翻译] In chapter {i}" in delivered

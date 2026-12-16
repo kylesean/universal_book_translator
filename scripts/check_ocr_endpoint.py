@@ -61,7 +61,7 @@ def _render_page(pdf: Path, page_no: int, dpi: int = 150) -> bytes:
     only, so all three tests here failed with exit code 2 ("could not render
     the page") rather than reporting anything about the endpoint.
     """
-    from ubt.adapters.pdf.oxide_render import render_page_png
+    from ubt.adapters.pdf.pdf_backend import render_page_png
 
     png = render_page_png(pdf, page_no, dpi)
     if png is None:

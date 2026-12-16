@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from pdf_builders import write_text_pdf
 
-import ubt.adapters.pdf.oxide_render as oxide_render
+import ubt.adapters.pdf.pdf_backend as pdf_backend
 from ubt.core.config import UBTConfig
 from ubt.core.engine.dry_run import create_dry_run_orchestrator, rehearsal_db_dir
 from ubt.core.engine.events import EventType, TranslationProgressEvent
@@ -135,7 +135,7 @@ def test_a_resumed_run_finishes_the_book_and_delivers_the_pdf(tmp_path: Path) ->
     finally:
         ledger.close()
 
-    delivered = " ".join("\n".join(oxide_render.extract_page_texts(output)).split())
+    delivered = " ".join("\n".join(pdf_backend.extract_page_texts(output)).split())
     for marker in ("Attention Machine", "Finale"):
         assert marker in delivered, f"{marker} missing from the delivered PDF"
 

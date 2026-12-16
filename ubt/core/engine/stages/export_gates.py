@@ -421,6 +421,99 @@ async def _run_artifact_gate(
     return rendered_path, artifact_report_path, gate
 
 
+async def run_decision_visual_qa_pass(
+    ctx: StageContext,
+    decision_provider: Any | None,
+    rendered_path: Path,
+    *,
+    max_pages: int = 8,
+    dpi: int = 120,
+) -> dict[str, Any] | None:
+    """Run multimodal Decision Model Visual QA over sampled rendered PDF pages.
+
+    Rasterizes up to ``max_pages`` evenly spaced pages via PyMuPDF (keeping
+    ``ubt.core`` free of ``ubt.adapters`` imports) and evaluates them in a
+    batched zero-output-token pass. Persists calibrated page verdicts to
+    ``job_meta["decision_visual_qa"]``. Non-fatal by design.
+    """
+    if (
+        decision_provider is None
+        or not getattr(ctx.config, "decision_visual_qa_enabled", False)
+        or rendered_path.suffix.lower() != ".pdf"
+        or not rendered_path.exists()
+    ):
+        return None
+    try:
+        import pymupdf
+
+        from ubt.core.decision.models import CalibratedGate
+        from ubt.core.decision.visual_qa import PageImageInput, evaluate_rendered_pages
+
+        def _render_samples() -> list[PageImageInput]:
+            fitz_mod: Any = pymupdf
+            inputs: list[PageImageInput] = []
+            with fitz_mod.open(str(rendered_path)) as doc:
+                total = len(doc)
+                if total <= 0:
+                    return []
+                if total <= max_pages:
+                    indices = list(range(total))
+                else:
+                    step = max(1, total // max_pages)
+                    indices = sorted({*range(0, total, step), total - 1})[:max_pages]
+                zoom = dpi / 72.0
+                mat = fitz_mod.Matrix(zoom, zoom)
+                for idx in indices:
+                    pix = doc[idx].get_pixmap(matrix=mat, alpha=False)
+                    inputs.append(
+                        PageImageInput(
+                            page_no=idx + 1,
+                            png_bytes=bytes(pix.tobytes("png")),
+                            target_lang=ctx.target_lang,
+                        )
+                    )
+            return inputs
+
+        page_inputs = await asyncio.to_thread(_render_samples)
+        if not page_inputs:
+            return None
+        gate = CalibratedGate(
+            high_threshold=float(ctx.config.decision_high_threshold),
+            low_threshold=float(ctx.config.decision_low_threshold),
+        )
+        results = await evaluate_rendered_pages(decision_provider, page_inputs, gate=gate)
+        summary: dict[str, Any] = {
+            "backend": getattr(decision_provider, "backend", "unknown"),
+            "model": getattr(decision_provider, "model", ""),
+            "pages_audited": len(results),
+            "rejected_pages": [r.page_no for r in results if r.verdict.value == "reject"],
+            "uncertain_pages": [r.page_no for r in results if r.verdict.value == "uncertain"],
+            "pages": [r.model_dump(mode="json") for r in results],
+        }
+        await asyncio.to_thread(
+            ctx.ledger.set_job_metadata_value,
+            ctx.job_id,
+            "decision_visual_qa",
+            summary,
+        )
+        if summary["rejected_pages"]:
+            logger.warning(
+                "Decision Visual QA flagged rejected page(s) %s for job %s",
+                summary["rejected_pages"],
+                ctx.job_id,
+            )
+        return summary
+    except (JobInterruptedError, LedgerWriterLeaseLostError, BudgetExceededError):
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "Decision Visual QA skipped (non-fatal) for job %s: %s",
+            ctx.job_id,
+            exc,
+        )
+        return None
+
+
 async def _persist_crashed_gate_report(
     ctx: StageContext,
     rendered_path: Path,

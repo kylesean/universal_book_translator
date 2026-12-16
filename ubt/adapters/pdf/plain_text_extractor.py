@@ -70,9 +70,9 @@ def sample_pdf_pages(path: Path) -> tuple[int, bool, str]:
     except Exception:  # pdfium probe failed; the oxide extractor below is the fallback
         pass
 
-    from ubt.adapters.pdf import oxide_render
+    from ubt.adapters.pdf import pdf_backend
 
-    texts = oxide_render.extract_page_texts(path)
+    texts = pdf_backend.extract_page_texts(path)
     if not texts:
         return 1, False, ""
     page_count = len(texts)

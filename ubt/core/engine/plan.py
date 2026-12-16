@@ -77,7 +77,13 @@ async def run_stages(
     yielded, so a caller that stops iterating immediately does not lose the
     terminal persistence (TM writeback, finalize hook) to ``GeneratorExit``.
     """
-    async for event in run_ingest_stage(ctx):
+    decision_provider = getattr(services, "decision_provider", None)
+    ingest_stream = (
+        run_ingest_stage(ctx, decision_provider=decision_provider)
+        if decision_provider is not None
+        else run_ingest_stage(ctx)
+    )
+    async for event in ingest_stream:
         yield event
     await run_extraction_witness_stage(ctx, blocks)
     async for event in run_mode_advisory_stage(ctx, facts.layout, facts.render, blocks, services):

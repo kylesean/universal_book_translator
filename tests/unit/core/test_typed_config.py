@@ -218,8 +218,8 @@ def test_provider_config_strict_validation() -> None:
     with pytest.raises(ValidationError):
         ProviderConfig(fallback_models=123)  # type: ignore[arg-type]
 
-    norm = ProviderConfig(qe_engine="comet")
-    assert norm.qe_engine == "heuristic"
+    with pytest.raises(ValidationError):
+        ProviderConfig(qe_engine="comet")
 
     with pytest.raises(ValidationError):
         ProviderConfig(qe_engine="invalid-scorer")

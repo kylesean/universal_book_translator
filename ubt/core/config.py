@@ -312,14 +312,6 @@ class ProviderConfig(BaseModel):
         if not isinstance(v, str):
             raise ValueError("qe_engine must be a string")
         cleaned = v.strip().lower()
-        legacy = {
-            "comet": "heuristic",
-            "cometkiwi": "heuristic",
-            "neural": "heuristic",
-            "subprocess": "heuristic",
-        }
-        if cleaned in legacy:
-            return legacy[cleaned]
         if cleaned not in {"heuristic", "tiered"}:
             raise ValueError("qe_engine must be one of heuristic, tiered")
         return cleaned
@@ -810,17 +802,7 @@ class UBTConfig(RouterConfig, TypstConfig, QualityConfig, EngineConfig, BaseSett
         return {self.ocr_model: endpoint}
 
     # -- QE engine normalization --------------------------------------------------
-    # Canonical QE engines are heuristic | tiered. The retired neural names
-    # (comet / cometkiwi / neural / subprocess) are accepted for backward
-    # compatibility and normalize to the heuristic runner with a warning: the
-    # CC-BY-NC-SA CometKiwi weights were removed for commercial-license
-    # compliance, and a config that asked for them must not crash.
-    _QE_LEGACY_ALIASES: ClassVar[dict[str, str]] = {
-        "comet": "heuristic",
-        "cometkiwi": "heuristic",
-        "neural": "heuristic",
-        "subprocess": "heuristic",
-    }
+    # Canonical QE engines are heuristic | tiered. Retired neural names are rejected.
 
     @field_validator(
         "api_mode",
@@ -884,17 +866,7 @@ class UBTConfig(RouterConfig, TypstConfig, QualityConfig, EngineConfig, BaseSett
     @classmethod
     def _normalize_qe_engine(cls, value: object) -> object:
         if isinstance(value, str):
-            lowered = value.strip().lower()
-            if lowered in cls._QE_LEGACY_ALIASES:
-                logger.warning(
-                    "qe_engine=%r is retired (the neural CometKiwi scorer was "
-                    "removed for commercial-license compliance); normalized to "
-                    "'heuristic'. Use 'tiered' with UBT_QE_JUDGE_ENABLED=true for "
-                    "an LLM-judge gray-zone rescore.",
-                    value,
-                )
-                return cls._QE_LEGACY_ALIASES[lowered]
-            return lowered
+            return value.strip().lower()
         return value
 
     # -- Cross-field invariants ------------------------------------------------------
