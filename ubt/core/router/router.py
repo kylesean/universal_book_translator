@@ -142,11 +142,13 @@ class ModelRouter:
         # outside the pipeline (library/MCP use) lost the guard silently.
         backoff_cooldown_sec: float = 3.0,
         repair_provider: BaseModelProvider | None = None,
+        extra_providers: dict[str, BaseModelProvider] | None = None,
         cancel_token: asyncio.Event | None = None,
         request_timeout: float = 120.0,
     ) -> None:
         self.provider = provider
         self.repair_provider = repair_provider or provider
+        self.extra_providers: dict[str, BaseModelProvider] = dict(extra_providers or {})
         self.request_timeout = request_timeout
         # Master gate for shipping rendered PAGE IMAGES of the book to model
         # endpoints (visual-scalpel repair, VLM judge passthrough). Text
@@ -220,7 +222,9 @@ class ModelRouter:
     def _provider_for(
         self, model: str | None = None, *, is_repair: bool = False
     ) -> BaseModelProvider:
-        """Select primary provider or specialized repair provider based on target model or repair context."""
+        """Select per-model extra provider, repair provider, or primary provider."""
+        if model is not None and model in self.extra_providers:
+            return self.extra_providers[model]
         if (
             is_repair or (model is not None and model == self.repair_model)
         ) and self.repair_provider is not None:
@@ -351,6 +355,13 @@ class ModelRouter:
             repair_url = getattr(self.repair_provider, "base_url", "") or None
             if repair_url:
                 endpoint_map[self.repair_model] = repair_url
+                for model in self._usage_by_model_of(self.repair_provider):
+                    endpoint_map.setdefault(model, repair_url)
+        for model_name, extra_prov in self.extra_providers.items():
+            if extra_prov is not self.provider:
+                extra_url = getattr(extra_prov, "base_url", "") or None
+                if extra_url:
+                    endpoint_map[model_name] = extra_url
         if self._fallback_provider is not None:
             fallback_url = getattr(self._fallback_provider, "base_url", "") or None
             if fallback_url:
@@ -371,6 +382,12 @@ class ModelRouter:
             if callable(repair_closer):
                 with suppress(Exception):
                     await repair_closer()
+        for extra_prov in set(self.extra_providers.values()):
+            if extra_prov is not self.provider and extra_prov is not self.repair_provider:
+                extra_closer = getattr(extra_prov, "aclose", None)
+                if callable(extra_closer):
+                    with suppress(Exception):
+                        await extra_closer()
         if self._fallback_provider is not None:
             fallback_closer = getattr(self._fallback_provider, "aclose", None)
             if callable(fallback_closer):
@@ -882,7 +899,13 @@ class ModelRouter:
             # for translation the output is comparable to the input. Reserving
             # only the prompt under-enforced TPM by ~2x.
             prompt_tokens = _estimate_prompt_tokens(system_prompt, user_prompt)
-            completion_tokens = max_tokens if max_tokens else prompt_tokens
+            # Reserve a realistic output estimate rather than the full ``max_tokens``
+            # safety ceiling (which is often 1024-4096+ even for a 40-token heading
+            # and would throttle TPM by 10x-50x).
+            realistic_completion = max(1, int(prompt_tokens * 1.5))
+            completion_tokens = (
+                min(max_tokens, realistic_completion) if max_tokens else prompt_tokens
+            )
             estimated_tokens = prompt_tokens + max(completion_tokens, 0)
             await self.rate_limiter.acquire(estimated_tokens=estimated_tokens)
             active_provider = self._provider_for(model, is_repair=is_repair)
@@ -1260,27 +1283,48 @@ class ModelRouter:
         estimated_tokens = _estimate_prompt_tokens(prompt, system_prompt or "") + (
             _VISION_TOKENS_PER_PAGE_IMAGE * max(1, len(images_b64_png))
         )
-        await self.rate_limiter.acquire(estimated_tokens=estimated_tokens)
-        try:
-            result = await generate_vision(
-                prompt,
-                images_b64_png,
-                system_prompt=system_prompt,
-                model=model or self.repair_model,
-                temperature=temperature,
-            )
-        except Exception as exc:
-            if _is_rate_limit_error(exc):
-                if hasattr(self.rate_limiter, "report_429_async"):
-                    await self.rate_limiter.report_429_async()
+        target_model = model or self.repair_model
+        last_exc: Exception | None = None
+        for attempt in range(self.max_retries + 1):
+            await self.rate_limiter.acquire(estimated_tokens=estimated_tokens)
+            try:
+                coro = generate_vision(
+                    prompt,
+                    images_b64_png,
+                    system_prompt=system_prompt,
+                    model=target_model,
+                    temperature=temperature,
+                )
+                if self.request_timeout and self.request_timeout > 0:
+                    result = await asyncio.wait_for(coro, timeout=self.request_timeout)
                 else:
-                    self.rate_limiter.report_429()
-            raise
-        if hasattr(self.rate_limiter, "report_success_async"):
-            await self.rate_limiter.report_success_async()
-        else:
-            self.rate_limiter.report_success()
-        return str(result)
+                    result = await coro
+            except (
+                asyncio.CancelledError,
+                JobInterruptedError,
+                BudgetExceededError,
+                LedgerWriterLeaseLostError,
+            ):
+                raise
+            except Exception as exc:
+                last_exc = exc
+                if _is_rate_limit_error(exc):
+                    if hasattr(self.rate_limiter, "report_429_async"):
+                        await self.rate_limiter.report_429_async()
+                    else:
+                        self.rate_limiter.report_429()
+                action = classify_provider_error(exc)
+                if not action.retryable or attempt >= self.max_retries:
+                    raise
+                delay = min(30.0, float(1.5 * (2**attempt)))
+                await self._interruptible_sleep(delay)
+                continue
+            if hasattr(self.rate_limiter, "report_success_async"):
+                await self.rate_limiter.report_success_async()
+            else:
+                self.rate_limiter.report_success()
+            return str(result)
+        raise last_exc or ModelProviderError("Vision completion failed without response")
 
     async def draft(
         self,

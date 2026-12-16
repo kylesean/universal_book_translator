@@ -677,7 +677,10 @@ def test_wizard_sends_layout_columns_within_the_api_range() -> None:
         pytest.skip("web/ frontend is not present in this checkout")
     source = _WIZARD_TSX.read_text(encoding="utf-8")
     assert "layout_columns" in source
-    assert re.search(r"layout_columns:\s*layoutColumns === 'auto' \? null", source)
+    assert re.search(
+        r"layout_columns:\s*(?:deliveryMode === 'faithful' \|\|\s*)?layoutColumns === 'auto' \? null",
+        source,
+    )
     assert "layout_columns" in JobSpec.model_fields
 
 

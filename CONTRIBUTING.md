@@ -93,11 +93,10 @@ pnpm install
 pnpm dev         # Starts Vite dev server with HMR on http://localhost:5173
 ```
 
-When building for production:
+When building for production (from the repository root):
 ```bash
-# Builds the SPA and syncs bundled assets to ubt/api/static
-pnpm build
-python scripts/build_console_assets.py
+# Builds the SPA (tsc -b && vite build) and syncs bundled assets to ubt/api/static
+uv run python scripts/build_console_assets.py
 ```
 
 ---

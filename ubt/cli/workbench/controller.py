@@ -162,11 +162,11 @@ class WorkbenchController:
             self.decrease_concurrency()
             return KeyAction.DECREASE_CONCURRENCY
 
-        if key in ("\t", "l", "L"):
+        if key in ("\t", "l", "L", "\x1b[C"):
             self.next_tab()
             return KeyAction.NEXT_TAB
 
-        if key in ("h", "H"):
+        if key in ("h", "H", "\x1b[D"):
             self.prev_tab()
             return KeyAction.PREV_TAB
 

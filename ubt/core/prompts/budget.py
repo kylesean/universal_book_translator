@@ -121,7 +121,7 @@ def truncate_text_to_budget(
 
     for para in paragraphs:
         para_cost = estimator(para)
-        if kept_paragraphs and (current_cost + para_cost > allowed_tokens):
+        if current_cost + para_cost > allowed_tokens:
             break
         kept_paragraphs.append(para)
         current_cost += para_cost
@@ -136,7 +136,7 @@ def truncate_text_to_budget(
     current_cost = 0
     for line in lines:
         line_cost = estimator(line)
-        if kept_lines and (current_cost + line_cost > allowed_tokens):
+        if current_cost + line_cost > allowed_tokens:
             break
         kept_lines.append(line)
         current_cost += line_cost
@@ -146,8 +146,18 @@ def truncate_text_to_budget(
     if kept_lines:
         return "\n".join(kept_lines).strip() + suffix
 
-    char_budget = max(20, allowed_tokens * 3)
-    return stripped[:char_budget].rstrip() + suffix
+    # Script-aware binary search so CJK (~0.85 tok/char) and Latin (~0.25 tok/char)
+    # both stay strictly within ``allowed_tokens``.
+    lo, hi = 1, len(stripped)
+    best = 1
+    while lo <= hi:
+        mid = (lo + hi) // 2
+        if estimator(stripped[:mid]) <= allowed_tokens:
+            best = mid
+            lo = mid + 1
+        else:
+            hi = mid - 1
+    return stripped[:best].rstrip() + suffix
 
 
 __all__ = [

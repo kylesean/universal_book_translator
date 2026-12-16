@@ -329,6 +329,7 @@ class DraftPolicy:
     macro_chunk_size: int = 8
     dynamic_routing_enabled: bool = False
     dynamic_scheduler: Any | None = None
+    enable_coreference_hints: bool = False
 
 
 def _routing_scheduler(policy: Any) -> Any | None:
@@ -836,27 +837,46 @@ class _DraftProcessor:
             fallback_next_text=fallback_next,
         )
 
-        # Resolve cross-chapter and inter-block coreference disambiguation hints
-        from ubt.core.memory.coreference import CoreferenceResolver
+        # Opt-in cross-chapter and inter-block coreference disambiguation hints
+        # using RAW neighbor text (never the formatted "[READ-ONLY ...]" framing)
+        # and the actual chapter title (never the internal chapter_id namespace).
+        coref_hint = ""
+        if getattr(self.policy, "enable_coreference_hints", False):
+            from ubt.core.memory.coreference import CoreferenceResolver
 
-        coref_resolver = CoreferenceResolver()
-        get_entities_fn = getattr(self.runtime.memory_mgr, "get_salient_entities", None)
-        salient_entities = get_entities_fn() if callable(get_entities_fn) else []
-        glossary_srcs = [
-            str(g.get("source", ""))
-            for g in getattr(self.policy, "glossary_dicts", [])
-            if g.get("source")
-        ]
-        coref_mentions = coref_resolver.resolve_mentions(
-            text=block.source_text,
-            neighbor_text=neighbor_ctx,
-            epoch_entities=salient_entities,
-            chapter_title=current_ch or "",
-            glossary_terms=glossary_srcs,
-        )
-        coref_hint = coref_resolver.format_coreference_prompt_hint(coref_mentions)
-        if coref_hint:
-            neighbor_ctx = f"{neighbor_ctx}\n\n{coref_hint}".strip() if neighbor_ctx else coref_hint
+            coref_resolver = CoreferenceResolver()
+            get_entities_fn = getattr(self.runtime.memory_mgr, "get_salient_entities", None)
+            salient_entities = get_entities_fn() if callable(get_entities_fn) else []
+            glossary_srcs = [
+                str(g.get("source", ""))
+                for g in getattr(self.policy, "glossary_dicts", [])
+                if g.get("source")
+            ]
+            get_raw_l1 = getattr(self.runtime.memory_mgr, "get_l1_raw_text", None)
+            raw_neighbor_text = (
+                get_raw_l1(
+                    target_block=block,
+                    surrounding_blocks=current_batch,
+                    fallback_prev_text=fallback_prev,
+                    fallback_next_text=fallback_next,
+                )
+                if callable(get_raw_l1)
+                else ""
+            )
+            coref_mentions = coref_resolver.resolve_mentions(
+                text=block.source_text,
+                neighbor_text=raw_neighbor_text,
+                epoch_entities=salient_entities,
+                chapter_title=self.chapter_title or "",
+                glossary_terms=glossary_srcs,
+            )
+            coref_hint = coref_resolver.format_coreference_prompt_hint(
+                coref_mentions, target_lang=self.policy.target_lang
+            )
+            if coref_hint:
+                neighbor_ctx = (
+                    f"{neighbor_ctx}\n\n{coref_hint}".strip() if neighbor_ctx else coref_hint
+                )
 
         # Off-loop: regex/parse-heavy masking would otherwise serialize the
         # single event loop across concurrent draft tasks and SSE fan-out. The
@@ -1091,6 +1111,15 @@ class _DraftProcessor:
                     draft_kwargs["char_budget"] = inputs.char_budget
                 return str(await self.runtime.router.draft(**draft_kwargs))
 
+            effective_model: str | None = None
+            if (scheduler := _routing_scheduler(self.policy)) is not None:
+                initial_preview = scheduler.resolve_model_for_block(
+                    routing_block,
+                    glossary_terms=_glossary_source_terms(self.policy),
+                    is_retry_or_repair=False,
+                )
+                effective_model = initial_preview.assigned_model
+
             async def generate(masked_source: str) -> str:
                 """The generate half: one provider draft, with this stage's retries.
 
@@ -1098,7 +1127,7 @@ class _DraftProcessor:
                 :meth:`~ubt.translate.engine.TranslationEngine.draft` owns the
                 cache decision around it.
                 """
-                nonlocal initial_assignment
+                nonlocal initial_assignment, effective_model
                 draft_raw: str | None = None
                 last_exc: Exception | None = None
                 model_override: str | None = None
@@ -1110,7 +1139,19 @@ class _DraftProcessor:
                     )
                     model_override = initial_assignment.assigned_model
 
-                for attempt in range(self.policy.draft_max_retries + 1):
+                # ModelRouter._execute_with_retry already owns provider retries and
+                # backoff. Avoid multiplying outer retries on top of it: only run an
+                # outer retry when the router has no internal retry budget, or once to
+                # escalate to a distinct flagship model under dynamic routing.
+                router_retries = int(getattr(self.runtime.router, "max_retries", 0) or 0)
+                scheduler_active = _routing_scheduler(self.policy) is not None
+                if router_retries > 0:
+                    outer_retries = 1 if scheduler_active else 0
+                else:
+                    outer_retries = self.policy.draft_max_retries
+                effective_model = model_override
+
+                for attempt in range(outer_retries + 1):
                     current_model = model_override
                     if attempt > 0 and (scheduler := _routing_scheduler(self.policy)) is not None:
                         escalated = scheduler.resolve_model_for_block(
@@ -1118,18 +1159,16 @@ class _DraftProcessor:
                             glossary_terms=_glossary_source_terms(self.policy),
                             is_retry_or_repair=True,
                         )
+                        if router_retries > 0 and escalated.assigned_model == model_override:
+                            break
                         current_model = escalated.assigned_model
 
                     try:
+                        effective_model = current_model
                         draft_raw = await _invoke_router_draft(masked_source, current_model)
                         break
                     except Exception as exc:
                         last_exc = exc
-                        # The router already walks its own retry + fallback
-                        # chain and knows which failures are unrecoverable. A
-                        # 401/402/400 will fail identically on every retry, so
-                        # re-asking just multiplies quota burn on top of the
-                        # router's internal retries — bail out immediately.
                         if not classify_provider_error(exc).retryable:
                             logger.warning(
                                 "Non-retryable draft failure for block %s, giving up: %s",
@@ -1137,11 +1176,15 @@ class _DraftProcessor:
                                 exc,
                             )
                             break
-                        if attempt >= self.policy.draft_max_retries:
+                        if attempt >= outer_retries:
                             break
                         delay = min(8.0, self.policy.draft_retry_base_delay * (2**attempt))
                         delay += random.uniform(0, delay * 0.25)
-                        await asyncio.sleep(delay)
+                        sleep_fn = getattr(self.runtime.router, "_interruptible_sleep", None)
+                        if callable(sleep_fn):
+                            await sleep_fn(delay)
+                        else:
+                            await asyncio.sleep(delay)
 
                 if draft_raw is None:
                     raise (
@@ -1160,9 +1203,14 @@ class _DraftProcessor:
                 context = (
                     self.prompt_context(inputs) if self.runtime.engine.cache is not None else ""
                 )
-                draft_raw = await self.runtime.engine.draft(
-                    inputs.masked_source, generate, context=context
-                )
+                if self.runtime.engine.cache is not None and effective_model is not None:
+                    draft_raw = await self.runtime.engine.draft(
+                        inputs.masked_source, generate, context=context, model=effective_model
+                    )
+                else:
+                    draft_raw = await self.runtime.engine.draft(
+                        inputs.masked_source, generate, context=context
+                    )
                 if (
                     (scheduler := _routing_scheduler(self.policy)) is not None
                     and initial_assignment is not None
@@ -1192,6 +1240,7 @@ class _DraftProcessor:
                                 draft_raw = await _invoke_router_draft(
                                     inputs.masked_source, escalated.assigned_model
                                 )
+                                effective_model = escalated.assigned_model
                             except (
                                 asyncio.CancelledError,
                                 JobInterruptedError,
@@ -1209,12 +1258,21 @@ class _DraftProcessor:
                 # Cache only a judged-clean draft: a cached defective draft
                 # replays on every later run, and only repair could recover it.
                 if clean and self.runtime.engine.cache is not None:
-                    await asyncio.to_thread(
-                        self.runtime.engine.remember_draft,
-                        inputs.masked_source,
-                        draft_raw,
-                        context=context,
-                    )
+                    if effective_model is not None:
+                        await asyncio.to_thread(
+                            self.runtime.engine.remember_draft,
+                            inputs.masked_source,
+                            draft_raw,
+                            context=context,
+                            model=effective_model,
+                        )
+                    else:
+                        await asyncio.to_thread(
+                            self.runtime.engine.remember_draft,
+                            inputs.masked_source,
+                            draft_raw,
+                            context=context,
+                        )
             except (
                 asyncio.CancelledError,
                 JobInterruptedError,
@@ -1340,7 +1398,14 @@ class _DraftProcessor:
                     ).assigned_model
 
                 try:
-                    for attempt in range(self.policy.draft_max_retries + 1):
+                    router_retries = int(getattr(self.runtime.router, "max_retries", 0) or 0)
+                    scheduler_active = _routing_scheduler(self.policy) is not None
+                    outer_retries = (
+                        (1 if scheduler_active else 0)
+                        if router_retries > 0
+                        else self.policy.draft_max_retries
+                    )
+                    for attempt in range(outer_retries + 1):
                         current_chunk_model = chunk_model_override
                         if (
                             attempt > 0
@@ -1354,10 +1419,13 @@ class _DraftProcessor:
                                 for rb in routing_blocks
                             ]
                             tier_ranks = {"trivial": 1, "standard": 2, "complex": 3, "extreme": 4}
-                            current_chunk_model = max(
+                            escalated_model = max(
                                 escalated_assignments,
                                 key=lambda a: tier_ranks.get(a.tier.value, 2),
                             ).assigned_model
+                            if router_retries > 0 and escalated_model == chunk_model_override:
+                                break
+                            current_chunk_model = escalated_model
 
                         try:
                             macro_call_kwargs: dict[str, Any] = {
@@ -1386,12 +1454,16 @@ class _DraftProcessor:
                         except Exception as exc:
                             if (
                                 not classify_provider_error(exc).retryable
-                                or attempt >= self.policy.draft_max_retries
+                                or attempt >= outer_retries
                             ):
                                 raise
                             delay = min(8.0, self.policy.draft_retry_base_delay * (2**attempt))
                             delay += random.uniform(0, delay * 0.25)
-                            await asyncio.sleep(delay)
+                            sleep_fn = getattr(self.runtime.router, "_interruptible_sleep", None)
+                            if callable(sleep_fn):
+                                await sleep_fn(delay)
+                            else:
+                                await asyncio.sleep(delay)
                 except (
                     asyncio.CancelledError,
                     JobInterruptedError,
@@ -1921,6 +1993,7 @@ async def _build_draft_runtime(
             macro_chunk_size=max(1, int(config.macro_chunk_size)),
             dynamic_routing_enabled=bool(dynamic_scheduler is not None),
             dynamic_scheduler=dynamic_scheduler,
+            enable_coreference_hints=bool(getattr(config, "enable_coreference_hints", False)),
         ),
         chapter_index=chapter_index,
         chapter_title=chapter_title,

@@ -33,7 +33,7 @@ from ubt.core.ir.models import (
     StyleMeta,
 )
 from ubt.core.ir.serializer import compute_file_sha256_cached
-from ubt.model.ast import Heading, ListItem, Paragraph
+from ubt.model.ast import Caption, FlowKind, Heading, ListItem, Paragraph, RegionKind
 from ubt.model.span import Span
 from ubt.render.delivered_text import delivered_text, is_placeholder
 
@@ -74,7 +74,7 @@ def _unit_to_block(unit: TranslationUnit, spine_index: int) -> IRBlock:
     font_size = float(unit.box_hint.get("font_size_pt", 0.0)) if unit.box_hint else 0.0
     if unit.role == UnitRole.HEADING:
         level = int(unit.codec_meta.get("heading_level") or 2)
-        element: Heading | ListItem | Paragraph = Heading(
+        element: Caption | Heading | ListItem | Paragraph = Heading(
             id=unit.unit_id,
             spine_index=spine_index,
             span=span,
@@ -90,6 +90,46 @@ def _unit_to_block(unit: TranslationUnit, spine_index: int) -> IRBlock:
             span=span,
             skip_translate=not unit.translate,
             font_size=font_size,
+            text=_legacy_inline_text(unit),
+        )
+    elif unit.role == UnitRole.CAPTION:
+        element = Caption(
+            id=unit.unit_id,
+            spine_index=spine_index,
+            span=span,
+            skip_translate=not unit.translate,
+            font_size=font_size,
+            text=_legacy_inline_text(unit),
+        )
+    elif unit.role == UnitRole.FOOTNOTE:
+        element = Paragraph(
+            id=unit.unit_id,
+            spine_index=spine_index,
+            span=span,
+            skip_translate=not unit.translate,
+            font_size=font_size,
+            flow=FlowKind.FOOTNOTE,
+            region=RegionKind.FOOTNOTE,
+            text=_legacy_inline_text(unit),
+        )
+    elif unit.role == UnitRole.TABLE_CELL:
+        element = Paragraph(
+            id=unit.unit_id,
+            spine_index=spine_index,
+            span=span,
+            skip_translate=not unit.translate,
+            font_size=font_size,
+            flow=FlowKind.TABLE_GRID,
+            text=_legacy_inline_text(unit),
+        )
+    elif unit.role == UnitRole.HEADER_FOOTER:
+        element = Paragraph(
+            id=unit.unit_id,
+            spine_index=spine_index,
+            span=span,
+            skip_translate=not unit.translate,
+            font_size=font_size,
+            region=RegionKind.HEADER,
             text=_legacy_inline_text(unit),
         )
     else:
@@ -143,6 +183,7 @@ class DocumentCodecAdapter(BaseDocumentAdapter):
         profile, units = await asyncio.to_thread(self._codec.extract, input_path)
         self._profile = profile
         self._units = list(units)
+        self._last_source = input_path
         file_hash = await asyncio.to_thread(compute_file_sha256_cached, input_path)
         chapter_ids = list(dict.fromkeys(unit.chapter_id for unit in units)) or ["content"]
         chapters = [

@@ -99,6 +99,14 @@ repos:
       # ubt/api/static differs. Mirror that check locally so a push that
       # touched web/ cannot pass the pre-push gates only to go red on CI.
       # It always rebuilds (about a second) rather than guessing from mtimes.
+      - id: console-lint
+        name: console lint (oxlint)
+        entry: sh -c 'cd web && (command -v pnpm >/dev/null 2>&1 && pnpm lint || ./node_modules/.bin/oxlint)'
+        language: system
+        pass_filenames: false
+        always_run: true
+        stages: [pre-push]
+
       - id: console-bundle-fresh
         name: console bundle matches source (build + git diff)
         entry: uv run python scripts/check_console_bundle.py

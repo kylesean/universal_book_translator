@@ -60,29 +60,14 @@ dependencies = [
     "pydantic>=2.7.0",
     "pydantic-settings>=2.2.0",
     "httpx[socks]>=0.27.0",
-    # PDF translation is the product's primary scenario. `auto` keeps a clean
-    # born-digital PDF in the native in-place codec, but a scanned/text-less
-    # PDF needs docling for OCR/VLM ingest, so the engine belongs in the base
-    # set: a bare install without docling cannot process scanned documents. The
-    # [pdf]/[academic] extras keep the pin for older install commands; they
-    # dedupe against this entry.
-    "docling>=2.136.0",
     "beautifulsoup4>=4.12.0",
     "typer>=0.12.0",
     "rich>=13.7.0",
     "fastapi>=0.111.0",
     "uvicorn>=0.30.0",
-    # Replaces the runtime pypdf leg and the poppler pdftoppm subprocess:
-    # page raster + text extraction (ubt/adapters/pdf/oxide_render.py).
-    # Zero transitive deps, ~11MB abi3 wheel, MIT/Apache dual — the same
-    # license profile as pypdfium2. The <0.4 ceiling is deliberate: 0.3.x
-    # bindings have drifted against their own README before. UBT touches
-    # exactly four symbols (PdfDocument / page_count / render_page(dpi=) /
-    # extract_text), and tests/unit/adapters/test_pdf_oxide_contract.py pins
-    # them against a real document — a bump that drifts anything is a red
-    # test, not a runtime None in the artifact gate. Raise the pin only with
-    # that contract green.
-    "pdf-oxide>=0.3.78,<0.4",
+    # Unified fast PDF rasterizer + text/geometry extractor (replaces pdf-oxide
+    # and eliminates per-page PDFIUM_LOCK contention in native layout rendering).
+    "pymupdf>=1.25.0",
     "pypdfium2>=4.30.0",
     "pyahocorasick>=2.1.0",
     "rapidfuzz>=3.9.0",
@@ -91,6 +76,7 @@ dependencies = [
     "pikepdf>=10.13.0.post1",
     "fonttools>=4.50.0",
     "uharfbuzz>=0.45.0",
+    "python-bidi>=0.6.0",
     "onnxruntime>=1.20.0",
     "rapid-layout>=1.2.0",
     "numpy>=1.26.0",
@@ -168,6 +154,15 @@ dev = [
 # Agent entry point: MCP stdio server (Cursor/Codex call ubt_* tools).
 mcp = [
     "mcp>=2.0.0,<3",
+]
+# Scanned PDF + reflow semantic ingestion suite (Docling + Classical detector OCR).
+# Kept out of the lightweight base install so native PDF / EPUB / DOCX / MD / HTML
+# users do not download PyTorch/Docling unless they need scanned-PDF reflow.
+scan = [
+    "docling>=2.136.0",
+    "rapidocr>=3.9.0",
+    "onnxruntime>=1.29.0",
+    "numpy>=1.26.0",
 ]
 pdf = [
     "docling>=2.136.0",
@@ -276,6 +271,9 @@ module = [
     "uharfbuzz.*",
     "rapid_layout.*",
     "lxml.*",
+    "pymupdf.*",
+    "fitz.*",
+    "bidi.*",
 ]
 ignore_missing_imports = true
 

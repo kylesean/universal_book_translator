@@ -1,4 +1,9 @@
-"""Unified Layer 3 orchestrator connecting DocumentCodecs with Translation Core.
+"""Public stateless lightweight Python SDK connecting DocumentCodecs with Translation Core.
+
+Distinct from :class:`ubt.core.engine.pipeline.PipelineOrchestrator` (the stateful,
+SQLite-ledger-backed book compiler used by CLI/API/Worker/MCP), this service offers a
+minimal programmatic ``extract -> translate -> validate -> apply -> compact`` facade
+for callers supplying their own translation callback without a job ledger.
 
 Strictly unidirectional: imports ``ubt.codecs`` (Layer 1) and ``ubt.core``
 (Layer 2), while neither Layer 1 nor Layer 2 imports ``ubt.app``.

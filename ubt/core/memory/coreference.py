@@ -371,21 +371,33 @@ class CoreferenceResolver:
 
         return mentions
 
-    def format_coreference_prompt_hint(self, mentions: Sequence[CoreferenceMention]) -> str:
+    def format_coreference_prompt_hint(
+        self,
+        mentions: Sequence[CoreferenceMention],
+        *,
+        target_lang: str = "zh",
+    ) -> str:
         """Format resolved coreference mentions into concise LLM prompt guidance."""
         resolved = [m for m in mentions if m.inferred_antecedent and m.confidence >= 0.70]
         if not resolved:
             return ""
 
-        lines = [
-            "### Antecedent & Coreference Disambiguation Guidance (指代消歧与主语明晰指南)",
-            "To prevent pronoun blindness and unidiomatic literal translations (e.g. excessive '它/它们'), "
-            "incorporate the following resolved antecedents into your translation:",
-        ]
+        is_zh = target_lang.strip().lower().startswith("zh")
+        if is_zh:
+            lines = [
+                "### Antecedent & Coreference Disambiguation Guidance (指代消歧与主语明晰指南)",
+                "To prevent pronoun blindness and unidiomatic literal translations (e.g. excessive '它/它们'), "
+                "incorporate the following resolved antecedents into your translation:",
+            ]
+        else:
+            lines = [
+                "### Antecedent & Coreference Disambiguation Guidance",
+                "Incorporate the following resolved antecedents accurately in the target language:",
+            ]
         for m in resolved:
             zh_hint = (
                 f", 建议译为: '{m.recommended_chinese_rendering}'"
-                if m.recommended_chinese_rendering
+                if is_zh and m.recommended_chinese_rendering
                 else ""
             )
             lines.append(

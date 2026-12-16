@@ -127,12 +127,14 @@ jobs:
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
 
-      - name: Web console bundle is up to date
-        # `pnpm build` runs `tsc -b` then `vite build`, so this also type-checks
-        # the frontend. The build is deterministic (content-hashed assets), so a
-        # clean `git diff` proves the committed bundle matches the source.
+      - name: Web console lint & bundle are up to date
+        # `pnpm lint` runs oxlint; `pnpm build` runs `tsc -b` then `vite build`,
+        # so this lints and type-checks the frontend. The build is deterministic
+        # (content-hashed assets), so a clean `git status` proves the committed
+        # bundle matches the source with no untracked stale assets.
         run: |
           pnpm --dir web install --frozen-lockfile
+          pnpm --dir web lint
           # `uv run`, like every other Python step here: a bare `python` is the
           # runner's system interpreter, which has none of this project's
           # dependencies. That is not hypothetical -- the script imports
@@ -140,9 +142,9 @@ jobs:
           # it used to trigger made this step die on `ModuleNotFoundError:
           # typer` before it ever compared a bundle.
           uv run python scripts/build_console_assets.py
-          if ! git diff --exit-code --quiet ubt/api/static; then
-            echo "::error::ubt/api/static is stale — run 'pnpm --dir web build && python scripts/build_console_assets.py' and commit the result."
-            git diff --stat ubt/api/static
+          if [ -n "$(git status --porcelain -- ubt/api/static)" ]; then
+            echo "::error::ubt/api/static is stale — run 'uv run python scripts/build_console_assets.py' and commit the result."
+            git status --short -- ubt/api/static
             exit 1
           fi
 

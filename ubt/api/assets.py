@@ -144,7 +144,12 @@ class GlossaryImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     format: Literal["csv", "tsv", "json"] = Field(..., description="Payload format")
-    content: str = Field(..., min_length=1, description="Raw CSV/TSV text or JSON glossary")
+    content: str = Field(
+        ...,
+        min_length=1,
+        max_length=20 * 1024 * 1024,
+        description="Raw CSV/TSV text or JSON glossary",
+    )
 
 
 def parse_glossary_payload(content: str, fmt: str) -> list[tuple[str, str]]:

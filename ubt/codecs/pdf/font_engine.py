@@ -17,23 +17,56 @@ import io
 import logging
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import pikepdf
 import uharfbuzz as hb
 from fontTools import subset
-from fontTools.ttLib import TTFont, TTLibFileIsCollectionError
+from fontTools.ttLib import TTCollection, TTFont, TTLibFileIsCollectionError
+
+_NOTO_CJK_FACE_INDEX: dict[str, int] = {
+    "ja": 0,
+    "ko": 1,
+    "zh": 2,
+}
+_COMPLEX_SCRIPT_LANGS: frozenset[str] = frozenset({"ar", "he", "hi", "mr", "ne", "th"})
+_RTL_LANGS: frozenset[str] = frozenset({"ar", "he"})
 
 
-def _open_ttfont(source: Any, *, lazy: bool) -> TTFont:
-    """Open a standalone TTF/OTF or face 0 of a TTC/OTC font collection."""
+def _resolve_ttc_face_index(source: Any, target_lang: str) -> int:
+    """Choose the best face index inside a ``.ttc``/``.otc`` collection for ``target_lang``."""
+    lang = (target_lang or "zh").lower().split("-")[0]
+    preferred = _NOTO_CJK_FACE_INDEX.get(lang, 0)
+    if preferred <= 0:
+        return 0
+    try:
+        if hasattr(source, "seek"):
+            source.seek(0)
+        ttc = TTCollection(source, lazy=True)
+        try:
+            count = len(ttc.fonts)
+        finally:
+            ttc.close()
+        if hasattr(source, "seek"):
+            source.seek(0)
+        return preferred if preferred < count else 0
+    except Exception:  # noqa: BLE001
+        if hasattr(source, "seek"):
+            source.seek(0)
+        return 0
+
+
+def _open_ttfont(source: Any, *, lazy: bool, target_lang: str = "zh") -> TTFont:
+    """Open a standalone TTF/OTF or the language-appropriate face of a TTC/OTC collection."""
     try:
         return TTFont(source, lazy=lazy)
     except TTLibFileIsCollectionError:
+        idx = _resolve_ttc_face_index(source, target_lang)
         if hasattr(source, "seek"):
             source.seek(0)
-        return TTFont(source, lazy=lazy, fontNumber=0)
+        return TTFont(source, lazy=lazy, fontNumber=idx)
 
 
 logging.getLogger("fontTools.subset").setLevel(logging.WARNING)
@@ -85,8 +118,29 @@ class EmbeddedFont:
     cid_widths: dict[int, int]
     ascent_em: float
     descent_em: float
+    target_lang: str = "zh"
+    hb_font: Any = None
+    src_gid_to_cid: dict[int, int] | None = None
 
     def encode_text(self, text: str) -> bytes:
+        lang = (self.target_lang or "zh").lower().split("-")[0]
+        if lang in _RTL_LANGS:
+            try:
+                from bidi.algorithm import get_display
+
+                text = str(get_display(text))
+            except Exception:  # noqa: BLE001
+                pass
+        if lang in _COMPLEX_SCRIPT_LANGS and self.hb_font is not None and self.src_gid_to_cid:
+            buf = hb.Buffer()
+            buf.add_str(text)
+            buf.guess_segment_properties()
+            hb.shape(self.hb_font, buf)
+            out = bytearray()
+            for info in buf.glyph_infos:
+                cid = self.src_gid_to_cid.get(int(info.codepoint), 0)
+                out.extend(cid.to_bytes(2, "big"))
+            return bytes(out)
         out = bytearray()
         for ch in text:
             cid = self.char_to_cid.get(ch, 0)
@@ -108,12 +162,17 @@ class _LoadedFace:
         "descent_em",
     )
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, target_lang: str = "zh") -> None:
         self.path = path
         self.raw_bytes = path.read_bytes()
-        self.hb_face = hb.Face(self.raw_bytes)
+        face_index = (
+            _resolve_ttc_face_index(io.BytesIO(self.raw_bytes), target_lang)
+            if path.suffix.lower() in {".ttc", ".otc"}
+            else 0
+        )
+        self.hb_face = hb.Face(self.raw_bytes, index=face_index)
         self.hb_font = hb.Font(self.hb_face)
-        tt = _open_ttfont(io.BytesIO(self.raw_bytes), lazy=True)
+        tt = _open_ttfont(io.BytesIO(self.raw_bytes), lazy=True, target_lang=target_lang)
         try:
             self.cmap: dict[int, str] = dict(tt.getBestCmap() or {})
             self.upem = float(tt["head"].unitsPerEm)
@@ -155,14 +214,9 @@ def _first_existing(candidates: list[Path]) -> Path | None:
     return None
 
 
-def resolve_slot_paths(
-    target_lang: str,
-    fonts_dir: Path | None = None,
-) -> dict[FontSlot, Path]:
-    """Select concrete TTF/OTF paths for each :class:`FontSlot`."""
-    fdir = fonts_dir or _default_fonts_dir()
-    lang = (target_lang or "zh").lower().split("-")[0]
-
+@lru_cache(maxsize=64)
+def _resolve_slot_paths_cached(lang: str, fdir_str: str) -> tuple[tuple[FontSlot, Path], ...]:
+    fdir = Path(fdir_str)
     sys_dirs = [
         Path("/usr/share/fonts"),
         Path("/usr/local/share/fonts"),
@@ -181,6 +235,25 @@ def resolve_slot_paths(
                 if found is not None and found.is_file():
                     return found
         return None
+
+    return _resolve_slot_paths_impl(lang, fdir, _find)
+
+
+def resolve_slot_paths(
+    target_lang: str,
+    fonts_dir: Path | None = None,
+) -> dict[FontSlot, Path]:
+    """Select concrete TTF/OTF paths for each :class:`FontSlot` (cached per lang & dir)."""
+    fdir = fonts_dir or _default_fonts_dir()
+    lang = (target_lang or "zh").lower().split("-")[0]
+    return dict(_resolve_slot_paths_cached(lang, str(fdir)))
+
+
+def _resolve_slot_paths_impl(
+    lang: str,
+    fdir: Path,
+    _find: Any,
+) -> tuple[tuple[FontSlot, Path], ...]:
 
     if lang == "ja":
         serif_reg = _find(
@@ -323,7 +396,7 @@ def resolve_slot_paths(
     }
     if cjk_fb is not None:
         slots[FontSlot.CJK_FALLBACK] = cjk_fb
-    return slots
+    return tuple(slots.items())
 
 
 def _to_utf16_hex(cp: int) -> str:
@@ -401,7 +474,7 @@ class FontEngine:
         path = self._slot_paths[slot]
         face = self._faces.get(path)
         if face is None:
-            face = _LoadedFace(path)
+            face = _LoadedFace(path, target_lang=self.target_lang)
             self._faces[path] = face
         return face
 
@@ -505,15 +578,18 @@ class FontEngine:
         chars: set[str],
         resource_name: str,
     ) -> EmbeddedFont:
-        font = _open_ttfont(str(font_path), lazy=False)
+        font = _open_ttfont(str(font_path), lazy=False, target_lang=self.target_lang)
         try:
+            lang = (self.target_lang or "zh").lower().split("-")[0]
+            is_complex = lang in _COMPLEX_SCRIPT_LANGS
             cmap = font.getBestCmap() or {}
             supported_cps = sorted({ord(ch) for ch in chars if ord(ch) in cmap})
             if not supported_cps:
                 supported_cps = [0x20] if 0x20 in cmap else [next(iter(cmap))]
 
+            src_glyph_order = font.getGlyphOrder()
             opts = subset.Options()
-            opts.layout_features = []
+            opts.layout_features = ["*"] if is_complex else []
             opts.drop_tables += ["EBDT", "EBLC", "EBSC", "SVG ", "COLR", "CPAL"]
             opts.notdef_outline = True
             opts.recalc_bounds = True
@@ -526,6 +602,14 @@ class FontEngine:
             gname_to_cid, is_cff = _extract_cid_mapping(font)
             sub_cmap = font.getBestCmap() or {}
             hmtx = font["hmtx"]
+
+            src_gid_to_cid: dict[int, int] | None = None
+            if is_complex:
+                src_gid_to_cid = {
+                    idx: gname_to_cid[gname]
+                    for idx, gname in enumerate(src_glyph_order)
+                    if gname in gname_to_cid
+                }
 
             char_to_cid: dict[str, int] = {}
             cid_widths: dict[int, int] = {}
@@ -634,6 +718,9 @@ class FontEngine:
                 cid_widths=cid_widths,
                 ascent_em=ascent / _EM,
                 descent_em=descent / _EM,
+                target_lang=self.target_lang,
+                hb_font=self._face_for(slot).hb_font if is_complex else None,
+                src_gid_to_cid=src_gid_to_cid,
             )
         finally:
             font.close()

@@ -50,9 +50,15 @@ class InteractiveKeyReader:
 
             def _read_char() -> None:
                 try:
-                    ch = os.read(fd, 32).decode("utf-8", errors="ignore")
-                    for c in ch:
-                        self.on_key(c)
+                    raw = os.read(fd, 32).decode("utf-8", errors="ignore")
+                    idx = 0
+                    while idx < len(raw):
+                        if raw[idx] == "\x1b" and idx + 2 < len(raw) and raw[idx + 1] == "[":
+                            self.on_key(raw[idx : idx + 3])
+                            idx += 3
+                        else:
+                            self.on_key(raw[idx])
+                            idx += 1
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Key read error: %s", exc)
 

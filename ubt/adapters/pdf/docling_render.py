@@ -173,6 +173,7 @@ class DoclingRenderStrategy:
                     allow_landscape_tables=getattr(self, "allow_landscape_tables", None),
                     page_setup=page_setup,
                     source_pdf=source_pdf_path,
+                    style_profile=style_profile,
                     **overrides,
                 )
 
@@ -188,6 +189,10 @@ class DoclingRenderStrategy:
             )
             if heal_report.healed:
                 manifest.metadata["auto_healing"] = heal_report.to_dict()
+                if healer.winning_renderer is not None:
+                    renderer = healer.winning_renderer
+                if healer.winning_stats is not None:
+                    stats = healer.winning_stats
 
         record_toolchain_versions(manifest)
         self.last_render_skips = list(renderer.last_render_skips) + [
@@ -214,9 +219,9 @@ class DoclingRenderStrategy:
             source = Path(str(getattr(manifest, "source_path", "") or ""))
             if not source.exists():
                 return None
-            import hashlib
+            from ubt.core.ir.serializer import compute_file_sha256_cached
 
-            digest = hashlib.sha256(source.read_bytes()).hexdigest()
+            digest = compute_file_sha256_cached(source)
             root = docling_asset_dir(digest)
             return root if root.exists() else None
         except Exception as exc:  # pragma: no cover - best-effort asset lookup

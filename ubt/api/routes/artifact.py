@@ -799,13 +799,20 @@ def register_artifact_routes(api_app: FastAPI, scope: ApiScope) -> None:
 
         _, media_type = DELIVERABLE_LABELS[key]
         if inline:
+            preview_type = _preview_media_type(resolved, media_type)
+            # Untrusted HTML generated from book text runs scriptless in an opaque
+            # sandbox origin. PDFs need Chromium's built-in viewer inside our
+            # same-origin preview iframe, which a tokenless ``sandbox`` blocks.
+            csp = (
+                "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
+                if preview_type == "application/pdf"
+                else "sandbox"
+            )
             return FileResponse(
                 path=resolved,
-                media_type=_preview_media_type(resolved, media_type),
+                media_type=preview_type,
                 headers={
-                    # Opaque origin, no script execution — for engine-generated
-                    # HTML built out of untrusted book text.
-                    "Content-Security-Policy": "sandbox",
+                    "Content-Security-Policy": csp,
                     "X-Content-Type-Options": "nosniff",
                 },
             )

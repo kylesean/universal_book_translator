@@ -650,7 +650,8 @@ export function NewJobWizard() {
     allow_overflow_compaction: true,
     max_overflow_compaction_units: 32,
     // null = "align to the source layout"; the engine rejects anything but 1/2.
-    layout_columns: layoutColumns === 'auto' ? null : Number(layoutColumns),
+    layout_columns:
+      deliveryMode === 'faithful' || layoutColumns === 'auto' ? null : Number(layoutColumns),
     // null = follow UBTConfig's operator default, not a hard-coded false.
     translate_chrome: translateChrome === 'auto' ? null : translateChrome === 'on',
     // null = follow UBT_OCR_MODE / config default.

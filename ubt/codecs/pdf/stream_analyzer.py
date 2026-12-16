@@ -650,6 +650,169 @@ def _split_tj_segments(
     return segments, total_adv
 
 
+_MAX_FORM_XOBJECT_DEPTH = 4
+
+
+def _walk_form_xobject(
+    *,
+    page_resources: Any,
+    xobj_name: str,
+    parent_ctm: Matrix,
+    parent_color: tuple[float, float, float],
+    s2l: Matrix,
+    parent_fonts: dict[str, _ParsedFont],
+    out_ops: list[StreamTextOp],
+    depth: int,
+) -> None:
+    """Recursively inspect ``/Subtype /Form`` XObjects referenced by ``Do`` (depth-bounded)."""
+    if depth >= _MAX_FORM_XOBJECT_DEPTH or not isinstance(page_resources, pikepdf.Dictionary):
+        return
+    xobjs = page_resources.get("/XObject")
+    if not isinstance(xobjs, pikepdf.Dictionary):
+        return
+    key = xobj_name if xobj_name.startswith("/") else "/" + xobj_name
+    xobj = xobjs.get(key)
+    if not isinstance(xobj, pikepdf.Stream) or str(xobj.get("/Subtype", "")) != "/Form":
+        return
+
+    form_mat: Matrix = IDENTITY_MATRIX
+    raw_mat = xobj.get("/Matrix")
+    if isinstance(raw_mat, pikepdf.Array) and len(raw_mat) >= 6:
+        with contextlib.suppress(TypeError, ValueError):
+            form_mat = (
+                float(raw_mat[0]),
+                float(raw_mat[1]),
+                float(raw_mat[2]),
+                float(raw_mat[3]),
+                float(raw_mat[4]),
+                float(raw_mat[5]),
+            )
+
+    ctm: Matrix = mat_mul(form_mat, parent_ctm)
+    color_rgb = parent_color
+    form_res = xobj.get("/Resources")
+    fonts = dict(parent_fonts)
+    if isinstance(form_res, pikepdf.Dictionary):
+        fonts.update(_parse_page_fonts(xobj))  # type: ignore[arg-type]
+
+    try:
+        instructions = pikepdf.parse_content_stream(xobj)
+    except Exception:  # noqa: BLE001
+        return
+
+    gstack: list[tuple[Matrix, tuple[float, float, float]]] = []
+    in_text = False
+    tm: Matrix = IDENTITY_MATRIX
+    tlm: Matrix = IDENTITY_MATRIX
+    cur_font_res = ""
+    cur_font_size = 10.0
+    tc = tw = tl = ts = 0.0
+    tz = 100.0
+
+    for inst in instructions:
+        op = str(inst.operator)
+        operands = list(inst.operands)
+        if op == "q":
+            gstack.append((ctm, color_rgb))
+        elif op == "Q":
+            if gstack:
+                ctm, color_rgb = gstack.pop()
+        elif op == "cm" and len(operands) >= 6:
+            with contextlib.suppress(TypeError, ValueError):
+                m = tuple(float(v) for v in operands[:6])
+                ctm = mat_mul((m[0], m[1], m[2], m[3], m[4], m[5]), ctm)
+        elif op == "BT":
+            in_text = True
+            tm = IDENTITY_MATRIX
+            tlm = IDENTITY_MATRIX
+        elif op == "ET":
+            in_text = False
+        elif op == "Tf" and len(operands) >= 2:
+            res = str(operands[0])
+            cur_font_res = res if res.startswith("/") else "/" + res
+            with contextlib.suppress(TypeError, ValueError):
+                cur_font_size = float(operands[1])
+        elif op == "Tm" and len(operands) >= 6:
+            with contextlib.suppress(TypeError, ValueError):
+                m = tuple(float(v) for v in operands[:6])
+                tm = (m[0], m[1], m[2], m[3], m[4], m[5])
+                tlm = tm
+        elif op in {"Td", "TD"} and len(operands) >= 2:
+            with contextlib.suppress(TypeError, ValueError):
+                tx, ty = float(operands[0]), float(operands[1])
+                if op == "TD":
+                    tl = -ty
+                tlm = mat_mul((1.0, 0.0, 0.0, 1.0, tx, ty), tlm)
+                tm = tlm
+        elif op == "T*":
+            tlm = mat_mul((1.0, 0.0, 0.0, 1.0, 0.0, -tl), tlm)
+            tm = tlm
+        elif op == "Do" and len(operands) >= 1:
+            _walk_form_xobject(
+                page_resources=form_res
+                if isinstance(form_res, pikepdf.Dictionary)
+                else page_resources,
+                xobj_name=str(operands[0]),
+                parent_ctm=ctm,
+                parent_color=color_rgb,
+                s2l=s2l,
+                parent_fonts=fonts,
+                out_ops=out_ops,
+                depth=depth + 1,
+            )
+        elif in_text and op in {"Tj", "TJ", "'", '"'}:
+            pfont = fonts.get(cur_font_res)
+            if op == "'" or op == '"':
+                tlm = mat_mul((1.0, 0.0, 0.0, 1.0, 0.0, -tl), tlm)
+                tm = tlm
+            decoded, adv = _measure_and_decode_show(op, operands, pfont, cur_font_size, tc, tw, tz)
+            if decoded:
+                trm_logical = mat_mul(tm, mat_mul(ctm, s2l))
+                eff_size = abs(cur_font_size) * math.hypot(trm_logical[2], trm_logical[3])
+                eff_size = max(1.0, eff_size)
+                asc = 0.85
+                desc = -0.20
+                x0, y0 = mat_apply(trm_logical, 0.0, desc * abs(cur_font_size) + ts)
+                x1, y1 = mat_apply(trm_logical, adv, asc * abs(cur_font_size) + ts)
+                bx0, bx1 = min(x0, x1), max(x0, x1)
+                by0, by1 = min(y0, y1), max(y0, y1)
+                _, base_y = mat_apply(trm_logical, 0.0, ts)
+                snap = OpGraphicsSnapshot(
+                    ctm=ctm,
+                    text_matrix=tm,
+                    font_resource=cur_font_res,
+                    font_size_operand=cur_font_size,
+                    tc=tc,
+                    tw=tw,
+                    tz=tz,
+                    ts=ts,
+                    color_rgb=color_rgb,
+                )
+                out_ops.append(
+                    StreamTextOp(
+                        op_index=-1,
+                        operator=op,
+                        text=decoded,
+                        bbox=(bx0, by0, bx1, by1),
+                        baseline_y=base_y,
+                        font_resource=cur_font_res,
+                        font_name=pfont.base_name if pfont else "",
+                        font_size_pt=eff_size,
+                        color_rgb=color_rgb,
+                        is_bold=pfont.is_bold if pfont else False,
+                        is_italic=pfont.is_italic if pfont else False,
+                        is_serif=pfont.is_serif if pfont else True,
+                        is_math_font=pfont.is_math_font if pfont else False,
+                        has_tounicode=pfont.has_tounicode if pfont else False,
+                        rise_pt=ts * math.hypot(trm_logical[2], trm_logical[3]),
+                        snapshot=snap,
+                        raw_operands=tuple(operands),
+                        text_advance=adv,
+                    )
+                )
+            tm = mat_mul((1.0, 0.0, 0.0, 1.0, adv, 0.0), tm)
+
+
 def analyze_page_stream(
     page: pikepdf.Page,
     *,
@@ -899,6 +1062,17 @@ def analyze_page_stream(
         elif op == "n":
             path_pts.clear()
             path_ops.clear()
+        elif op == "Do" and len(operands) >= 1:
+            _walk_form_xobject(
+                page_resources=page.get("/Resources"),
+                xobj_name=str(operands[0]),
+                parent_ctm=ctm,
+                parent_color=color_rgb,
+                s2l=s2l,
+                parent_fonts=fonts,
+                out_ops=text_ops,
+                depth=0,
+            )
 
     analysis = PageStreamAnalysis(
         page_no=page_no,

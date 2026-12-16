@@ -151,11 +151,18 @@ def _inspect_pdf_resources(pdf_path: Path) -> tuple[int, set[int], set[int]]:
         with pikepdf.open(pdf_path) as pdf:
             for page_no, page in enumerate(pdf.pages, start=1):
                 resources = page.get("/Resources")
-                has_xobjects = False
+                has_image_xobjects = False
                 if resources is not None:
                     xobjs = resources.get("/XObject")
                     if isinstance(xobjs, pikepdf.Dictionary) and len(xobjs) > 0:
-                        has_xobjects = True
+                        for _, xobj in xobjs.items():
+                            try:
+                                subtype = str(xobj.get("/Subtype", ""))
+                            except Exception:  # noqa: BLE001
+                                subtype = ""
+                            if subtype == "/Image":
+                                has_image_xobjects = True
+                                break
                     fonts = resources.get("/Font")
                     if fonts is not None:
                         page_fonts = 0
@@ -169,7 +176,7 @@ def _inspect_pdf_resources(pdf_path: Path) -> tuple[int, set[int], set[int]]:
                                 page_missing += 1
                         if page_fonts > 0 and page_missing == page_fonts:
                             unmapped_font_pages.add(page_no)
-                if has_xobjects:
+                if has_image_xobjects:
                     non_text_pages.add(page_no)
                     continue
                 try:

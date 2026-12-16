@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -273,18 +272,20 @@ def vlm_fallback_missing_pages(
         ):
             mode = VlmFallbackMode.MISSING
         else:
-            # No OCR channel will run. Refuse a *partial* read too: a book with
-            # some scanned pages used to pass this branch because one text block
-            # anywhere satisfied ``_has_text_content``, so those pages shipped
-            # silently absent from the delivered book.
             missing, total = _pages_without_text(path, blocks, page_range, page_scope=page_scope)
-            return _reject_empty_book(
-                path,
-                blocks,
-                ocr_mode=ocr_mode,
-                missing_pages=missing,
-                total_pages=total,
-            )
+            if missing and clean_ocr_mode != "off":
+                # Mixed text+scan PDF under auto mode: promote to MISSING so an
+                # installed OCR driver can transcribe the textless pages; if no
+                # driver is available, the downstream guard still fails closed.
+                mode = VlmFallbackMode.MISSING
+            else:
+                return _reject_empty_book(
+                    path,
+                    blocks,
+                    ocr_mode=ocr_mode,
+                    missing_pages=missing,
+                    total_pages=total,
+                )
 
     import pypdfium2 as pdfium
 
@@ -352,15 +353,23 @@ def vlm_fallback_missing_pages(
     if not missing and not proofread_pages:
         return blocks
 
-    effective_mode = ocr_mode or os.environ.get("UBT_OCR_MODE", "auto")
-    effective_endpoint = ocr_endpoint or os.environ.get("UBT_OCR_ENDPOINT")
+    from ubt.core.runtime_env import (
+        allow_page_upload_from_env,
+        ocr_api_key_from_env,
+        ocr_endpoint_from_env,
+        ocr_mode_from_env,
+        ocr_model_from_env,
+    )
+
+    effective_mode = ocr_mode or ocr_mode_from_env()
+    effective_endpoint = ocr_endpoint or ocr_endpoint_from_env()
     # OCR credentials resolve strictly from explicit config or UBT_OCR_API_KEY,
     # never ambient credentials from other programs.
-    effective_api_key = ocr_api_key or os.environ.get("UBT_OCR_API_KEY")
+    effective_api_key = ocr_api_key or ocr_api_key_from_env()
     # The resolved config wins over the environment for the same reason it does
     # for the endpoint: the assessor and the spend pre-flight price this exact
     # model, so the channel that bills must use it.
-    effective_model = ocr_model or os.environ.get("UBT_OCR_MODEL")
+    effective_model = ocr_model or ocr_model_from_env()
 
     from ubt.adapters.pdf.vlm.registry import probe_effective_driver
 
@@ -369,15 +378,7 @@ def vlm_fallback_missing_pages(
     # no config handle (tests, library use): fall back to the environment so the
     # default stays aligned with the config field — a "true" here would
     # resurrect the cloud OCR hop the gate exists to forbid.
-    if allow_page_upload is None:
-        allow_upload = os.environ.get("UBT_ALLOW_PAGE_UPLOAD", "false").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        )
-    else:
-        allow_upload = allow_page_upload
+    allow_upload = allow_page_upload_from_env() if allow_page_upload is None else allow_page_upload
     driver_type, driver = probe_effective_driver(
         mode=effective_mode,
         endpoint=effective_endpoint,

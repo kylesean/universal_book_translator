@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from ubt.app.container import EngineServicesContainer
 from ubt.core.config import UBTConfig
 from ubt.core.engine.dry_run import create_dry_run_orchestrator
 from ubt.core.engine.events import TranslationProgressEvent
@@ -42,11 +43,15 @@ class JobService:
     qe_runner: BaseQERunner | None = None
     rate_limiter: AdaptiveTokenBucket | None = None
     finalize_job: FinalizeJobHook | None = None
+    container: EngineServicesContainer | None = None
 
     def orchestrator(self, *, rehearse: bool) -> PipelineOrchestrator:
-        from ubt.app.bootstrap import install_services
+        from ubt.app.bootstrap import get_services_container, install_services
 
-        install_services()
+        if self.container is not None:
+            install_services(self.container)
+        else:
+            get_services_container()
         if rehearse:
             return create_dry_run_orchestrator(self.config, finalize_job=self.finalize_job)
         return PipelineOrchestrator(

@@ -45,7 +45,7 @@ where each lives. Definitions are from the code, not a general dictionary.
 
 **RunFacts** — What one stage produces and a later one consumes (`terminology`, `layout`, `render`, `scoring`). A producer cannot return a value (its generator has no return), so it fills the plan-owned fact and the plan hands it on. `ubt/core/engine/facts.py`.
 
-**route (short / long)** — The adaptive execution decision made once per run: short (whole-document rewrite plus reflow, for small born-digital documents) vs long (the staged block pipeline). Forced by `exec_mode`, otherwise probed. `ubt/core/router_mode.py`.
+**route (short / long)** — The adaptive execution decision made once per run (`ubt/core/router_mode.py`). Every run executes the same staged block pipeline; `short` enables `fast_lane_bible`, `artifact_blocking`, and `deterministic_glossary` via `ubt/core/policy/adaptive_policy.py`. Forced by `exec_mode`, otherwise probed.
 
 **preset** — A user-facing quality bundle (`high_fidelity` / `standard` /
 `vector_math` / `preview` / `fast`) over prompt depth, formula handling,
@@ -98,7 +98,7 @@ gate, and never picks a render route. `ubt/core/presets.py`.
 
 **companion artifact** — A second real document written beside the deliverable (the mono/dual sibling, an XLIFF view, a translated table appendix), as opposed to a report. `ubt/core/job_options.py` (`companion_path`).
 
-**sidecar** — A derived report belonging to one deliverable: the JSON and Markdown quality reports, `metrics.json`, `visual_report.json` and `contract.json`, written beside the artifact. Keyed on the whole file name, so two deliverables with the same stem cannot overwrite each other's report. `ubt/core/job_options.py` (`sidecar_path`, `SidecarKind`).
+**sidecar** — A derived report belonging to one deliverable: the JSON and Markdown quality reports, `metrics.json`, `visual_report.json`, `contract.json`, and `delivery_contract.json`, written beside the artifact. Keyed on the whole file name, so two deliverables with the same stem cannot overwrite each other's report. `ubt/core/job_options.py` (`sidecar_path`, `SidecarKind`).
 
 **spill appendix** — The companion written when blocks could not fit their layout boxes: a bilingual table of the overflowing paragraphs, so a space failure is visible to the reader rather than silently dropped. `ubt/core/engine/stages/export.py`.
 
@@ -108,8 +108,8 @@ gate, and never picks a render route. `ubt/core/presets.py`.
 
 **job id derivation** — The ledger key derives from the run's full identity: doc id, target language, page selection, chapter window, profile, engine signature, and whether it was a rehearsal. Anything that changes which part of a document a run covers must namespace the ledger, or a narrow run's partial ledger gets resumed by a wider one. `ubt/core/engine/pipeline.py`.
 
-**worker lease** — The job-level lease a queue worker holds and heartbeats while it drains a claim; an expired lease is reclaimed (requeued, or failed after max attempts). It belongs to the durable queue, not the ledger, and losing it is signalled separately from cooperative cancellation so a reclaimed job cannot read as `cancelled`. `ubt/core/engine/job_queue.py`, `ubt/core/engine/job_worker.py`.
+**worker lease** — The job-level lease a queue worker holds and heartbeats while it drains a claim; an expired lease is reclaimed (requeued, or failed after max attempts). It belongs to the durable queue, not the ledger, and losing it is signalled separately from cooperative cancellation so a reclaimed job cannot read as `cancelled`. `ubt/core/engine/job_queue.py`, `ubt/app/job_worker.py`.
 
-**embedded vs queue mode** — The two deployment modes, not two implementations of one job. `embedded` (default) runs each job as an in-process task inside the API; `queue` has the API enqueue into durable SQLite and separate `ubt worker` processes drain it. Both build their orchestrator through one factory. `ubt/api/manager.py`, `ubt/core/engine/job_worker.py`, `ubt/core/engine/job_runner.py`.
+**embedded vs queue mode** — The two deployment modes, not two implementations of one job. `embedded` (default) runs each job as an in-process task inside the API; `queue` has the API enqueue into durable SQLite and separate `ubt worker` processes drain it. Both build their orchestrator through one factory (`JobService.orchestrator`). `ubt/api/manager.py`, `ubt/app/job_worker.py`, `ubt/app/job_service.py`.
 
 **MCP** — The Model Context Protocol surface: a stdio server exposing the engine's operations as `ubt_*` tools, so an agent can drive a translation without an agent loop inside the engine. Needs the optional `mcp` extra; the console-script wrapper turns a missing extra into a clean exit, not a traceback. `ubt/mcp/server.py`, `ubt/mcp/_entrypoint.py`.

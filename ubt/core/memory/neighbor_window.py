@@ -100,19 +100,14 @@ class NeighborContextBuilder:
             return ""
         return "### Reference Context (read-only, NOT part of the task)\n\n" + "\n\n".join(parts)
 
-    def extract_from_blocks(
+    def extract_raw_excerpts_from_blocks(
         self,
         target_block: IRBlock,
         surrounding_blocks: list[IRBlock],
         fallback_prev_text: str | None = None,
         fallback_next_text: str | None = None,
-    ) -> str:
-        """The one flow-isolating entry point: neighbours are drawn only from blocks
-        sharing ``target_block.flow_id``, so a footnote's window never reaches into
-        the body paragraph it annotates. :meth:`extract_excerpts` is flow-agnostic
-        and trusts whatever text the caller hands it.
-        """
-        # Filter blocks strictly belonging to the identical flow_id
+    ) -> tuple[str, str]:
+        """Flow-isolated raw neighbour excerpts without prompt framing headers."""
         same_flow = [b for b in surrounding_blocks if b.flow_id == target_block.flow_id]
         same_flow.sort(key=lambda b: b.spine_index)
 
@@ -139,4 +134,25 @@ class NeighborContextBuilder:
         if next_text is None and fallback_next_text:
             next_text = fallback_next_text
 
-        return self.format_prompt_block(prev_text, next_text)
+        excerpts = self.extract_excerpts(prev_text, next_text)
+        return excerpts["prev_excerpt"], excerpts["next_excerpt"]
+
+    def extract_from_blocks(
+        self,
+        target_block: IRBlock,
+        surrounding_blocks: list[IRBlock],
+        fallback_prev_text: str | None = None,
+        fallback_next_text: str | None = None,
+    ) -> str:
+        """The one flow-isolating entry point: neighbours are drawn only from blocks
+        sharing ``target_block.flow_id``, so a footnote's window never reaches into
+        the body paragraph it annotates. :meth:`extract_excerpts` is flow-agnostic
+        and trusts whatever text the caller hands it.
+        """
+        prev_excerpt, next_excerpt = self.extract_raw_excerpts_from_blocks(
+            target_block=target_block,
+            surrounding_blocks=surrounding_blocks,
+            fallback_prev_text=fallback_prev_text,
+            fallback_next_text=fallback_next_text,
+        )
+        return self.format_prompt_block(prev_excerpt or None, next_excerpt or None)

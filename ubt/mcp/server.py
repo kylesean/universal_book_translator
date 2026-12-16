@@ -1105,14 +1105,32 @@ async def ubt_assess_book(
     target_lang: str = "zh",
     source_lang: str = "en",
     deep: bool = False,
+    pages: str | None = None,
+    preset: str | None = None,
+    provider: str | None = None,
+    ocr_mode: str | None = None,
 ) -> dict[str, Any]:
     """Profile a cold document into a quote (route, expected cost, risks) before translating."""
     _check_lang(target_lang, "target_lang")
     _check_lang(source_lang, "source_lang")
+    if pages is not None:
+        _check_pages(pages)
     from ubt.core.assess import assess_document_async
+    from ubt.core.job_options import apply_config_overrides, overrides_from_request
 
     resolved = _resolve_input(input_path)
     config = UBTConfig.from_env()
+    req_overrides: dict[str, Any] = {}
+    if pages is not None:
+        req_overrides["pages"] = pages
+    if preset is not None:
+        req_overrides["preset"] = preset
+    if provider is not None:
+        req_overrides["provider"] = provider
+    if ocr_mode is not None:
+        req_overrides["ocr_mode"] = ocr_mode
+    if req_overrides:
+        config = apply_config_overrides(config, overrides_from_request(req_overrides))
 
     async def _assess() -> dict[str, Any]:
         report = await assess_document_async(
@@ -1269,6 +1287,66 @@ async def ubt_edit_segment(
         }
 
     return await asyncio.to_thread(_edit)
+
+
+@mcp.tool(
+    title="Propagate terminology fix",
+    annotations=ToolAnnotations(
+        read_only_hint=False,
+        destructive_hint=False,
+        idempotent_hint=True,
+        open_world_hint=False,
+    ),
+)
+@_mcp_error_boundary
+async def ubt_propagate_term(
+    job_id: str,
+    block_id: str,
+    surface: str,
+    expected: str,
+    scope: str = "book",
+    db_dir: str | None = None,
+) -> dict[str, Any]:
+    """Replace an offending term surface with ``expected`` across matching blocks and feed TM."""
+    jid = _check_job_id(job_id)
+    if not block_id.strip() or not surface.strip() or not expected.strip():
+        raise ToolError("block_id, surface, and expected must be non-empty")
+    if scope not in {"block", "chapter", "book"}:
+        raise ToolError("scope must be one of: block, chapter, book")
+
+    base = _safe_output_path(str(db_dir)) if db_dir else UBTConfig.from_env().db_dir
+    db_path = base / f"{jid}.sqlite"
+    if not db_path.exists():
+        raise ToolError(f"no such job ledger: {jid}")
+
+    def _propagate() -> dict[str, Any]:
+        from ubt.api.review import (
+            ReviewBlockNotFound,
+            ReviewEditConflict,
+            ReviewEditError,
+            apply_term_propagation,
+        )
+
+        tm_path = base / "tm.sqlite"
+        try:
+            result = apply_term_propagation(
+                db_path,
+                jid,
+                block_id.strip(),
+                surface,
+                expected,
+                scope=scope,
+                tm_path=tm_path if tm_path.parent.exists() else None,
+            )
+        except ReviewBlockNotFound as exc:
+            raise ToolError(f"Block not found: {exc}") from exc
+        except ReviewEditConflict as exc:
+            raise ToolError(f"Job is locked by another writer: {exc}") from exc
+        except ReviewEditError as exc:
+            raise ToolError(f"Invalid term propagation: {exc}") from exc
+        return {"job_id": jid, **result}
+
+    return await asyncio.to_thread(_propagate)
 
 
 @mcp.tool(

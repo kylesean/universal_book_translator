@@ -149,6 +149,7 @@ _ADAPTER_REGISTRY.update(
         ".txt": lambda _engine, _path: MarkdownInspectionAdapter(plain_text=True),
         ".html": lambda _engine, _path: HTMLInspectionAdapter(),
         ".htm": lambda _engine, _path: HTMLInspectionAdapter(),
+        ".xhtml": lambda _engine, _path: HTMLInspectionAdapter(),
         ".docx": lambda _engine, _path: DOCXInspectionAdapter(),
         ".pdf": lambda engine, path: _resolve_pdf_adapter(engine, path),
     }

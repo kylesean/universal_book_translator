@@ -57,3 +57,16 @@ def test_an_unresolved_credential_reference_leaves_no_usable_key(
 
     assert _secret(config.api_key) == ""
     assert has_real_credential(config) is False
+
+
+def test_root_ubt_toml_example_is_valid_toml_and_schema() -> None:
+    import tomllib
+
+    from ubt.core.providers import PROVIDER_ALLOWED_KEYS
+
+    example_path = ROOT / "ubt.toml.example"
+    data = tomllib.loads(example_path.read_text(encoding="utf-8"))
+    assert isinstance(data, dict)
+    for block in data.get("providers", {}).values():
+        assert isinstance(block, dict)
+        assert set(block) <= PROVIDER_ALLOWED_KEYS

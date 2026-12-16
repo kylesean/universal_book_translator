@@ -93,7 +93,7 @@ _PARAM_ASSIGN_RE = re.compile(
 )
 
 
-_TOKEN_SPAN_RE = re.compile(r"⟦[^⟧]*⟧|</?(?:[abcfirsx]\d+)(?:\s*/)?>")
+_TOKEN_SPAN_RE = re.compile(r"⟦[^⟧]*⟧|</?(?:[abcfinsrx]\d+)(?:\s*/)?>")
 
 
 def _subtract_token_spans(spans: list[tuple[int, int]], text: str) -> list[tuple[int, int]]:

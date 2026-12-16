@@ -271,8 +271,7 @@ class MarkdownCodec:
     supported_suffixes: frozenset[str] = frozenset({".md", ".markdown", ".txt"})
     supports_page_selection: bool = False
 
-    def inspect(self, source_path: Path) -> DocumentProfile:
-        raw = source_path.read_text(encoding="utf-8", errors="replace")
+    def _profile_from_raw(self, raw: str) -> DocumentProfile:
         return DocumentProfile(
             format_name="markdown",
             page_count=1,
@@ -281,15 +280,23 @@ class MarkdownCodec:
             recommended_mode=DeliveryMode.MONO,
         )
 
+    def inspect(self, source_path: Path) -> DocumentProfile:
+        from ubt.core.text_decode import decode_markup
+
+        raw = decode_markup(source_path.read_bytes())
+        return self._profile_from_raw(raw)
+
     def extract(
         self,
         source_path: Path,
         *,
         pages: set[int] | None = None,
     ) -> tuple[DocumentProfile, list[TranslationUnit]]:
+        from ubt.core.text_decode import decode_markup
+
         del pages
-        profile = self.inspect(source_path)
-        raw = source_path.read_text(encoding="utf-8", errors="replace")
+        raw = decode_markup(source_path.read_bytes())
+        profile = self._profile_from_raw(raw)
         _, body, fm_lines = _split_frontmatter(raw)
         lines = body.splitlines()
         spans = _extract_spans(body)
@@ -373,8 +380,10 @@ class MarkdownCodec:
         output_path: Path,
         pages: set[int] | None = None,
     ) -> ApplyReport:
+        from ubt.core.text_decode import decode_markup
+
         del target_lang, pages
-        raw = source_path.read_text(encoding="utf-8", errors="replace")
+        raw = decode_markup(source_path.read_bytes())
         fm, body, _ = _split_frontmatter(raw)
         lines = body.splitlines()
         output_path.parent.mkdir(parents=True, exist_ok=True)

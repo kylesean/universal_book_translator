@@ -100,7 +100,7 @@ class TranslationEngine:
     def _provenance(self) -> Provenance:
         return Provenance(source="mt", model=self.model, prompt_version=self.prompt_version)
 
-    def _cache_key(self, masked_source: str, context: str) -> str:
+    def _cache_key(self, masked_source: str, context: str, *, model: str | None = None) -> str:
         """The content key for one masked source under one prompt context.
 
         ``context`` is the exact prompt the generate step will send. The
@@ -124,7 +124,8 @@ class TranslationEngine:
         """
         from ubt.cache.store import step_key
 
-        parts = [self.model, self.prompt_version, masked_source]
+        effective_model = model or self.model
+        parts = [effective_model, self.prompt_version, masked_source]
         if context:
             parts.append(context)
         params: dict[str, object] = {}
@@ -132,7 +133,9 @@ class TranslationEngine:
             params["run_kind"] = self.run_kind
         return step_key("translate", parts, params)
 
-    def cached_draft(self, masked_source: str, *, context: str = "") -> str | None:
+    def cached_draft(
+        self, masked_source: str, *, context: str = "", model: str | None = None
+    ) -> str | None:
         """The cached raw draft for this masked source + context, or ``None``.
 
         For callers whose generate step is separated from caching,
@@ -141,9 +144,11 @@ class TranslationEngine:
         """
         if self.cache is None:
             return None
-        return self._cached_draft(self._cache_key(masked_source, context))
+        return self._cached_draft(self._cache_key(masked_source, context, model=model))
 
-    def remember_draft(self, masked_source: str, raw: str, *, context: str = "") -> None:
+    def remember_draft(
+        self, masked_source: str, raw: str, *, context: str = "", model: str | None = None
+    ) -> None:
         """Store a raw draft under its masked source + prompt context (fail-open)."""
         if self.cache is None:
             return
@@ -152,14 +157,14 @@ class TranslationEngine:
         # recover the block. Re-drafting is the recovery path here.
         if not raw or not raw.strip():
             return
-        key = self._cache_key(masked_source, context)
+        key = self._cache_key(masked_source, context, model=model)
         # A JSON envelope carrying the key makes a truncated, hand-edited or
         # split-brain entry a miss rather than a silently wrong draft.
         envelope = json.dumps({"key": key, "text": raw}, ensure_ascii=False)
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
             self.cache.put(key, envelope)
 
-    def _value_key(self, kind: str, context: str) -> str:
+    def _value_key(self, kind: str, context: str, *, model: str | None = None) -> str:
         from ubt.cache.store import step_key
 
         # ``run_kind`` for the same reason :meth:`_cache_key` carries it: a
@@ -170,9 +175,10 @@ class TranslationEngine:
         params: dict[str, object] = {}
         if self.run_kind != "real":
             params["run_kind"] = self.run_kind
-        return step_key(kind, [self.model, self.prompt_version, context], params)
+        effective_model = model or self.model
+        return step_key(kind, [effective_model, self.prompt_version, context], params)
 
-    def cached_value(self, context: str, *, kind: str) -> str | None:
+    def cached_value(self, context: str, *, kind: str, model: str | None = None) -> str | None:
         """The cached text for a non-draft translate step, or ``None`` (fail-open).
 
         A macro chunk is one provider call producing several units, so it has no
@@ -181,20 +187,29 @@ class TranslationEngine:
         """
         if self.cache is None:
             return None
-        return self._cached_draft(self._value_key(kind, context))
+        return self._cached_draft(self._value_key(kind, context, model=model))
 
-    def remember_value(self, context: str, value: str, *, kind: str) -> None:
+    def remember_value(
+        self, context: str, value: str, *, kind: str, model: str | None = None
+    ) -> None:
         """Store text for a non-draft translate step under ``kind`` (fail-open)."""
         if self.cache is None:
             return
         if not value or not value.strip():
             return
-        key = self._value_key(kind, context)
+        key = self._value_key(kind, context, model=model)
         envelope = json.dumps({"key": key, "text": value}, ensure_ascii=False)
         with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
             self.cache.put(key, envelope)
 
-    async def draft(self, masked_source: str, translate: TranslateFn, *, context: str = "") -> str:
+    async def draft(
+        self,
+        masked_source: str,
+        translate: TranslateFn,
+        *,
+        context: str = "",
+        model: str | None = None,
+    ) -> str:
         """Generate the raw draft, through the content cache when one is set.
 
         The cache-aware generate half of a translation unit. ``context`` is the
@@ -212,7 +227,7 @@ class TranslationEngine:
         """
         if self.cache is None:
             return await translate(masked_source)
-        key = self._cache_key(masked_source, context)
+        key = self._cache_key(masked_source, context, model=model)
         cached = self._cached_draft(key)
         if cached is not None:
             return cached

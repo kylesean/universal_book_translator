@@ -74,11 +74,10 @@ class PresetPolicy:
     qe_engine: QeEngine
     table_render_mode: TableRenderMode
     emit_both: bool
-    #: PDF parser the preset selects. ``auto`` is the lossless docling engine,
-    #: unconditionally (the probe reports what the document contains; it no
-    #: longer votes on the engine). ``pdfium`` is an explicit fast-path opt-in:
-    #: it still escapes to docling for a scanned document, because pdfium cannot
-    #: read one at all. An explicit ``--pdf-engine`` always beats this.
+    #: PDF engine hint the preset contributes: ``auto`` lets delivery routing
+    #: choose ``native`` (born-digital PDF) vs ``docling`` (scans/damaged text),
+    #: while ``native`` prefers the in-place codec directly. An explicit
+    #: ``--pdf-engine`` always beats this.
     pdf_engine: str
 
     def engine_overrides(self) -> dict[str, Any]:

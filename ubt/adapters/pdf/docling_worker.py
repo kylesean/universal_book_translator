@@ -16,7 +16,6 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import multiprocessing as mp
-import os
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Any
@@ -114,19 +113,17 @@ class DoclingWorkerPool:
             self.close()
             raise
         except TimeoutError as exc:
-            # ``result(timeout=)`` starts counting at submit, so the window
-            # includes any time spent queued behind another job's conversion on
-            # this single worker. Say so: the actionable answer is "the pool is
-            # busy", not "docling hung".
+            # Terminate and discard the single-worker pool so a hung conversion
+            # cannot permanently wedge subsequent jobs behind it.
             logger.warning(
-                "Docling worker did not finish %s within %.0fs (the window includes "
-                "queueing behind another conversion on a single-worker pool)",
+                "Docling worker did not finish %s within %.0fs; terminating wedged worker pool",
                 Path(path).name,
                 timeout,
             )
+            self.close()
             raise TimeoutError(
                 f"Docling conversion timed out after {timeout:.0f}s: the isolated worker "
-                "is still busy with another conversion or this one exceeded the budget"
+                "was terminated and will be recreated on the next request"
             ) from exc
         except Exception as exc:
             logger.warning("Docling worker conversion failed: %s", exc)
@@ -173,8 +170,9 @@ def close_docling_worker_pool() -> None:
 
 def is_docling_process_isolation_enabled() -> bool:
     """Whether Docling conversions should run in an isolated worker process."""
-    val = os.environ.get("UBT_DOCLING_ISOLATE_PROCESS", "1").strip().lower()
-    return val not in ("0", "false", "no", "off")
+    from ubt.core.runtime_env import docling_process_isolation_enabled
+
+    return docling_process_isolation_enabled()
 
 
 __all__ = [

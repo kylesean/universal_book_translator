@@ -1405,11 +1405,18 @@ export function ReviewWorkbench() {
                               onKeyDown={(e) => {
                                 if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                                   e.preventDefault()
-                                  void handleSave(seg)
-                                  setEditing((prev) => ({ ...prev, [seg.block_id]: false }))
+                                  void handleSave(seg).then((ok) => {
+                                    if (ok) {
+                                      setEditing((prev) => ({ ...prev, [seg.block_id]: false }))
+                                    }
+                                  })
                                 } else if (e.key === 'Escape') {
                                   e.preventDefault()
-                                  setDrafts((prev) => ({ ...prev, [seg.block_id]: seg.target_text }))
+                                  setDrafts((prev) => {
+                                    const next = { ...prev }
+                                    delete next[seg.block_id]
+                                    return next
+                                  })
                                   setEditing((prev) => ({ ...prev, [seg.block_id]: false }))
                                 }
                               }}
@@ -1431,8 +1438,11 @@ export function ReviewWorkbench() {
                                 size="sm"
                                 className="text-xs h-7 px-2.5 font-medium"
                                 onClick={() => {
-                                  void handleSave(seg)
-                                  setEditing((prev) => ({ ...prev, [seg.block_id]: false }))
+                                  void handleSave(seg).then((ok) => {
+                                    if (ok) {
+                                      setEditing((prev) => ({ ...prev, [seg.block_id]: false }))
+                                    }
+                                  })
                                 }}
                                 disabled={saving[seg.block_id]}
                               >

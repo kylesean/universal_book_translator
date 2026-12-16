@@ -165,13 +165,29 @@ class UploadSizeLimitMiddleware:
     anyio stream, which is exactly the disk write this exists to prevent.
     """
 
-    def __init__(self, app: Any, *, max_bytes: int, path_suffix: str) -> None:
+    def __init__(
+        self,
+        app: Any,
+        *,
+        max_bytes: int,
+        path_suffix: str,
+        extra_limits: dict[str, int] | None = None,
+    ) -> None:
         self.app = app
         self.max_bytes = max_bytes
         self.path_suffix = path_suffix
+        self._limits: tuple[tuple[str, int], ...] = (
+            (path_suffix, max_bytes),
+            *tuple((extra_limits or {}).items()),
+        )
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] != "http" or not scope.get("path", "").endswith(self.path_suffix):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = str(scope.get("path", ""))
+        limit = next((cap for suffix, cap in self._limits if path.endswith(suffix)), None)
+        if limit is None:
             await self.app(scope, receive, send)
             return
 
@@ -183,8 +199,8 @@ class UploadSizeLimitMiddleware:
                 except ValueError:
                     declared = 0
                 break
-        if declared > self.max_bytes:
-            await _send_upload_too_large(send, self.max_bytes)
+        if declared > limit:
+            await _send_upload_too_large(send, limit)
             return
 
         # No (or a lying) Content-Length: count the streamed bytes and refuse the
@@ -207,7 +223,7 @@ class UploadSizeLimitMiddleware:
             message = await receive()
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_bytes:
+                if received > limit:
                     raise _TooLarge
             return message
 
@@ -218,7 +234,7 @@ class UploadSizeLimitMiddleware:
             # handler that swallows the exception and then answers would
             # otherwise leave the client with no response at all.
             nonlocal forwarded_start
-            if received > self.max_bytes:
+            if received > limit:
                 return
             if message["type"] == "http.response.start":
                 forwarded_start = True
@@ -226,8 +242,8 @@ class UploadSizeLimitMiddleware:
 
         with suppress(_TooLarge):
             await self.app(scope, _counting_receive, _guarded_send)
-        if received > self.max_bytes and not forwarded_start:
-            await _send_upload_too_large(send, self.max_bytes)
+        if received > limit and not forwarded_start:
+            await _send_upload_too_large(send, limit)
 
 
 async def _send_upload_too_large(send: Any, max_bytes: int) -> None:
@@ -667,8 +683,40 @@ def create_app(
     # before the auth gate runs), so an unauthenticated flood cannot write
     # hundreds of megabytes — see UploadSizeLimitMiddleware.
     api_app.add_middleware(
-        UploadSizeLimitMiddleware, max_bytes=UPLOAD_MAX_BYTES, path_suffix=UPLOAD_PATH_SUFFIX
+        UploadSizeLimitMiddleware,
+        max_bytes=UPLOAD_MAX_BYTES,
+        path_suffix=UPLOAD_PATH_SUFFIX,
+        extra_limits={"/assets/glossary/upload": 10 * 1024 * 1024},
     )
+
+    # Cross-site mutation defense (CSRF): even when running keyless on loopback
+    # (`ubt console` / `UBT_ALLOW_NO_AUTH=1`), CORS-simple POSTs (empty body or
+    # multipart/form-data) are sent by browsers without preflight. Reject any
+    # state-mutating request whose browser Fetch Metadata or Origin is cross-site.
+    _mutating_methods = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+    @api_app.middleware("http")
+    async def _enforce_same_origin_mutations(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        if request.method in _mutating_methods:
+            fetch_site = request.headers.get("sec-fetch-site", "").strip().lower()
+            if fetch_site == "cross-site":
+                return JSONResponse(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content={"detail": "Cross-site state-mutating request rejected"},
+                )
+            origin = request.headers.get("origin", "").strip()
+            if origin:
+                host_header = request.headers.get("host", "").strip().lower()
+                parsed_origin = urlsplit(origin)
+                origin_netloc = parsed_origin.netloc.lower()
+                if not origin_netloc or (host_header and origin_netloc != host_header):
+                    return JSONResponse(
+                        status_code=status.HTTP_403_FORBIDDEN,
+                        content={"detail": "Cross-origin state-mutating request rejected"},
+                    )
+        return await call_next(request)
 
     # DNS-rebinding / Host-header defense: a browser tricked into resolving an
     # attacker domain to 127.0.0.1 reaches the loopback console with

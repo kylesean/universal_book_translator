@@ -321,16 +321,19 @@ def _page_to_form_xobject(
 def _build_op_advances(analysis: PageStreamAnalysis) -> dict[int, tuple[float, float, float]]:
     advances: dict[int, tuple[float, float, float]] = {}
     for op in analysis.text_ops:
-        # Approximate text-space horizontal advance from logical bbox width & CTM/Tm scale.
-        w_logical = max(0.0, op.bbox[2] - op.bbox[0])
         snap = op.snapshot
-        # Convert logical width back to text-space using effective font_size vs operand.
-        scale = (
-            op.font_size_pt / abs(snap.font_size_operand)
-            if abs(snap.font_size_operand) > 1e-6
-            else 1.0
-        )
-        adv_text = w_logical / scale if scale > 1e-6 else w_logical
+        if op.text_advance > 0.0:
+            # Prefer exact PDF text-space advance computed during stream analysis
+            # (remains exact under non-uniform CTM, Tz != 100, and skewed Tm).
+            adv_text = op.text_advance
+        else:
+            w_logical = max(0.0, op.bbox[2] - op.bbox[0])
+            scale = (
+                op.font_size_pt / abs(snap.font_size_operand)
+                if abs(snap.font_size_operand) > 1e-6
+                else 1.0
+            )
+            adv_text = w_logical / scale if scale > 1e-6 else w_logical
         advances[op.op_index] = (adv_text, snap.font_size_operand, snap.tz)
     return advances
 
@@ -464,7 +467,10 @@ def apply_pdf_patches(
                 embedded_fonts,
                 plan.analysis.logical_to_stream,
             )
-            combined = blanked + b"\n" + overlay
+            # Isolate the original blanked stream in a balanced ``q ... Q`` frame so
+            # any unbalanced graphics-state pushes in a malformed source PDF cannot
+            # leak residual CTM/clipping into the translated overlay.
+            combined = b"q\n" + blanked + b"\nQ\n" + overlay
             page["/Contents"] = pikepdf.Stream(work_pdf, combined)
             _attach_resources(page, embedded_fonts, plan.xobjects)
 

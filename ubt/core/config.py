@@ -450,14 +450,20 @@ class UBTEnvSettingsSource(EnvSettingsSource):
 class RouterConfig(BaseModel):
     """Sub-domain configuration for LLM routing, endpoints, rate limits, and model capabilities."""
 
-    model_config = ConfigDict(extra="ignore", validate_assignment=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, validate_assignment=True)
 
-    api_key: SecretStr = Field(default_factory=_default_api_key)
-    base_url: str = _OPENAI_BASE_URL
+    api_key: SecretStr = Field(
+        default_factory=_default_api_key,
+        validation_alias="UBT_LLM_API_KEY",
+    )
+    base_url: str = Field(
+        default=_OPENAI_BASE_URL,
+        validation_alias="UBT_BASE_URL",
+    )
     api_mode: ApiMode = "openai-chat"
-    provider: str | None = None
-    repair_provider: str | None = None
-    qe_judge_provider: str | None = None
+    provider: str | None = Field(default=None, validation_alias="UBT_PROVIDER")
+    repair_provider: str | None = Field(default=None, validation_alias="UBT_REPAIR_PROVIDER")
+    qe_judge_provider: str | None = Field(default=None, validation_alias="UBT_QE_JUDGE_PROVIDER")
     is_free: bool = False
     cost_per_mtok: tuple[float, float] | None = None
     supports_temperature: bool | None = None
@@ -469,10 +475,14 @@ class RouterConfig(BaseModel):
     reasoning_dialect: str = "nested"
     chat_template_kwargs: dict[str, Any] = Field(default_factory=dict)
     extra_headers: dict[str, str] = Field(default_factory=dict)
-    api_timeout: float = Field(default=180.0, gt=0)
+    api_timeout: float = Field(
+        default=180.0,
+        gt=0,
+        validation_alias=AliasChoices("UBT_API_TIMEOUT", "UBT_TIMEOUT"),
+    )
     draft_model: str = ""
     repair_model: str = ""
-    fallback_models: list[str] = Field(default_factory=list)
+    fallback_models: Annotated[list[str], NoDecode] = Field(default_factory=list)
     draft_reasoning_effort: str = "low"
     repair_reasoning_effort: str = "high"
     prompt_strategy: PromptStrategyName = "auto"
@@ -489,7 +499,7 @@ class RouterConfig(BaseModel):
 class TypstConfig(BaseModel):
     """Sub-domain configuration for document rendering, Typst typesetting, and page layouts."""
 
-    model_config = ConfigDict(extra="ignore", validate_assignment=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, validate_assignment=True)
 
     dual_mode: DualMode = "mono"
     layout_columns: int | None = None
@@ -534,7 +544,7 @@ class TypstConfig(BaseModel):
 class QualityConfig(BaseModel):
     """Sub-domain configuration for quality gates, MTQE, defect screening, and consistency."""
 
-    model_config = ConfigDict(extra="ignore", validate_assignment=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, validate_assignment=True)
 
     qe_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
     max_repair_rounds: int = Field(default=2, ge=0)
@@ -549,10 +559,14 @@ class QualityConfig(BaseModel):
     qe_judge_backend: Literal["llm", "gemini_decision", "jev"] = "llm"
     qe_judge_model: str | None = None
     qe_judge_pass_sample: float = Field(default=0.0, ge=0.0, le=1.0)
-    qe_judge_base_url: str | None = None
-    qe_judge_api_key: SecretStr | None = None
-    qe_judge_api_mode: ApiMode | None = None
-    qe_judge_sentences: bool = True
+    qe_judge_base_url: str | None = Field(default=None, validation_alias="UBT_QE_JUDGE_BASE_URL")
+    qe_judge_api_key: SecretStr | None = Field(
+        default=None, validation_alias="UBT_QE_JUDGE_API_KEY"
+    )
+    qe_judge_api_mode: ApiMode | None = Field(
+        default=None, validation_alias="UBT_QE_JUDGE_API_MODE"
+    )
+    qe_judge_sentences: bool = Field(default=True, validation_alias="UBT_QE_JUDGE_SENTENCES")
     artifact_gate_enabled: bool = True
     render_preflight_enabled: bool = True
     artifact_blocking_gate_enabled: bool = False
@@ -564,11 +578,14 @@ class QualityConfig(BaseModel):
 class EngineConfig(BaseModel):
     """Sub-domain configuration for pipeline execution, storage, databases, and worker queues."""
 
-    model_config = ConfigDict(extra="ignore", validate_assignment=True)
+    model_config = ConfigDict(extra="ignore", populate_by_name=True, validate_assignment=True)
 
-    service_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
-    trusted_hosts: str = ""
-    trust_tenant_header: bool = False
+    service_api_key: SecretStr = Field(
+        default_factory=lambda: SecretStr(""),
+        validation_alias="UBT_API_KEY",
+    )
+    trusted_hosts: str = Field(default="", validation_alias="UBT_TRUSTED_HOSTS")
+    trust_tenant_header: bool = Field(default=False, validation_alias="UBT_TRUST_TENANT_HEADER")
     strict_auth: bool = False
     env: str = "development"
     allowed_dirs: str = ""
@@ -580,6 +597,7 @@ class EngineConfig(BaseModel):
     ocr_endpoint: str = ""
     ocr_model: str = ""
     ocr_api_key: SecretStr = Field(default_factory=lambda: SecretStr(""))
+    ocr_fallback: OcrFallback = "off"
     db_dir: Path = Field(default_factory=lambda: Path(".ubt/ledgers"))
     cache_enabled: bool = True
     cache_dir: Path = Field(default_factory=lambda: Path(".ubt/cache"))
@@ -604,6 +622,9 @@ class EngineConfig(BaseModel):
     chapter_streaming_queue_size: int = Field(default=2, gt=0)
     step_chars: int = Field(default=3500, gt=0)
     enable_rolling_summary: bool = True
+    #: Opt-in heuristic pronoun coreference prompt hints (off by default: modern
+    #: LLMs resolve pronouns cleanly from the L1/L2 context window without regex hints).
+    enable_coreference_hints: bool = False
     #: L3 is the *long-range* anchor; the recent side is already carried by L2.
     #: Keeping the earliest whole epochs matches the documented "chapter 30
     #: remembers chapters 1-10" contract. Set true to make L3 a recent-window
@@ -618,7 +639,10 @@ class EngineConfig(BaseModel):
     short_max_pages: int = Field(default=30, gt=0)
     formula_enrichment: FormulaEnrichment = "auto"
     formula_crop_margin: float = Field(default=0.08, ge=0.0, le=0.5)
-    pages: str | None = None
+    pages: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("UBT_PAGES", "UBT_PAGE_RANGE"),
+    )
     fresh: bool = False
     #: Translate natural-language ``\text{...}`` spans inside formulas. On by
     #: default: leaving them verbatim made an otherwise translated academic
@@ -632,8 +656,12 @@ class EngineConfig(BaseModel):
     tm_cross_book: bool = False
 
 
-class UBTConfig(BaseSettings):
-    """Configuration settings governing translation pipeline, models, and thresholds."""
+class UBTConfig(RouterConfig, TypstConfig, QualityConfig, EngineConfig, BaseSettings):
+    """Configuration settings governing translation pipeline, models, and thresholds.
+
+    Inherits its 4 sub-domain models (``RouterConfig``, ``TypstConfig``,
+    ``QualityConfig``, ``EngineConfig``) so every field is declared exactly once.
+    """
 
     model_config = SettingsConfigDict(
         env_prefix="UBT_",
@@ -729,387 +757,6 @@ class UBTConfig(BaseSettings):
             file_secret_settings,
         )
 
-    # -- API credentials and endpoints -------------------------------------
-    # One canonical env name per field. The third-party names (OPENAI_API_KEY,
-    # ANTHROPIC_BASE_URL, ...) are NOT ambient aliases: credentials come from
-    # the provider block's ``api_key`` (with optional ${VAR} expansion) or the
-    # generic ``UBT_LLM_API_KEY`` override.
-    api_key: SecretStr = Field(
-        default_factory=_default_api_key,
-        validation_alias="UBT_LLM_API_KEY",
-    )
-    base_url: str = Field(
-        default=_OPENAI_BASE_URL,
-        validation_alias="UBT_BASE_URL",
-    )
-    api_mode: ApiMode = "openai-chat"
-    provider: str | None = Field(default=None, validation_alias="UBT_PROVIDER")
-    repair_provider: str | None = Field(default=None, validation_alias="UBT_REPAIR_PROVIDER")
-    #: Name of a ``[providers.<name>]`` block that answers QE judge calls.
-    #:
-    #: The judge is a different job from translating and is often better served
-    #: by a different model — and by a *hosted* one, since a local model large
-    #: enough to notice a dropped noun is slow (measured: 35-85 s per block on a
-    #: local 27B against 1.6-3.5 s for a hosted model on the same decisions).
-    #:
-    #: Pointing at a provider block rather than repeating an endpoint keeps this
-    #: standardised: every user already knows how to declare one, credentials
-    #: resolve the same way (``${VAR}`` expansion, ``UBT_LLM_API_KEY``), and
-    #: nothing machine-specific has to live in the shipped config. Unset means
-    #: the judge uses the translation provider.
-    qe_judge_provider: str | None = Field(default=None, validation_alias="UBT_QE_JUDGE_PROVIDER")
-    is_free: bool = False
-    cost_per_mtok: tuple[float, float] | None = None
-    # -- Declared model capability ------------------------------------------
-    # What the endpoint accepts on the wire. Every field is ``None`` when the
-    # provider block does not say, which means "not declared" and resolves to the
-    # conservative fallback in ``ubt.core.router.registry.fallback_profile``.
-    #
-    # These used to be *inferred from the model name* by a fourteen-entry table
-    # in the registry. That table could not answer for a locally hosted model
-    # (the reference machine's five local models all matched nothing) and it
-    # mis-answered for unrelated vendors: a name ending in ``-pro`` matched the
-    # ``pro`` entry and lost its output-token cap, while ``claude-sonnet-4``
-    # matched the bare ``claude`` entry and had its thinking budget suppressed.
-    # Declaring the capability next to the endpoint and model id it describes is
-    # the only place the answer is actually known.
-    #
-    # **Which of these are worth asking.** Only two facts cannot be discovered by
-    # the engine, and only those earn a form control:
-    #
-    # * ``supports_system_prompt`` — a rejected system role is a 400 that the
-    #   self-heal rules cannot fix, because the fix (merge the system text into the
-    #   user turn) is a decision, not a parameter drop. Measured: one call, no
-    #   retry, job fails. This one is required.
-    # * ``supports_vision`` — a model that cannot read images fails *every* visual
-    #   repair attempt, and the failure is per block. Declaring it avoids a
-    #   repeated cost; the engine degrades to text repair but pays each time.
-    #
-    # ``supports_temperature`` and ``supports_reasoning_effort`` are different: the
-    # 400 self-heal drops the parameter and the learned-omission cache stops
-    # re-sending it, so the whole cost is one failed call per model per process.
-    # Measured over four blocks: five requests (four blocks plus one 400) and the
-    # parameter never reappears. Asking an operator to answer a question the engine
-    # answers itself was the design error this comment records. They stay as
-    # overrides for the one case that matters — skipping that single round-trip, or
-    # forcing a parameter a gateway accepts but the engine would otherwise drop.
-    supports_temperature: bool | None = None
-    supports_reasoning_effort: bool | None = None
-    supports_system_prompt: bool | None = None
-    supports_vision: bool | None = None
-    #: How to recover the translation from the raw completion. ``auto`` tries the
-    #: XML tag first, then strips code fences and conversational lead-ins.
-    extraction_strategy: ExtractionStrategyName = "auto"
-    #: Which self-hosted stack serves this model (``ollama``, ``llama-swap``,
-    #: ``vllm``, ...). When set, a gateway that answers 401/404 "model not
-    #: supported" earns exactly one retry against the local stack. Unset disables
-    #: that retry, because guessing it would send a private request to
-    #: ``localhost`` for every hosted model.
-    deployment_backend: str = ""
-    # How the responses protocol spells a reasoning effort: "nested" is
-    # ``reasoning: {effort}`` (OpenAI); "flat" is ``reasoning_effort`` with a
-    # nested-minimal fallback (OpenCode Zen). Endpoint data, never host sniffing.
-    reasoning_dialect: str = "nested"
-    # Chat-template flags forwarded verbatim into the chat request body for
-    # llama.cpp / vLLM style servers (e.g. {"enable_thinking": false}). Populated
-    # from a provider block's ``chat_template_kwargs`` table.
-    chat_template_kwargs: dict[str, Any] = Field(default_factory=dict)
-    extra_headers: dict[str, str] = Field(
-        default_factory=dict,
-        description="Arbitrary custom headers forwarded to outbound LLM provider calls",
-    )
-    api_timeout: float = Field(
-        default=180.0,
-        gt=0,
-        validation_alias=AliasChoices("UBT_API_TIMEOUT", "UBT_TIMEOUT"),
-        description="HTTP request timeout in seconds for LLM inference calls",
-    )
-
-    # -- Inbound service auth (X-API-Key gate, opt-in) -------------------------
-    # Distinct from outbound ``api_key`` above (which resolves from
-    # UBT_LLM_API_KEY, provider direct api_key, or CLI). The service gate
-    # must ONLY honor an explicitly configured UBT_API_KEY — it must never
-    # read the outbound LLM credential or un-prefixed keys. Empty = open (development mode).
-    service_api_key: SecretStr = Field(
-        default=SecretStr(""),
-        validation_alias="UBT_API_KEY",
-    )
-
-    # -- HTTP Host / Origin trust (UBT_TRUSTED_HOSTS) -----------------------
-    # Comma-separated hostnames the API will answer for, beyond loopback and the
-    # in-process test client. A request whose ``Host`` header matches none is
-    # refused (400) — the DNS-rebinding defense: a browser resolving an attacker
-    # domain to 127.0.0.1 sends ``Host: evil.example.com``, which no longer reads
-    # as the loopback console. Empty keeps the loopback + testserver defaults;
-    # an operator serving the console on a real domain sets this to that domain.
-    trusted_hosts: str = Field(default="", validation_alias="UBT_TRUSTED_HOSTS")
-
-    #: Whether ``X-UBT-Tenant`` is honored. Off by default: the header is
-    #: client-forgeable, so honoring it lets any caller read or cancel another
-    #: tenant's job. Set only when a trusted front proxy authenticates the
-    #: tenant and sets the header itself (multi-tenant SaaS deployment).
-    trust_tenant_header: bool = Field(default=False, validation_alias="UBT_TRUST_TENANT_HEADER")
-
-    # -- Model routing tiers (role-based canonical names) -------------------
-    # No vendor default: a model must come from the environment, a provider
-    # preset, or an explicit argument. Empty fails loudly at the call boundary.
-    draft_model: str = ""
-    repair_model: str = ""
-    # Ordered model-level fallback chain. When the draft/repair
-    # model fails (fail-fast client errors or exhausted retries), the router
-    # retries the request on the next entry instead of failing every block.
-    #
-    # ``NoDecode`` keeps the raw env string instead of letting pydantic-settings
-    # JSON-decode this "complex" field before validation: the field validator
-    # below is the single normalizer for every source (env, JSON, explicit
-    # init), so ``UBT_FALLBACK_MODELS=a,b`` reaches it rather than dying with
-    # a SettingsError.
-    fallback_models: Annotated[list[str], NoDecode] = Field(default_factory=list)
-    draft_reasoning_effort: str = "low"
-    repair_reasoning_effort: str = "high"
-
-    # -- PDF engine selection ------------------------------------------------
-    # ``auto`` — the default — keeps a text-layer-clean PDF in the **native**
-    # in-place codec, which patches the source content stream and preserves
-    # vector art, table rules, formulas and page geometry byte-for-byte. A
-    # scanned/text-less PDF has no source text to patch, so it routes to
-    # ``docling`` for OCR/VLM ingest + Typst reflow; an explicit ``readable``
-    # request does the same. The cheap structure probe supplies *evidence*
-    # (the assess report shows it), not a vote on the clean-PDF route.
-    #
-    # A scanned PDF is a capability boundary, not a preference: there is no
-    # text layer to patch, so it takes the Docling reflow path. ``--pdf-engine``
-    # always wins.
-    pdf_engine: PdfEngine = "auto"
-    pdf_password: SecretStr | None = Field(
-        default=None,
-        description="Optional password for decrypting password-protected PDFs (UBT_PDF_PASSWORD).",
-    )
-
-    # -- Docling accelerator device -------------------------------------------
-    # Decouples *whether* Docling runs from *where* it runs. 'auto' keeps
-    # Docling's own CUDA probe; 'cpu' keeps it off the GPU so a local LLM
-    # sharing the card can still load its weights.
-    docling_device: DoclingDevice = "auto"
-
-    # -- Docling process isolation & worker pool ------------------------------
-    # When enabled (default True), Docling PDF conversions run in an isolated
-    # worker process to prevent PyTorch/C++ segfaults or OOM from taking down the
-    # main UBT orchestrator process, and to reuse warm model weights across chunks.
-    docling_isolate_process: bool = True
-
-    # -- Pluggable OCR Configuration -------------------------------------------
-    # 'auto' (default): best local engine first, then cloud.
-    # 'local': an engine that never ships a page off this machine — measured-box
-    #   engines (rapidocr, sidecar HTTP) or a *local* OpenAI-compatible vision
-    #   endpoint (llama-swap / SGLang / Ollama on localhost; set ocr_endpoint +
-    #   ocr_model and the probe routes to it with no egress opt-in).
-    # 'cloud': a remote vision endpoint. Requires page egress
-    #   (UBT_ALLOW_PAGE_UPLOAD=true) unless the endpoint is itself local.
-    # 'off': Explicitly disable OCR (scanned pages preserved as source).
-    ocr_mode: OcrMode = "auto"
-    ocr_endpoint: str = ""
-    # Vision model for the OCR channel (env UBT_OCR_MODEL). Declared here so the
-    # spend pre-flight and the assessor can price the channel the driver
-    # actually bills against. No vendor default: the vision channel must be told
-    # which model to call, and an empty value fails closed (see _check_invariants
-    # and the vision driver) rather than silently billing a shipped model.
-    ocr_model: str = ""
-    # Plain declarative field: env_prefix maps this to UBT_OCR_API_KEY only, so
-    # neither the bare ``OCR_API_KEY`` nor a shared LLM key can reach it.
-    ocr_api_key: SecretStr = SecretStr("")
-    # How eagerly the VLM fallback reads pages on top of the text layer
-    # (formerly the undocumented UBT_VLM_SCAN_FALLBACK env). 'missing' covers
-    # textless scan pages, 'weak' also upgrades formula-debris / sparse pages,
-    # 'all' upgrades every non-editable_text page. Off by default: a scanned
-    # page the OCR channel cannot read must reject the book (fail closed),
-    # not silently ship a partial read.
-    ocr_fallback: OcrFallback = "off"
-
-    # -- SQLite ledger storage directory ------------------------------------
-    db_dir: Path = Path(".ubt/ledgers")
-    # Content-addressed step cache (content-addressed cache layer). The render path's pixel
-    # witnesses compile + raster every formula/table, the most expensive pure
-    # step of a render; a resumed or re-run job reuses the verdict when the
-    # inputs are unchanged. Delete the directory to clear it; UBT_CACHE_ENABLED=0
-    # disables it (nothing is read or written).
-    cache_enabled: bool = True
-    cache_dir: Path = Path(".ubt/cache")
-    # -- Service job queue ----------------------------------------------------
-    # 'embedded' (default): the REST API runs each job as an in-process task —
-    # zero setup, single host. 'queue': the API only enqueues into a durable
-    # SQLite queue and ``ubt worker`` processes drain it, so jobs survive
-    # restarts and scale across processes. Enterprise/on-prem may keep
-    # 'embedded'; multi-tenant SaaS uses 'queue'.
-    job_mode: Literal["embedded", "queue"] = "embedded"
-    # Defaults to <db_dir>/job_queue.sqlite when unset.
-    job_queue_path: Path | None = None
-    job_max_running: int = Field(default=8, gt=0)
-    job_tenant_max_running: int = Field(default=4, gt=0)
-    # Depth cap on QUEUED jobs. ``claim`` caps how many run at once, not how
-    # many pile up; refusing at submit is the only place queue growth can be
-    # stopped, since workers drain at LLM speed.
-    job_max_queued: int = Field(default=1000, gt=0)
-    # Staged uploads (the wizard POSTs bytes, the API stores a copy under
-    # <db_dir>/uploads and returns its path) are never removed by any other
-    # path, so the API sweeps the staging directory at startup and deletes
-    # files older than this. An upload a non-terminal queue job still lists as
-    # its input_path is always spared. 0 disables the sweep.
-    upload_retention_days: float = Field(default=7.0, ge=0.0)
-
-    # -- Rate limiting -------------------------------------------------------
-    rate_limit_rpm: int = Field(default=60, gt=0)
-    rate_limit_tpm: int = Field(default=100_000, gt=0)
-    # AIMD additive-increase ceiling for the RPM bucket.
-    rate_limit_max_rpm: int = Field(default=240, gt=0)
-    # TPM growth ceiling. Governs AIMD token budget adjustments on successful calls
-    # up to provider quota; decreases on 429 rate limit responses.
-    rate_limit_max_tpm: int = Field(default=600_000, gt=0)
-    rate_limit_backoff_cooldown_sec: float = Field(
-        default=3.0,
-        ge=0.0,
-        description="Cooldown window in seconds to prevent concurrent 429 backoff oscillation",
-    )
-
-    # -- Quality control ------------------------------------------------------
-    qe_threshold: float = Field(default=0.75, ge=0.0, le=1.0)
-    max_repair_rounds: int = Field(default=2, ge=0)
-    # Quoting only: ``ubt assess`` extrapolates the repair fan-out from this
-    # fraction (UBT_BOTTOM_PERCENTILE). The repair loop itself does NOT read it —
-    # candidates are selected by ``defect_taxonomy.classify_defect``
-    # (DETERMINISTIC_DEFECT only). Changing it changes the estimate and the
-    # "Bottom N%" line in ``ubt status``, never which blocks get repaired.
-    bottom_percentile: float = Field(default=0.15, ge=0.0, le=1.0)
-    # Document-level terminology consistency enforcement, run after repair.
-    # "off"    = detect + report only (default; no extra LLM spend)
-    # "report" = plan the targeted re-translations and log them, still no spend
-    # "repair" = run the constrained re-translations (bounded by the cap below)
-    #: ``report`` is the zero-token default: the stage detects and logs
-    #: terminology drift without spending a repair call. ``repair`` opts into
-    #: targeted rewrites; ``off`` disables even detection.
-    consistency_enforce: Literal["off", "report", "repair"] = "report"
-    #: Budget for "repair" mode. Zero with ``consistency_enforce="repair"`` is
-    #: rejected: the stage would plan drift repairs and then discard every one,
-    #: reading "on" while being a guaranteed no-op.
-    consistency_max_repairs: int = Field(default=50, ge=0)
-    qe_engine: QeEngine = "heuristic"
-
-    # -- L3 LLM-as-Judge / Decision Model (suspect-only rescoring, off by default)
-    qe_judge_enabled: bool = False
-    qe_judge_backend: Literal["llm", "gemini_decision", "jev"] = "llm"
-    qe_judge_model: str | None = None
-    #: The judge is asked about blocks whose deterministic verdict is
-    #: *ambiguous* — the ``STRUCTURAL_OTHER`` class (a rejection with no specific
-    #: classifier) — plus, when ``pass_sample > 0``, a stable sample of clean
-    #: passes. There used to be two more knobs here, ``qe_judge_gray_low`` and
-    #: ``qe_judge_gray_high``, defining a score band to send to the judge. With
-    #: the heuristic engine they were inert: it emits twelve discrete values, the
-    #: band was ``[0.7, 0.8)``, and the only reachable value inside it (0.70) was
-    #: already in the ambiguous set. A configuration surface that cannot change
-    #: behaviour is worse than none — it invites tuning that silently does
-    #: nothing — so the band is gone and the rule is stated here in one line.
-    qe_judge_pass_sample: float = Field(
-        default=0.0,
-        ge=0.0,
-        le=1.0,
-        description=(
-            "Fraction of clean heuristic passes also sent to the LLM judge. The "
-            "heuristic cannot distinguish a good translation from a merely "
-            "well-formed one, so this is the only place a paid judge informs "
-            "quality; 0 (default) keeps the judge on ambiguous classes only."
-        ),
-    )
-    #: The judge may only LOWER a score — there is no "allow upgrade" switch.
-    #: A judge verdict is a probabilistic opinion: it can say "this is worse than
-    #: the invariants suggest", which is useful, but never "this is better",
-    #: because that would release a draft on an opinion alone. The removed
-    #: ``qe_judge_allow_upgrade`` could lift a real STRUCTURAL_OTHER failure over
-    #: the pass line, which is precisely what the gate exists to prevent.
-    # -- Independent judge endpoint -------------------------------------------
-    # The judge is often best served by a different (larger) model than the one
-    # doing the translating, and differently again by a hosted API rather than
-    # the local gateway. Measured on arXiv 2606.23344: the local 4B judge scores a
-    # translation that drops "publicly" at 100/100, and the local 27B needs a
-    # specific rubric to separate it — so "whatever the repair model is" is not a
-    # safe default for a quality gate.
-    #
-    # All four are optional; each falls back to the main provider's value, so an
-    # existing configuration keeps working unchanged.
-    qe_judge_base_url: str | None = Field(
-        default=None,
-        validation_alias="UBT_QE_JUDGE_BASE_URL",
-        description=(
-            "Endpoint for judge calls, when the judge runs somewhere other than the "
-            "translation provider (a hosted API, a second local server). Defaults to "
-            "base_url."
-        ),
-    )
-    qe_judge_api_key: SecretStr | None = Field(
-        default=None,
-        validation_alias="UBT_QE_JUDGE_API_KEY",
-        description="Credential for qe_judge_base_url. Defaults to the main api_key.",
-    )
-    qe_judge_api_mode: ApiMode | None = Field(
-        default=None,
-        validation_alias="UBT_QE_JUDGE_API_MODE",
-        description=(
-            "Wire protocol for the judge endpoint (openai-chat, openai-responses, "
-            "anthropic, gemini). Defaults to the main api_mode; set it when the "
-            "judge endpoint speaks a different protocol than the translation one."
-        ),
-    )
-    qe_judge_sentences: bool = Field(
-        default=True,
-        validation_alias="UBT_QE_JUDGE_SENTENCES",
-        description=(
-            "Compare each source sentence against its target sentence instead of "
-            "scoring the whole block. A one-word loss diluted across a long block "
-            "reads as a small proportional deduction (measured: the same defect "
-            "scored 0.85 block-level, below 0.50 sentence-level), so a block-level "
-            "score cannot express 'this clause is wrong'."
-        ),
-    )
-
-    # -- Post-render deterministic artifact gate ---------------------------------
-    artifact_gate_enabled: bool = True
-    # -- Spend-the-tokens gate (pre-flight render before Stage 3 bills) --
-    # Compiles a source-text sample through the real PDF renderer so a broken
-    # toolchain fails with zero tokens spent instead of at Stage 6 after the
-    # whole book is translated. Covers toolchain-shaped failures (missing or
-    # wrong-version Typst, unrenderable generated markup); translation-content
-    # syntax defects that only appear once target text exists surface later, at
-    # the export syntax-fallback gate.
-    render_preflight_enabled: bool = True
-    # Hard USD cap for one job, measured across every resume: the ledger keeps the
-    # job's lifetime token totals, so restarting a stopped job cannot start a
-    # fresh budget. None = uncapped. Exceeding fails the job; blocks already
-    # drafted stay in the ledger, so resuming after raising UBT_BUDGET_USD costs
-    # nothing extra. A cap is enforced only while spend is measurable: starting
-    # a capped run with an unpriced model is refused at startup (see
-    # ``allow_unpriced_budget``), because "unknown" usage would silently never
-    # trip the cap -- a cap you can bypass by renaming a model is no cap.
-    budget_usd: float | None = Field(default=None, gt=0)
-    # Explicit opt-out of that startup refusal: bill unpriced models as unknown
-    # and keep the (inert) cap anyway. Mirrors the strict_auth pattern -- the
-    # safe behavior is the default, looseness must be asked for.
-    allow_unpriced_budget: bool = False
-    # Mirrors of the pricing helper's endpoint knobs (ubt/core/router/pricing.py
-    # reads the environment directly — this decision is made deep in the pricing
-    # path, where no config object is in scope). Surfaced here so `ubt config`
-    # (``ubt/cli/commands/config_cmd.py``) and the option-surface parity test
-    # (``tests/unit/test_option_surface_parity.py``) can see them. There is no
-    # dotenv source (see ``model_config``), so the process environment is the
-    # one external source: reading ``os.environ`` there and reading this field
-    # resolve the same value.
-    #
-    # Extra hosts declared self-hosted (a LAN inference box), comma/`os.pathsep`
-    # separated. Loopback and the container-host aliases need no declaration.
-    local_endpoints: str = ""
-
-    # Path to external prices.toml (UBT_PRICES_FILE). When configured or present
-    # in standard search locations, its pricing definitions override shipped rates.
-    prices_file: Path | None = None
-
     def remote_billing_models(self) -> dict[str, str]:
         """Models that bill through an endpoint other than ``base_url``.
 
@@ -1138,344 +785,6 @@ class UBTConfig(BaseSettings):
             # The egress gate refuses the remote route before it can bill.
             return {}
         return {self.ocr_model: endpoint}
-
-    # Master gate for every route that ships rendered PAGE IMAGES of the book to
-    # model endpoints: visual-scalpel repair and cloud/VLM OCR (auto mode
-    # degrades to local engines; explicit --ocr cloud|vlm refuses to start).
-    # Text prompts are unaffected.
-    # Off by default: the rendered pages of an unpublished manuscript are the
-    # sensitive half of the payload, so shipping them must never be the default
-    # and requires explicit, disclosed opt-in. Set UBT_ALLOW_PAGE_UPLOAD=true to
-    # opt into pixel-level repair and cloud OCR; `ubt doctor` prints the
-    # effective egress routing either way.
-    allow_page_upload: bool = False
-    # Local VLM OCR drivers (DeepSeek-OCR) load model-repo Python through
-    # transformers' ``trust_remote_code``: the checkpoint's own code executes
-    # in this process. Shipping arbitrary code from a downloaded repo must
-    # never be the default (same fail-closed posture as ``allow_page_upload``).
-    # Default false refuses model-supplied code; the driver then stops at load
-    # time and points at a vetted offline snapshot (HF_HOME) instead. Set
-    # UBT_VLM_TRUST_REMOTE_CODE=true to opt in and keep the recipe working.
-    vlm_trust_remote_code: bool = False
-    # -- artifact blocking gate (opt-in for long docs; short docs fail closed) --
-    # Short docs (<= QA_FULL_GATE_MAX_PAGES) enforce critical artifact findings
-    # fail-closed by default. For longer docs, setting this to true refuses
-    # export when a critical finding is detected; default false keeps the report
-    # + NEEDS_HUMAN quarantine without blocking long-document delivery.
-    artifact_blocking_gate_enabled: bool = False
-    # -- deterministic glossary enforcement on the long route ----------------
-    # The export-time literal term substitution (word-boundary + protected-span
-    # + compound + jieba fail-closed guards, see glossary_enforcer.py) is
-    # short-route only by default: the long route leans on the bible + QE
-    # defenses. The old "Aho-Corasick splices across word boundaries" concern
-    # predates those guards; run the on/off comparison on your own corpus
-    # (term_precision vs quarantine rate) before enabling it for books.
-    # Re-export reads the same flag, so a re-render enforces what the original
-    # run enforced instead of silently dropping the layer.
-    deterministic_glossary_long_route: bool = False
-    # -- export coverage gate (fail-closed) --------------------------------
-    # Share of blocks that must carry a target before export may render.
-    # Without it, a run in which every block failed still produced a finished
-    # book — the renderer falls back to ``source_text`` on an empty target —
-    # and the job finalized as "completed". Set to 0 to disable the gate.
-    export_min_completion_ratio: float = Field(default=0.5, ge=0.0, le=1.0)
-    # -- export needs-human gate (advisory by default) ----------------------
-    # NEEDS_HUMAN blocks carry advisory review flags and ship their translated
-    # text by default while listing every flagged block id under
-    # ``summary.needs_human_block_ids`` in the quality report (and Workbench).
-    # Strict publishers who want export to abort when any block is NEEDS_HUMAN
-    # can set ``UBT_EXPORT_ALLOW_NEEDS_HUMAN=0`` (CLI ``--no-allow-needs-human``).
-    # Unresolvable critical defects remain quarantined as BLOCKED_HUMAN.
-    export_allow_needs_human: bool = True
-
-    # -- Concurrency / pagination ----------------------------------------------
-    max_concurrency: int = Field(default=10, gt=0)
-    batch_limit: int = Field(default=30, gt=0)
-    macro_chunk_size: int = Field(
-        default=8,
-        ge=1,
-        le=30,
-        description="Number of consecutive micro-blocks packed into a single LLM draft request. "
-        ">1 enables the chapter-level long-context path (blocks packed up to a section "
-        "boundary, transmitted as <block id=...> markup for one long generation); "
-        "1 = one request per block (the legacy micro-window).",
-    )
-    prompt_caching_enabled: bool = Field(
-        default=True,
-        description="Enable provider prompt caching headers and structured prefix alignment",
-    )
-    ledger_flush_interval: float = Field(
-        default=0.25,
-        gt=0.0,
-        description="Maximum seconds before flushing queued draft checkpoints to SQLite WAL",
-    )
-    ledger_flush_batch_size: int = Field(
-        default=50,
-        gt=0,
-        description="Maximum checkpoints to accumulate before flushing to SQLite WAL",
-    )
-    chapter_streaming_enabled: bool = Field(
-        default=False,
-        description="Enable chapter-level streaming pipeline channel for multi-chapter books",
-    )
-    chapter_streaming_queue_size: int = Field(
-        default=2,
-        gt=0,
-        description="Maximum chapters buffered between draft and repair in chapter streaming",
-    )
-
-    # -- Draft retry (delegated to ModelRouter by default) -------------------
-    draft_max_retries: int = Field(
-        default=0,
-        ge=0,
-        description="Stage-level outer retry count (default 0 delegates retries and fallback to ModelRouter)",
-    )
-    draft_retry_base_delay: float = Field(default=1.0, ge=0.0)
-
-    # -- Hierarchical memory step snapshots --------------------------------------
-    step_chars: int = Field(default=3500, gt=0)
-
-    # -- Cross-chapter rolling summary (one bulk call per chapter transition) --
-    enable_rolling_summary: bool = True
-    memory_sliding_window: bool = Field(
-        default=False,
-        description=(
-            "Keep the most recent L3 epochs instead of the earliest whole epochs. "
-            "Off by default: L3 is the long-range anchor and L2 already carries "
-            "the recent window; turning this on makes L3 duplicate L2."
-        ),
-    )
-    memory_max_epochs: int = Field(
-        default=50,
-        gt=0,
-        description="Maximum number of L3 epoch summaries retained in memory",
-    )
-
-    # -- Decoupled External Glossary & Domain ----------------------------------
-    # Declared here and on ProviderConfig because ``[defaults]`` shares that
-    # schema; the provider loader rejects it in a ``[providers.<name>]`` block.
-    glossary_path: Path | None = None
-    glossary_max_global_entries: int = Field(
-        default=100,
-        ge=0,
-        description=(
-            "Cap on the book-level terminology sheet carried by every draft prompt "
-            "(0 = send none and rely on per-chunk retrieval + the export enforcer). "
-            "An uncapped sheet scales the per-request prompt with the book, not the paragraph."
-        ),
-    )
-    domain: str | None = Field(
-        default=None,
-        description="Domain or subject field descriptor (e.g. 'semiconductor physics', 'biomedicine')",
-    )
-
-    # -- Bilingual render-mode advisory -----------------------------------------
-    # 'auto' lets the advisor decide; explicit modes only warn.
-    # Default 'auto' allows the advisory layout stage to inspect document signals
-    # and automatically adopt monolingual when layout is heavily structured/discouraged.
-    dual_mode: DualMode = "mono"
-    # Physical column count for a reflowed PDF (1 or 2). ``None`` (default) aligns
-    # the delivered layout to the *source* — a two-column paper stays two-column,
-    # a single-column one stays single-column. Set 1 or 2 to override explicitly
-    # (`--columns`, `UBT_LAYOUT_COLUMNS`). This is a *layout* decision, distinct
-    # from ``--profile`` (which only informs the prompt/glossary that the text is
-    # academic) — the profile must never force a column count.
-    layout_columns: int | None = None
-    # Also render the complementary artifact (mono when primary is dual and
-    # vice versa), BabelDOC no-dual/no-mono style.
-    emit_both: bool = False
-    # Emit a translation-ready XLIFF 2.1 companion ('*_<tag>.xliff') beside the
-    # deliverable: the native reader turns the source PDF into a typed Document,
-    # protected spans are masked, and one segment per element is written. It is
-    # a *source* view (no target) for CAT-tool handoff; read-only, CPU-only, and
-    # it can never affect the rendered artifact. Toggle off to skip re-reading
-    # the source on large books.
-    emit_xliff_companion: bool = True
-
-    # Emit an artifact check ('*_<tag>_attestations.json') beside the
-    # deliverable: whether the delivered file actually carries each text block's
-    # placed translation. Read-only, CPU-only, best-effort.
-    emit_attestation_shadow: bool = True
-
-    # Emit a semantic HTML view of the delivery ('*_<tag>.html') beside the
-    # artifact, and an EPUB 3 package ('*_<tag>.epub'). These are the delivered
-    # blocks lowered to another format: a text block with a placed target shows
-    # its translation, one kept in the source its source. Read-only, best-effort
-    # companions -- a view failure never sinks the PDF delivery.
-    emit_html_companion: bool = True
-    emit_epub_companion: bool = True
-
-    # Opt-in hard gate: abort export when the delivery contract has an
-    # ERROR-severity violation (dropped text, lost/corrupt asset, or a
-    # translation that could not be placed). Off by default so a partial book
-    # can still ship knowingly; ``ubt verify`` always reports the same contract
-    # regardless of this flag.
-    strict_contract: bool = False
-
-    # Policy when translated text cannot fit in layout bounding boxes even after
-    # minimum font shrinking (spill / overflow):
-    # - 'error': strict delivery contract, space failures are ERROR severity (Axiom B)
-    # - 'warn': graceful degradation, space failures are downgraded to WARNING with audit note
-    # - 'appendix': graceful degradation, writes an overflow companion (*_spill_appendix.json & .md)
-    #   listing all displaced text blocks, and downgrades contract violation to WARNING.
-    # - 'source_kept_warn': same behaviour as 'warn', named for the warning it
-    #   concerns (a block that shipped its source text).
-    spill_policy: SpillPolicy = Field(
-        default="error",
-        description=("Layout spill policy ('error', 'warn', 'appendix', 'source_kept_warn')."),
-    )
-
-    # Adaptive layout auto-healing pass during Typst export: iteratively remediates
-    # physical margin spills and gutter overruns by adjusting table scaling and
-    # breaking long display formulas across lines.
-    enable_layout_auto_heal: bool = True
-    layout_auto_heal_max_passes: int = 2
-    #: See ``TypstConfig.delivery_mode``: ``auto`` is the default delivery
-    #: request. Mirrored here because ``UBTConfig`` is the flat surface the
-    #: CLI/REST/MCP resolve against, and the two definitions must not disagree —
-    #: a default that differs by entry surface is a bug no test can see.
-    delivery_mode: DeliveryMode = "auto"
-    #: See ``TypstConfig.allow_degrade``. Mirrored on the flat surface so CLI,
-    #: REST and MCP resolve the same field.
-    allow_degrade: bool = False
-    #: When False (the default), ``major`` findings in the
-    #: artifact delivery contract block delivery just like ``critical``
-    #: findings. Set True (``--allow-major``) to accept ``major`` findings.
-    allow_major: bool = False
-    enable_pdf_optimization: bool = True
-    pdf_optimize_profile: Literal["lossless", "ebook", "screen"] = "lossless"
-    enable_dynamic_routing: bool = False
-    dynamic_routing_policy: Literal["pareto", "quality_first", "cost_first"] = "pareto"
-    budget_model: str | None = None
-    flagship_model: str | None = None
-
-    # -- Table rendering strategy for PDF ----------------------------------------
-    # The publication renderer rebuilds every table from the IR, so a table is
-    # either translated into the page or deliberately left in the source.
-    # - 'auto': translate every table; complex ones also get a translated
-    #   appendix companion so the grid is readable even if the rebuild is lossy.
-    # - 'appendix': same as 'auto' — translate every table and always write the
-    #   appendix companion.
-    # - 'skip': never translate tables (saves 100% table LLM tokens).
-    table_render_mode: TableRenderMode = Field(
-        default="auto",
-        description="Table handling mode for PDF ('auto', 'appendix', 'skip').",
-    )
-    allow_landscape_tables: bool | None = Field(
-        default=None,
-        description="Whether wide tables in single-column pages may flip to landscape pages (default: false for academic papers, true for books).",
-    )
-
-    # -- PDF render engine --------------------------------------------------------
-    # There is no engine knob: every PDF is rebuilt from the semantic IR and laid
-    # out by Typst. ``font_family`` only overrides the body font.
-    font_family: str | None = Field(
-        default=None,
-        description="Override body font family for typesetter (e.g. 'Noto Serif CJK SC').",
-    )
-
-    # -- Running head / footer translation (opt-in) -----------------------------
-    # Off by default: chrome stays source-visible (chrome opt-in,
-    # page numbers never translated) because a
-    # stale or truncated chrome target would strip a legible running head and
-    # repaint garbage. When on, ingest lets HEADER/FOOTER roles (never
-    # PAGE_NUMBER) reach the translator, and the renderer typesets them as
-    # ordinary blocks.
-    translate_chrome: bool = False
-
-    # -- Prompt-strategy declaration (local test vs production) -----------------
-    # 'auto' (default): keep whatever the resolved capability profile says.
-    # Force 'minimal' / 'hybrid' / 'rich' to run every model under one strategy —
-    # e.g. production runs against large models with 'rich', while local smoke
-    # tests keep 'minimal'. Extraction is declared separately
-    # (``extraction_strategy``), because a model can need a different prompt shape
-    # and a different output-recovery rule.
-    prompt_strategy: PromptStrategyName = "auto"
-
-    # -- Document scenario mode (Paper vs Book core experience decoupling) -----
-    # 'auto' (default): probes the document archetype and infers 'paper' (academic paper)
-    #   or 'book' (long-form book / literature / general).
-    # 'paper': Academic paper scenario — prioritizes scientific rigor, academic Typst layout,
-    #   vector math preservation, and suppresses fiction character mining and standalone TOC.
-    # 'book': Book scenario — prioritizes literary flow, Sliding Epoch continuous memory,
-    #   fictional character tracking, TOC preservation, and reflowable EPUB / book styling.
-    document_mode: DocumentMode = "auto"
-
-    # -- Execution-mode router (unified entry, adaptive execution) --------------
-    # 'auto' (default): decide() probes the PDF (pages/chars/scan) and routes
-    #   <= short_max_pages born-digital pages to the short chain (whole-chapter
-    #   rewrite + reflow + full artifact gate), everything else to the long
-    #   block pipeline (``ubt.core.engine.plan.run_stages`` is the authoritative
-    #   stage list). 'short' / 'long' force one chain (short on a 300-page book
-    #   raises a clear error instead of burning context).
-    exec_mode: ExecMode = "auto"
-    short_max_pages: int = Field(default=30, gt=0)
-    # Docling math formula enrichment (CodeFormulaV2 VLM): 'auto' (GPU probe with graceful
-    # degradation), 'on' (force VLM), or 'off' (bypass VLM for fast ingest).
-    formula_enrichment: FormulaEnrichment = "auto"
-    # Crop margin (fraction of the formula bbox width/height added on each side)
-    # used when the VLM reads a formula. Docling's own default is 0.18, which
-    # on a tight academic layout reaches into the equation number and the
-    # neighbouring prose line: the model then transcribes that text into the
-    # LaTeX (``expansion_factor``, docling#4548). 0.08 keeps the crop around the
-    # equation while staying clear of the surrounding block. Only meaningful when
-    # ``formula_enrichment`` is ``on``: the default screenshot path never crops
-    # with a margin, so this does not affect it.
-    formula_crop_margin: float = Field(default=0.08, ge=0.0, le=0.5)
-    # Whether to place a table of contents recovered from the source.
-    # Academic papers (``genre_profile=paper``) carry no TOC by convention, and
-    # the one a PDF reader picks up is often a run of section titles with the
-    # *source* page numbers, which the rebuilt (reflowed) document does not
-    # preserve — so the default is ``auto``: none for a paper, one for a book
-    # that actually has it. ``on`` forces it, ``off`` suppresses it. Only a TOC
-    # the reader actually recovered is ever placed; this never invents one.
-    toc_mode: TocMode = "auto"
-
-    # -- Page range filter -----------------------------------------------------
-    pages: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("UBT_PAGES", "UBT_PAGE_RANGE"),
-        description="Page range filter for PDF ingestion (e.g. '1-2', '1,3,5', '5-10')",
-    )
-
-    # -- Fresh re-ingest -------------------------------------------------------
-    # Default resume reuses ledger blocks keyed by block_id, so parse-stage
-    # fixes (new blocks, changed sources) never reach an existing job, and a
-    # changed source file silently resumes stale translations. --fresh clears
-    # the job's blocks and re-ingests; without it, a fingerprint mismatch
-    # fails fast with a hint instead of mistranslating the wrong file.
-    fresh: bool = False
-
-    # -- Natural-language spans inside math -------------------------
-    # Off by default (needs the skeleton invariant + soak). When on,
-    # FORMULA blocks with translatable \text{...} phrases route those spans
-    # through the draft LLM; the math skeleton must stay byte-identical or
-    # the block fails closed to source-verbatim (Gate 3 holds).
-    #: Translate natural-language ``\text{...}`` spans inside formulas. On by
-    #: default: leaving them verbatim made an otherwise translated academic
-    #: page carry English words in the middle of a Chinese equation.
-    c_text_enabled: bool = True
-
-    # -- Translation Memory (shared across jobs via {db_dir}/tm.sqlite) ---------
-    # Exact hits skip the LLM entirely; fuzzy hits become few-shot references.
-    tm_enabled: bool = True
-    tm_fuzzy_threshold: float = Field(default=0.85, ge=0.0, le=1.0)
-    #: Exact TM hits are document-scoped by default. Set this to reuse a hit
-    #: across books that share the same model/profile/glossary fingerprint;
-    #: human PE imports remain global either way.
-    tm_cross_book: bool = False
-
-    # -- Service hardening / deployment (single source of truth) ----
-    # Canonical fields for the deployment knobs: env_prefix already maps
-    # STRICT_AUTH -> UBT_STRICT_AUTH, ENV -> UBT_ENV, etc., so no manual
-    # ``os.getenv`` is needed. Explicit aliases only where the ecosystem name
-    # differs from the field name.
-    strict_auth: bool = False
-    env: str = "development"
-    allowed_dirs: str = ""
-    # UBT_MODEL_PROFILES_JSON / UBT_MODEL_PROFILES_FILE are consumed directly
-    # by ModelCapabilityRegistry._load_environment_profiles: the registry
-    # bootstraps under a lock that a UBTConfig built there must not re-enter.
 
     # -- QE engine normalization --------------------------------------------------
     # Canonical QE engines are heuristic | tiered. The retired neural names

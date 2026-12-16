@@ -20,14 +20,22 @@ from pathlib import Path
 from typing import Any, Literal, Protocol, runtime_checkable
 
 
-class DeliveryMode(StrEnum):
-    """How a translated document is assembled back into its native container."""
+class CodecOutputMode(StrEnum):
+    """How a translated document is assembled back into its native container.
+
+    Distinct from :class:`ubt.delivery.contracts.DeliveryMode` (``auto`` /
+    ``readable`` / ``faithful``), which selects the high-level delivery contract.
+    """
 
     MONO = "mono"
     INTERLEAVED = "interleaved"
     SIDE_BY_SIDE = "side_by_side"
     BILINGUAL = "bilingual"
     REFLOW = "reflow"
+
+
+#: Backward-compatible alias; prefer :class:`CodecOutputMode` in new code.
+DeliveryMode = CodecOutputMode
 
 
 class UnitRole(StrEnum):

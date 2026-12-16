@@ -15,6 +15,7 @@ import logging
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pikepdf
 from PIL import Image
@@ -48,6 +49,11 @@ class ExtractedPDFDocument:
 
 
 def _render_page_for_layout(pdf_path: Path, page_no: int, dpi: int = 144) -> Image.Image:
+    from ubt.adapters.pdf.pdf_backend import render_page_pil
+
+    pil = render_page_pil(pdf_path, page_no, dpi=dpi)
+    if pil is not None:
+        return pil
     import pypdfium2 as pdfium
 
     from ubt.adapters.pdf.pdfium_gate import PDFIUM_LOCK
@@ -57,8 +63,8 @@ def _render_page_for_layout(pdf_path: Path, page_no: int, dpi: int = 144) -> Ima
         try:
             page = doc[page_no - 1]
             try:
-                pil: Image.Image = page.render(scale=dpi / 72.0).to_pil()
-                return pil
+                fallback_pil: Image.Image = page.render(scale=dpi / 72.0).to_pil()
+                return fallback_pil
             finally:
                 page.close()
         finally:
@@ -97,7 +103,11 @@ class NativePDFCodec:
                 sample_chars = 0
                 math_ops = 0
                 for idx in sample_indices:
-                    ana = analyze_page_stream(pdf.pages[idx], page_no=idx + 1)
+                    ana = analyze_page_stream(
+                        pdf.pages[idx],
+                        page_no=idx + 1,
+                        pdfium_fallback_path=source_path,
+                    )
                     sample_chars += sum(len(o.text.strip()) for o in ana.text_ops)
                     math_ops += sum(1 for o in ana.text_ops if o.is_math_font)
         except pikepdf.PasswordError:
@@ -146,44 +156,65 @@ class NativePDFCodec:
         if missing_pages:
             extract_started = time.perf_counter()
             analyze_s = render_s = detect_s = fuse_s = 0.0
-            with pikepdf.open(source_path) as pdf:
-                for pno in missing_pages:
-                    started = time.perf_counter()
-                    analysis = analyze_page_stream(
-                        pdf.pages[pno - 1],
-                        page_no=pno,
-                        pdfium_fallback_path=source_path,
-                    )
-                    page_analyze = time.perf_counter() - started
-                    started = time.perf_counter()
-                    img = (
-                        _render_page_for_layout(source_path, pno, dpi=self._layout_dpi)
-                        if needs_image
-                        else None
-                    )
-                    page_render = time.perf_counter() - started
-                    started = time.perf_counter()
-                    regions = self._detector.detect_page(img, analysis)
-                    if not regions and analysis.text_ops:
-                        regions = HeuristicLayoutDetector().detect_page(None, analysis)
-                    page_detect = time.perf_counter() - started
-                    started = time.perf_counter()
-                    fused = fuse_page(analysis, regions)
-                    page_fuse = time.perf_counter() - started
-                    analyze_s += page_analyze
-                    render_s += page_render
-                    detect_s += page_detect
-                    fuse_s += page_fuse
-                    self._page_cache[(resolved_key, pno)] = (analysis, fused)
-                    logger.debug(
-                        "native page %d: %.1fms (analyze %.1f, render %.1f, detect %.1f, fuse %.1f)",
-                        pno,
-                        (page_analyze + page_render + page_detect + page_fuse) * 1000,
-                        page_analyze * 1000,
-                        page_render * 1000,
-                        page_detect * 1000,
-                        page_fuse * 1000,
-                    )
+            fitz_doc: Any = None
+            if needs_image:
+                try:
+                    from ubt.adapters.pdf.pdf_backend import open_document
+
+                    fitz_doc = open_document(source_path)
+                except Exception:  # noqa: BLE001
+                    fitz_doc = None
+            try:
+                with pikepdf.open(source_path) as pdf:
+                    for pno in missing_pages:
+                        started = time.perf_counter()
+                        analysis = analyze_page_stream(
+                            pdf.pages[pno - 1],
+                            page_no=pno,
+                            pdfium_fallback_path=source_path,
+                        )
+                        page_analyze = time.perf_counter() - started
+                        started = time.perf_counter()
+                        if needs_image:
+                            if fitz_doc is not None and 1 <= pno <= len(fitz_doc):
+                                pix = fitz_doc[pno - 1].get_pixmap(
+                                    dpi=self._layout_dpi, alpha=False
+                                )
+                                img: Image.Image | None = Image.frombytes(
+                                    "RGB", (pix.width, pix.height), pix.samples
+                                )
+                            else:
+                                img = _render_page_for_layout(
+                                    source_path, pno, dpi=self._layout_dpi
+                                )
+                        else:
+                            img = None
+                        page_render = time.perf_counter() - started
+                        started = time.perf_counter()
+                        regions = self._detector.detect_page(img, analysis)
+                        if not regions and analysis.text_ops:
+                            regions = HeuristicLayoutDetector().detect_page(None, analysis)
+                        page_detect = time.perf_counter() - started
+                        started = time.perf_counter()
+                        fused = fuse_page(analysis, regions)
+                        page_fuse = time.perf_counter() - started
+                        analyze_s += page_analyze
+                        render_s += page_render
+                        detect_s += page_detect
+                        fuse_s += page_fuse
+                        self._page_cache[(resolved_key, pno)] = (analysis, fused)
+                        logger.debug(
+                            "native page %d: %.1fms (analyze %.1f, render %.1f, detect %.1f, fuse %.1f)",
+                            pno,
+                            (page_analyze + page_render + page_detect + page_fuse) * 1000,
+                            page_analyze * 1000,
+                            page_render * 1000,
+                            page_detect * 1000,
+                            page_fuse * 1000,
+                        )
+            finally:
+                if fitz_doc is not None:
+                    fitz_doc.close()
             logger.debug(
                 "native extract %d page(s) in %.0fms: analyze %.0f, render %.0f, detect %.0f, fuse %.0f",
                 len(missing_pages),

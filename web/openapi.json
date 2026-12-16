@@ -5296,6 +5296,7 @@
           },
           "content": {
             "type": "string",
+            "maxLength": 20971520,
             "minLength": 1,
             "title": "Content",
             "description": "Raw CSV/TSV text or JSON glossary"
@@ -8482,6 +8483,7 @@
           },
           "content": {
             "type": "string",
+            "maxLength": 20971520,
             "minLength": 1,
             "title": "Content",
             "description": "Raw TMX XML or JSON text"

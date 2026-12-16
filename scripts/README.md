@@ -6,20 +6,10 @@ long-running subprocess or a render A/B, `network` = needs outbound access.
 Everything here is run by hand or by the slow tier, never collected by pytest
 (`testpaths = ["tests"]`).
 
-## Slow-tier corpus harness (kept)
-
-One acceptance harness needs real PDFs, so it is invoked as a subprocess by
-`tests/integration/test_corpus_acceptance.py` (`pytest -m slow`) and doubles as
-an on-demand acceptance tool:
-
-| Script | What it gates |
-| --- | --- |
-| `shadow_reader.py` | the native PDF reader loses no text vs the legacy extractor; blocks round-trip the bridge |
-
-It takes `--corpus corpus` (default) and exits 0 on pass.
-
 ## Benchmarks & sweeps (not tests)
 
+- `eval_semantic.py` / `fetch_semantic_gold.py` — fetch and evaluate the semantic
+  gold benchmark corpus (`corpus/semantic_gold/manifest.json`).
 - `knob_sweep.py`, `biou_score.py` — experiment/benchmark harnesses for
   tuning runs.
 - `diagnose_spills.py` — Typst layout spill and physical overflow diagnostic tool.

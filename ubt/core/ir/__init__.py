@@ -6,14 +6,6 @@ carries execution state, the transitions between them, and the views (sections)
 derived from blocks, never a second document model.
 """
 
-from ubt.core.ir.ast_protector import (
-    DecodedPayload,
-    DominantStyleTagger,
-    SlotIntegrityValidator,
-    SlotReport,
-    TaggedPayload,
-    TagSelfHealingDecoder,
-)
 from ubt.core.ir.document_tree import Section, build_section_tree
 from ubt.core.ir.models import (
     BlockProvenance,
@@ -43,16 +35,10 @@ __all__ = [
     "BoundingBox",
     "ChapterIR",
     "ChapterMeta",
-    "DecodedPayload",
-    "DominantStyleTagger",
     "FlowID",
     "IRBlock",
     "Section",
-    "SlotIntegrityValidator",
-    "SlotReport",
     "StyleMeta",
-    "TaggedPayload",
-    "TagSelfHealingDecoder",
     "build_section_tree",
     "can_transition",
     "compute_file_sha256",

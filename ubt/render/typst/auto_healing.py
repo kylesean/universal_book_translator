@@ -81,6 +81,8 @@ class LayoutAutoHealer:
     ) -> None:
         self.spec = spec
         self.max_passes = max(1, max_passes)
+        self.winning_renderer: Any = None
+        self.winning_stats: Any = None
 
     def run_healing_loop(
         self,
@@ -156,7 +158,9 @@ class LayoutAutoHealer:
                 par_spacing_em=par_spacing_em,
             )
 
-            healed_source, _ = healed_renderer.build_source(blocks, build_dir, target_lang)
+            healed_source, healed_stats = healed_renderer.build_source(
+                blocks, build_dir, target_lang
+            )
             healed_typ = build_dir / f"main_healed_p{pass_num}.typ"
             healed_pdf = build_dir / f"healed_p{pass_num}.pdf"
             healed_typ.write_text(healed_source, encoding="utf-8")
@@ -205,6 +209,8 @@ class LayoutAutoHealer:
                 actions.append(action)
 
                 shutil.copy2(healed_pdf, output_path)
+                self.winning_renderer = healed_renderer
+                self.winning_stats = healed_stats
                 current_rep = healed_rep
                 current_max_ov = healed_max_ov
 

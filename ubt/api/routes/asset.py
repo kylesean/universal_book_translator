@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import FastAPI, File, Header, HTTPException, UploadFile, status
+from fastapi import Cookie, FastAPI, File, Header, HTTPException, UploadFile, status
 from fastapi.responses import JSONResponse
 
 from ubt.api.assets import (
@@ -121,9 +121,10 @@ def register_asset_routes(api_app: FastAPI, scope: ApiScope) -> None:
     async def register_model_profile(
         profile: ModelProfile,
         x_api_key: str | None = Header(default=None),
+        ubt_session: str | None = Cookie(default=None),
     ) -> ModelProfile:
         """Register a custom model capability profile (built-in profiles cannot be overridden)."""
-        verify_api_key(x_api_key, _config=app_config)
+        verify_api_key(x_api_key, ubt_session=ubt_session, _config=app_config)
         try:
             get_default_registry().register(profile, override=False)
         except ValueError as exc:

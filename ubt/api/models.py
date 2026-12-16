@@ -399,7 +399,12 @@ class TMImportRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     format: Literal["tmx", "json"] = Field(..., description="Payload format")
-    content: str = Field(..., min_length=1, description="Raw TMX XML or JSON text")
+    content: str = Field(
+        ...,
+        min_length=1,
+        max_length=20 * 1024 * 1024,
+        description="Raw TMX XML or JSON text",
+    )
     src_lang: str = Field(
         ..., min_length=1, description="Fallback source language for rows without one"
     )

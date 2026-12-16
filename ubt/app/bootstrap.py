@@ -4,40 +4,44 @@ from __future__ import annotations
 
 import threading
 
-from ubt.app.artifact_services import AdapterArtifactServices
-from ubt.app.document_services import AdapterDocumentServices
-from ubt.app.pdf_facts import AdapterPdfFacts
-from ubt.core.engine.artifact_services import configure_artifact_services
-from ubt.core.engine.document_services import configure_document_services
-from ubt.core.engine.pdf_facts import configure_pdf_facts
+from ubt.app.container import EngineServicesContainer, build_default_container
 
 _installed = False
+_container: EngineServicesContainer | None = None
 _lock = threading.Lock()
 
 
-def install_services() -> None:
+def install_services(container: EngineServicesContainer | None = None) -> EngineServicesContainer:
     """Install the adapter-backed services core calls through its protocols.
 
-    Idempotent: the CLI, the API app factory, the MCP server and the test
-    session all call it; the first call owns the process-wide provider.
+    Idempotent when called without an explicit ``container``: the CLI, API app
+    factory, MCP server, and test session all call it; the first call builds
+    and binds the default container.
     """
-    global _installed
-    if _installed:
-        return
+    global _installed, _container
+    if container is None and _installed and _container is not None:
+        return _container
     with _lock:
-        if _installed:
-            return
-        configure_pdf_facts(AdapterPdfFacts())
-        configure_artifact_services(AdapterArtifactServices())
-        configure_document_services(AdapterDocumentServices())
+        if container is None and _installed and _container is not None:
+            return _container
+        active = container or build_default_container()
+        active.install()
+        _container = active
         _installed = True
+        return active
+
+
+def get_services_container() -> EngineServicesContainer:
+    """Return the active :class:`EngineServicesContainer`, installing defaults if needed."""
+    return install_services()
 
 
 def reset_services_for_testing() -> None:
     """Allow tests to re-install default services after swapping fake providers."""
-    global _installed
+    global _installed, _container
     with _lock:
         _installed = False
+        _container = None
 
 
-__all__ = ["install_services", "reset_services_for_testing"]
+__all__ = ["get_services_container", "install_services", "reset_services_for_testing"]

@@ -1096,7 +1096,12 @@ async def run_export_stage(
                 if delivery_report is not None
                 else "no delivery report was produced"
             )
-            if getattr(ctx.config, "strict_contract", False):
+            has_critical_contract = (
+                delivery_report is not None
+                and not ctx.is_mock_run
+                and any(f.severity == "critical" for f in delivery_report.findings)
+            )
+            if getattr(ctx.config, "strict_contract", False) or has_critical_contract:
                 raise IntegrityViolationError(
                     f"Export blocked for job {ctx.job_id}: delivery contract failed — "
                     f"{contract_summary}. See "

@@ -211,9 +211,7 @@ def _make_footer(state: WorkbenchState) -> Panel:
     status_msg = f"[bold]{state.status_message}[/]"
     key_hints = (
         "[bold cyan][P][/] Pause/Resume  "
-        "[bold cyan][+][/]/[bold cyan][-][/] Concurrency  "
-        "[bold cyan][Tab][/] Switch Tab  "
-        "[bold cyan][R][/] Retry  "
+        "[bold cyan][Tab / ← / →][/] Switch Tab  "
         "[bold cyan][Q][/] Abort  "
         "[bold cyan][?][/] Help"
     )
@@ -239,32 +237,14 @@ def _make_help_overlay() -> Panel:
         "Suspends dispatch at next block checkpoint without killing the job",
     )
     table.add_row(
-        "+ / =",
-        "Increase Concurrency",
-        "Dynamically raises parallel worker slots (up to 16)",
-    )
-    table.add_row(
-        "- / _",
-        "Decrease Concurrency",
-        "Lowers parallel worker slots to mitigate 429 rate-limiting (down to 1)",
-    )
-    table.add_row(
-        "Tab / l",
+        "Tab / l / →",
         "Next Tab",
         "Cycle views: [0] Pipeline -> [1] Queue -> [2] Resources -> [3] Diagnostics",
     )
     table.add_row(
-        "h",
+        "h / ←",
         "Previous Tab",
         "Cycle views backward",
-    )
-    table.add_row(
-        "r / R",
-        "Flag Quarantined Blocks",
-        "Records the request in the event ticker and nothing else: this UI has no "
-        "channel back into the running pipeline, so no block is re-dispatched. "
-        "Repair happens on the next run, which resumes this job's ledger with "
-        "'ubt translate <input> --job-id <id>'",
     )
     table.add_row(
         "Q / Ctrl-C",

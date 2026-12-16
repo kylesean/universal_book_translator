@@ -225,6 +225,22 @@ class HierarchicalMemoryManager:
             fallback_next_text=fallback_next_text,
         )
 
+    def get_l1_raw_text(
+        self,
+        target_block: IRBlock,
+        surrounding_blocks: list[IRBlock],
+        fallback_prev_text: str | None = None,
+        fallback_next_text: str | None = None,
+    ) -> str:
+        """Raw flow-isolated neighbour text without prompt framing boilerplate."""
+        prev_text, next_text = self.neighbor_builder.extract_raw_excerpts_from_blocks(
+            target_block=target_block,
+            surrounding_blocks=surrounding_blocks,
+            fallback_prev_text=fallback_prev_text,
+            fallback_next_text=fallback_next_text,
+        )
+        return "\n".join(p for p in (prev_text, next_text) if p)
+
     def record_drafted_block(self, block: IRBlock) -> None:
         """Buffer a newly drafted or finalized block for macro snapshot tracking.
 
@@ -415,12 +431,12 @@ class HierarchicalMemoryManager:
     def get_l3_summary(self, *, sliding_window: bool | None = None) -> str:
         """Cumulative L3 epoch summary text across closed epochs (clamped to max_l3_chars).
 
-        The clamp keeps the *earliest* whole epochs: this slot is the long-range
-        anchor ("chapter 30 knows what happened in chapters 1-10"), while recent
-        context is carried by the L2 snapshots and L1 neighbours.
-        When ``sliding_window`` is True (or configured on the manager), keeps the
-        most recent whole epochs within the budget instead. Epochs are kept whole;
-        only a single over-budget epoch is truncated.
+        Under the default anchored policy (``sliding_window=False``), epoch 0 stays
+        pinned as the long-range anchor ("chapter 30 knows what happened in chapters 1-10")
+        and the remaining character budget is filled from the *newest* whole epochs
+        (matching :meth:`_trim_epochs`), so epochs 4+ remain reachable in long books.
+        When ``sliding_window`` is True, keeps only the most recent whole epochs within
+        the budget. Epochs are kept whole; only a single over-budget epoch is truncated.
         """
         if not self.enabled:
             return ""
@@ -431,18 +447,31 @@ class HierarchicalMemoryManager:
         if not parts:
             return ""
         if use_sliding:
-            parts = list(reversed(parts))
-        kept: list[str] = []
-        used = 0
-        for part in parts:
-            extra = len(part) + (1 if kept else 0)
-            if kept and used + extra > self.max_l3_chars:
-                break
-            kept.append(part)
-            used += extra
-        if use_sliding:
+            kept: list[str] = []
+            used = 0
+            for part in reversed(parts):
+                extra = len(part) + (1 if kept else 0)
+                if kept and used + extra > self.max_l3_chars:
+                    break
+                kept.append(part)
+                used += extra
             kept.reverse()
-        return "\n".join(kept)[: self.max_l3_chars]
+            return "\n".join(kept)[: self.max_l3_chars]
+
+        anchor = parts[0]
+        if len(anchor) >= self.max_l3_chars or len(parts) == 1:
+            return anchor[: self.max_l3_chars]
+
+        tail_kept: list[str] = []
+        used = len(anchor)
+        for part in reversed(parts[1:]):
+            extra = len(part) + 1
+            if used + extra > self.max_l3_chars:
+                break
+            tail_kept.append(part)
+            used += extra
+        tail_kept.reverse()
+        return "\n".join([anchor, *tail_kept])[: self.max_l3_chars]
 
     def rebuild_epochs(self) -> None:
         """Recompute L3 epochs deterministically from the current L2 snapshots.

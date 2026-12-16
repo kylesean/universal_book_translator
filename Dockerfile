@@ -57,8 +57,12 @@ ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 COPY pyproject.toml uv.lock README.md hatch_build.py /build/
 COPY ubt /build/ubt
 
-# Build and install package (including [mcp] entrypoint) into virtualenv
-RUN uv pip install --no-cache-dir "/build[mcp]"
+# Export locked requirements from uv.lock (including [scan] + [mcp]) and install
+# deterministically so container builds match CI's locked dependency graph.
+RUN cd /build && uv export --frozen --no-dev --extra scan --extra mcp --no-emit-project -o /tmp/requirements.txt \
+    && uv pip install --no-cache-dir -r /tmp/requirements.txt \
+    && uv pip install --no-cache-dir --no-deps /build \
+    && rm -f /tmp/requirements.txt
 
 # ==============================================================================
 # Stage 2: Runtime
@@ -91,6 +95,7 @@ WORKDIR /app
 # 4. curl, ca-certificates: Required for healthchecks and secure provider API egress
 RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-noto-cjk \
+    fonts-noto-core \
     fontconfig \
     libgl1 \
     libglib2.0-0 \

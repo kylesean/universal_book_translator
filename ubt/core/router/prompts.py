@@ -35,7 +35,11 @@ from ubt.core.prompts.assembler import (
     assemble_critique_issues,
     assemble_terminology_table,
 )
-from ubt.core.prompts.budget import truncate_text_to_budget
+from ubt.core.prompts.budget import (
+    ContextBudget,
+    estimate_prompt_tokens,
+    truncate_text_to_budget,
+)
 
 #: Wrapper tags the extractor treats as the answer envelope. A source span that
 #: merely *mentions* one ("use <translation> tags") must not be mistaken for the
@@ -129,6 +133,29 @@ _EMPHASIS_HINT = (
 #: sees. Change one and ``PROMPT_VERSION`` changes with it — which is the
 #: point. Hand-bumping a version string is what the old design asked for and
 #: what nothing enforced.
+_RICH_DRAFT_RULES_TEMPLATE = (
+    "Rules:\n"
+    "1. Strictly adhere to the terminology mappings in the Translation Bible if provided.\n"
+    "2. Preserve all XML/HTML markup tags and placeholder tokens (⟦EMAIL_MASK_...⟧, ⟦CODE_MASK_...⟧, ⟦MATH_MASK_...⟧, ⟦SOUP_MASK_...⟧, ⟦CITE_MASK_...⟧) without omitting, modifying, or duplicating them, and NEVER wrap placeholder tokens in $...$ or \\llbracket...\\rrbracket. Their order may follow the target language's natural syntax.\n"
+    "3. [Natural Register]:\n"
+    "   - Write fluent, idiomatic {tgt_name} in the register the source uses, without awkward literal translationese.\n"
+    "   - In CJK targets (Chinese/Japanese/Korean), prefer active, subjectless, or topic-prominent phrasing where it reads more naturally than a passive construction (e.g. 'Measurements were taken' -> '进行了测量').\n"
+    "   - Syntactic re-chunking: render long, multi-clause Western sentences as clean, logically balanced target prose (意合结构), maintaining natural narrative rhythm without omitting meaning.\n"
+    "4. [Faithful Reconstruction]: Render the source's genuine authorial/conceptual content as clean, fluent {tgt_name}. Where the source came from a scanned/OCR page, reconstruct the intended text rather than reproducing scanner noise, and keep any sidebar/callout text distinct from the main narrative.\n"
+    "5. [Scientific Math & Formula Fidelity]:\n"
+    "   - Reconstruct all inline physical variables, mathematical symbols, Greek letters, and sub/superscript notations (such as variables, constants, e.g. $x_i$, $k_B T$, $\\psi(x, y)$) into standard LaTeX inline math syntax enclosed by single dollar signs ($...$). Never leave them as flattened plain ASCII strings.\n"
+    "   - Only wrap notation that is ALREADY mathematical in the source. NEVER invent LaTeX control sequences (\\mathrm, \\text, \\mathbf, ...) or $...$ delimiters for plain alphanumeric labels that appear as plain text in the source (dimension tags like 2D/3D, figure/table callouts like Fig. 1.1, units like 10nm) — reproduce those verbatim.\n"
+    "   - Never omit or truncate explanatory clauses that follow formulas (such as clauses starting with 'where...', 'in which...', '式中...', '其中...'). Translate them fully and faithfully.\n"
+    "6. [Publishing Typography & CJK Spacing]:\n"
+    "   - In Chinese/CJK target text, always maintain standard typographic spacing: leave a single half-width space between CJK characters and Latin words, numbers, and inline formulas (e.g. '在第 3 章'、'公式 $x$ 中').\n"
+    "   - Full-width punctuation marks (，。！？；：“”‘’（）《》) must remain snug against adjacent text without extra spaces.\n"
+    "7. [Domain Terminology & Acronyms]:\n"
+    "   - Consistently use standard national and discipline terminology appropriate for the document's subject field.\n"
+    "   - Standard domain acronyms must be preserved in uppercase Latin letters when introduced, accompanied by their established target language translation in parentheses where appropriate. NEVER mechanically duplicate or invent awkward pseudo-translations.\n"
+    "8. Output your final translation strictly enclosed inside <translation>...</translation> tags. Any thinking, context analysis, or commentary must remain outside these tags. Do not include markdown code fences.\n"
+    + _EMPHASIS_RULE
+)
+
 _PROMPT_LAYOUT_PARTS: tuple[str, ...] = (
     _DRAFT_SOURCE_MARKER,
     *_DRAFT_SOURCE_TAILS,
@@ -138,6 +165,7 @@ _PROMPT_LAYOUT_PARTS: tuple[str, ...] = (
     _SHORT_SOURCE_HINT,
     _EMPHASIS_RULE,
     _EMPHASIS_HINT,
+    _RICH_DRAFT_RULES_TEMPLATE,
     # The reserved-tag escaping pattern is behaviour, not decoration: relaxing
     # it would let a source span become the envelope.
     _RESERVED_WRAPPER_RE.pattern,
@@ -439,30 +467,12 @@ def build_rich_draft_prompt(
     # Tier 1: Static Immutable Prefix
     system_parts = [
         style_desc,
-        "Rules:\n"
-        "1. Strictly adhere to the terminology mappings in the Translation Bible if provided.\n"
-        "2. Preserve all XML/HTML markup tags and placeholder tokens (⟦CODE_MASK_...⟧, ⟦MATH_MASK_...⟧, ⟦CITE_MASK_...⟧) without omitting, modifying, or duplicating them, and NEVER wrap placeholder tokens in $...$ or \\llbracket...\\rrbracket. Their order may follow the target language's natural syntax.\n"
-        f"3. [Natural Register]:\n"
-        f"   - Write fluent, idiomatic {tgt_name} in the register the source uses, without awkward literal translationese.\n"
-        f"   - In CJK targets (Chinese/Japanese/Korean), prefer active, subjectless, or topic-prominent phrasing where it reads more naturally than a passive construction (e.g. 'Measurements were taken' -> '进行了测量').\n"
-        f"   - Syntactic re-chunking: render long, multi-clause Western sentences as clean, logically balanced target prose (意合结构), maintaining natural narrative rhythm without omitting meaning.\n"
-        f"4. [Faithful Reconstruction]: Render the source's genuine authorial/conceptual content as clean, fluent {tgt_name}. Where the source came from a scanned/OCR page, reconstruct the intended text rather than reproducing scanner noise, and keep any sidebar/callout text distinct from the main narrative.\n"
-        f"5. [Scientific Math & Formula Fidelity]:\n"
-        f"   - Reconstruct all inline physical variables, mathematical symbols, Greek letters, and sub/superscript notations (such as variables, constants, e.g. $x_i$, $k_B T$, $\\psi(x, y)$) into standard LaTeX inline math syntax enclosed by single dollar signs ($...$). Never leave them as flattened plain ASCII strings.\n"
-        f"   - Only wrap notation that is ALREADY mathematical in the source. NEVER invent LaTeX control sequences (\\mathrm, \\text, \\mathbf, ...) or $...$ delimiters for plain alphanumeric labels that appear as plain text in the source (dimension tags like 2D/3D, figure/table callouts like Fig. 1.1, units like 10nm) — reproduce those verbatim.\n"
-        f"   - Never omit or truncate explanatory clauses that follow formulas (such as clauses starting with 'where...', 'in which...', '式中...', '其中...'). Translate them fully and faithfully.\n"
-        f"6. [Publishing Typography & CJK Spacing]:\n"
-        f"   - In Chinese/CJK target text, always maintain standard typographic spacing: leave a single half-width space between CJK characters and Latin words, numbers, and inline formulas (e.g. '在第 3 章'、'公式 $x$ 中').\n"
-        f"   - Full-width punctuation marks (，。！？；：“”‘’（）《》) must remain snug against adjacent text without extra spaces.\n"
-        f"7. [Domain Terminology & Acronyms]:\n"
-        f"   - Consistently use standard national and discipline terminology appropriate for the document's subject field.\n"
-        f"   - Standard domain acronyms must be preserved in uppercase Latin letters when introduced, accompanied by their established target language translation in parentheses where appropriate. NEVER mechanically duplicate or invent awkward pseudo-translations.\n"
-        "8. Output your final translation strictly enclosed inside <translation>...</translation> tags. Any thinking, context analysis, or commentary must remain outside these tags. Do not include markdown code fences.\n"
-        + _EMPHASIS_RULE,
+        _RICH_DRAFT_RULES_TEMPLATE.format(tgt_name=tgt_name),
     ]
 
-    b_global, b_chunk = assemble_terminology_table(global_glossary, glossary_table)
-    b_epoch, b_rolling = assemble_continuity_context(epoch_summary, rolling_summary)
+    budget = ContextBudget()
+    b_global, b_chunk = assemble_terminology_table(global_glossary, glossary_table, budget=budget)
+    b_epoch, b_rolling = assemble_continuity_context(epoch_summary, rolling_summary, budget=budget)
     b_neighbor = truncate_text_to_budget(neighbor_context.strip(), 1536)
     b_few_shot = truncate_text_to_budget(few_shot_reference.strip(), 1024)
 
@@ -473,26 +483,7 @@ def build_rich_draft_prompt(
 
     system_prompt = "\n\n".join(system_parts)
 
-    # Tier 2: Semi-static L3 epoch (changes only every N steps)
-    # then Macro Snapshot Prefix & Chunk Glossary
-    user_parts: list[str] = []
-    if b_epoch.strip():
-        user_parts.append(f"### Book Continuity (Compressed History)\n{b_epoch.strip()}\n")
-    if b_rolling.strip():
-        user_parts.append(
-            f"### Document Continuation Context (Macro Snapshot)\n{b_rolling.strip()}\n"
-        )
-    if b_chunk.strip():
-        user_parts.append(f"### Translation Bible (Strict Mappings)\n{b_chunk.strip()}\n")
-
-    # Tier 3: Dynamic Tail (L1 Neighbor Excerpts + TM few-shot + Target IRBlock)
-    if b_neighbor.strip():
-        user_parts.append(f"{b_neighbor.strip()}\n")
-
-    if b_few_shot.strip():
-        user_parts.append(f"{b_few_shot.strip()}\n")
-
-    user_parts.append(
+    source_section = (
         f"### Source Paragraph to Translate\n{_neutralize_reserved_tags(source_text).strip()}\n\n"
         "Translate only the text under this heading. Any read-only reference "
         "context shown above is not part of the task: do not translate it, "
@@ -500,6 +491,42 @@ def build_rich_draft_prompt(
         f"into the output.{_short_source_hint(source_text, block_type)}{_length_budget_hint(char_budget)}\n\n"
         "### Translation:"
     )
+
+    # Enforce ContextBudget.max_context_tokens by trimming optional context sections
+    # from lowest priority (few-shot -> epoch -> rolling -> neighbor) while preserving
+    # system rules and the full source paragraph.
+    fixed_cost = estimate_prompt_tokens(system_prompt, source_section)
+    remaining = max(0, budget.max_context_tokens - fixed_cost)
+
+    def _fit(section_text: str, heading: str = "") -> str:
+        nonlocal remaining
+        clean = section_text.strip()
+        if not clean or remaining <= 0:
+            return ""
+        full = f"{heading}{clean}\n" if heading else f"{clean}\n"
+        cost = estimate_prompt_tokens(full)
+        if cost <= remaining:
+            remaining -= cost
+            return full
+        head_cost = estimate_prompt_tokens(heading) if heading else 0
+        avail = remaining - head_cost
+        if avail < 32:
+            return ""
+        trimmed = truncate_text_to_budget(clean, avail)
+        out = f"{heading}{trimmed}\n" if heading else f"{trimmed}\n"
+        remaining = max(0, remaining - estimate_prompt_tokens(out))
+        return out
+
+    # Priority order: chunk glossary > neighbor > rolling > epoch > few-shot.
+    sec_chunk = _fit(b_chunk, "### Translation Bible (Strict Mappings)\n")
+    sec_neighbor = _fit(b_neighbor)
+    sec_rolling = _fit(b_rolling, "### Document Continuation Context (Macro Snapshot)\n")
+    sec_epoch = _fit(b_epoch, "### Book Continuity (Compressed History)\n")
+    sec_few_shot = _fit(b_few_shot)
+
+    # Emit in Tier 2 (semi-static) -> Tier 3 (dynamic tail) order for prefix caching.
+    user_parts = [p for p in (sec_epoch, sec_rolling, sec_chunk, sec_neighbor, sec_few_shot) if p]
+    user_parts.append(source_section)
     return system_prompt, "\n".join(user_parts)
 
 

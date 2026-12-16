@@ -275,7 +275,7 @@ async def test_epoch_summary_uses_the_l3_cap_not_the_default_400() -> None:
     assert len(manager.epochs[0].summary_text) > 400
 
 
-def test_get_l3_summary_keeps_earliest_whole_epochs() -> None:
+def test_get_l3_summary_keeps_anchor_and_newest_whole_epochs() -> None:
     manager = HierarchicalMemoryManager()
     manager._epochs = [
         EpochSnapshot(0, 0, 1, "A" * 590),
@@ -284,8 +284,8 @@ def test_get_l3_summary_keeps_earliest_whole_epochs() -> None:
     ]
     summary = manager.get_l3_summary()
     assert summary.startswith("A" * 590)
-    assert "B" * 590 in summary
-    assert "C" not in summary
+    assert "C" * 590 in summary
+    assert "B" not in summary
     assert len(summary) <= 1200
 
 

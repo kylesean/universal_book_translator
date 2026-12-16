@@ -405,7 +405,8 @@ def measure_native_feasibility(
                 if not _fits_all(columns, floor_pt, em_used, tracking_em=-0.015):
                     failing.append(page_no)
                     continue
-            capacities.append(_capacity_at_floor(records, em_used, floor_pt))
+            col_caps = [_capacity_at_floor(col, em_used, floor_pt) for col in columns if col]
+            capacities.append(min(col_caps) if col_caps else 0.0)
 
         if examined == 0:
             return NativePreflight(
@@ -446,11 +447,16 @@ def measure_native_feasibility(
             risk = "low"
         reasons.append(f"sampled {len(sampled)} page(s); area headroom at floor {capacity:.2f}x")
 
+        # Veto only when a majority of sampled pages genuinely cannot fit their
+        # own source text at the body floor (e.g. ultra-dense slides/forms with
+        # near-zero headroom), so AUTO can route to readable before LLM spend.
+        severely_infeasible = len(failing) * 2 > examined and capacity < 0.8
+
         return NativePreflight(
             measured=True,
             sampled_pages=tuple(sampled),
             source_overlap=bool(overlapping),
-            feasible=True,
+            feasible=not severely_infeasible,
             expansion_capacity=round(capacity, 4),
             expansion_risk=risk,
             reasons=tuple(reasons),
