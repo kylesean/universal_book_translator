@@ -55,7 +55,7 @@ export function NewJobWizard() {
   const [runLlm, setRunLlm] = useState(true)
   const [dryRun, setDryRun] = useState(false)
 
-  const apiKeyMissing = sysInfo ? !sysInfo.api_key_configured : false
+  const apiKeyMissing = sysInfo?.api_key_configured === false
   const isSubmitting = uploadMutation.isPending || pathMutation.isPending
   const submitError = uploadMutation.error?.message ?? pathMutation.error?.message ?? null
 
@@ -92,7 +92,7 @@ export function NewJobWizard() {
               isZh ? `已创建翻译任务：${summary.job.title}` : `Created job: ${summary.job.title}`,
               'success'
             )
-            navigate(`/jobs/${summary.job.job_id}`)
+            navigate(`/jobs/${encodeURIComponent(summary.job.job_id)}`)
           },
         }
       )

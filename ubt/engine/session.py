@@ -264,11 +264,8 @@ class TranslationEngine:
         glossary = self._store.list_glossary_terms(scope=job_id)
         source_lang = job.source_lang or "auto"
 
-        # Validate lease ownership before mutating blocks
-        units = {u.work_unit_id: u for u in self._store.list_work_units(job_id)}
-        wu = units.get(work_unit_id)
-        if wu is None:
-            raise KeyError(f"WorkUnit {work_unit_id!r} not found in job {job_id!r}")
+        # Validate lease ownership strictly BEFORE mutating any blocks, gates, or TM
+        wu = self._store.verify_work_unit_lease(job_id, work_unit_id, claim_token)
 
         accepted: list[str] = []
         failed: dict[str, list[GateFinding]] = {}

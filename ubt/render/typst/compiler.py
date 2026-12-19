@@ -27,6 +27,7 @@ from ubt.ir import (
 )
 from ubt.render.typst.markup import (
     escape_typst,
+    escape_typst_string,
     render_typst_prose,
     render_typst_table,
     typst_lang_arguments,
@@ -61,9 +62,10 @@ def build_typst_source(
     margin_x = "16mm" if columns == 2 else "24mm"
     body_pt = "9.5pt" if columns == 2 else "10.5pt"
     lang_args = typst_lang_arguments(options.target_lang)
+    safe_font = escape_typst_string(options.font_family) if options.font_family else ""
     font_clause = (
-        f'font: ("{options.font_family}", "Noto Serif CJK SC", "Noto Sans CJK SC", "Liberation Serif")'
-        if options.font_family
+        f'font: ("{safe_font}", "Noto Serif CJK SC", "Noto Sans CJK SC", "Liberation Serif")'
+        if safe_font
         else 'font: ("Noto Serif CJK SC", "Noto Sans CJK SC", "Source Han Serif SC", "Liberation Serif")'
     )
 

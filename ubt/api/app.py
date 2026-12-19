@@ -5,14 +5,18 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import json
+import os
 import re
 import secrets
 import sys
+import time
 import uuid
+from collections import defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
+from urllib.parse import urlparse
 
 import uvicorn
 from fastapi import (
@@ -22,6 +26,7 @@ from fastapi import (
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     UploadFile,
     status,
@@ -29,6 +34,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ubt import __version__
 from ubt.engine import (
@@ -112,11 +118,11 @@ class DoctorReport(BaseModel):
 class SystemInfoResponse(BaseModel):
     version: str
     auth_enabled: bool
-    data_dir: str
-    model: str
-    api_base: str
-    api_key_configured: bool
-    pdf_parser_default: PdfParserMode
+    data_dir: str | None = None
+    model: str | None = None
+    api_base: str | None = None
+    api_key_configured: bool | None = None
+    pdf_parser_default: PdfParserMode | None = None
 
 
 class AuthSessionRequest(BaseModel):
@@ -195,23 +201,70 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.engine = engine
     app.state.settings = cfg
 
-    # Optional token authentication middleware
+    # DNS Rebinding protection via TrustedHostMiddleware
+    allowed_hosts = ["127.0.0.1", "localhost", "::1", "testserver"]
+    if cfg.api_host not in {"0.0.0.0", "::", "*"} and cfg.api_host not in allowed_hosts:
+        allowed_hosts.append(cfg.api_host)
+    extra_hosts = os.environ.get("UBT_ALLOWED_HOSTS", "")
+    for h in extra_hosts.split(","):
+        cleaned_h = h.strip()
+        if cleaned_h and cleaned_h not in allowed_hosts:
+            allowed_hosts.append(cleaned_h)
+    if "*" not in allowed_hosts:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+
+    # Server-side revocable session store (random session IDs -> expiry) & login rate limiter
     expected_token = cfg.api_token.get_secret_value().strip() if cfg.api_token else ""
+    session_ttl_s = 12 * 3600.0
+    sessions: dict[str, float] = {}
+    auth_failures: dict[str, list[float]] = defaultdict(list)
+
+    def _is_authenticated(request: Request) -> bool:
+        if not expected_token:
+            return True
+        auth_header = request.headers.get("authorization", "")
+        bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        api_key = request.headers.get("x-api-key", "").strip()
+        direct = bearer or api_key
+        if direct and secrets.compare_digest(direct, expected_token):
+            return True
+        sid = request.cookies.get("ubt_session", "").strip()
+        if sid:
+            exp = sessions.get(sid)
+            if exp is not None and exp > time.monotonic():
+                return True
+            sessions.pop(sid, None)
+        return False
+
+    def _origin_allowed(request: Request) -> bool:
+        origin = request.headers.get("origin", "").strip()
+        if not origin:
+            return True
+        parsed = urlparse(origin)
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            return False
+        req_host = (request.headers.get("host") or "").strip().lower()
+        if parsed.netloc.lower() == req_host:
+            return True
+        # Permit loopback dev origins (e.g. Vite :3000 -> FastAPI :8000)
+        return parsed.hostname in {"127.0.0.1", "localhost", "::1"}
 
     @app.middleware("http")
     async def _auth_middleware(request: Request, call_next: Any) -> Any:
-        if (
-            expected_token
-            and request.url.path.startswith("/api/")
-            and request.url.path
-            not in {"/api/system/health", "/api/system/info", "/api/auth/session"}
-        ):
-            auth_header = request.headers.get("authorization", "")
-            bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
-            api_key = request.headers.get("x-api-key", "").strip()
-            cookie_tok = request.cookies.get("ubt_session", "").strip()
-            candidate = bearer or api_key or cookie_tok
-            if not candidate or not secrets.compare_digest(candidate, expected_token):
+        if request.url.path.startswith("/api/"):
+            if request.method in {"POST", "PUT", "PATCH", "DELETE"} and not _origin_allowed(
+                request
+            ):
+                return JSONResponse(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    content={"detail": "Cross-origin state-changing request rejected."},
+                )
+            if (
+                expected_token
+                and request.url.path
+                not in {"/api/system/health", "/api/system/info", "/api/auth/session"}
+                and not _is_authenticated(request)
+            ):
                 return JSONResponse(
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     content={"detail": "Unauthorized: valid Bearer token or X-API-Key required."},
@@ -244,9 +297,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not resolved.is_file():
             raise HTTPException(status_code=404, detail=f"Source file not found: {resolved}")
         allowed = cfg.parsed_allowed_dirs()
-        if allowed and not any(resolved.is_relative_to(root) for root in allowed):
+        if not allowed:
+            allowed = [cfg.data_dir.resolve()]
+        if not any(resolved.is_relative_to(root) for root in allowed):
             raise HTTPException(
-                status_code=403, detail="Source path is outside configured UBT_ALLOWED_DIRS"
+                status_code=403,
+                detail="Source path is outside allowed directories (default: UBT_DATA_DIR)",
             )
         return resolved
 
@@ -257,7 +313,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"status": "ok", "version": __version__}
 
     @router.get("/system/info", response_model=SystemInfoResponse)
-    async def system_info() -> SystemInfoResponse:
+    async def system_info(request: Request) -> SystemInfoResponse:
+        if expected_token and not _is_authenticated(request):
+            return SystemInfoResponse(version=__version__, auth_enabled=True)
         return SystemInfoResponse(
             version=__version__,
             auth_enabled=bool(expected_token),
@@ -269,22 +327,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @router.post("/auth/session")
-    async def create_auth_session(req: AuthSessionRequest) -> JSONResponse:
+    async def create_auth_session(request: Request, req: AuthSessionRequest) -> JSONResponse:
+        client_ip = request.client.host if request.client else "unknown"
+        now = time.monotonic()
+        recent = [ts for ts in auth_failures[client_ip] if now - ts < 60.0]
+        auth_failures[client_ip] = recent
+        if len(recent) >= 10:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many failed login attempts; retry after 60 seconds.",
+            )
         if expected_token and not secrets.compare_digest(req.token.strip(), expected_token):
+            auth_failures[client_ip].append(now)
             raise HTTPException(status_code=401, detail="Invalid API token")
+        auth_failures.pop(client_ip, None)
         resp = JSONResponse({"authenticated": True})
         if expected_token:
+            sid = secrets.token_urlsafe(32)
+            sessions[sid] = now + session_ttl_s
+            is_https = (
+                request.url.scheme == "https"
+                or request.headers.get("x-forwarded-proto", "").lower() == "https"
+            )
             resp.set_cookie(
                 key="ubt_session",
-                value=expected_token,
+                value=sid,
                 httponly=True,
                 samesite="lax",
+                secure=is_https,
                 path="/api",
+                max_age=int(session_ttl_s),
             )
         return resp
 
     @router.delete("/auth/session")
-    async def delete_auth_session() -> JSONResponse:
+    async def delete_auth_session(request: Request) -> JSONResponse:
+        sid = request.cookies.get("ubt_session", "").strip()
+        if sid:
+            sessions.pop(sid, None)
         resp = JSONResponse({"authenticated": False})
         resp.delete_cookie(key="ubt_session", path="/api")
         return resp
@@ -386,17 +466,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"job_id": job_id, "status": "queued"}
 
     @router.get("/jobs/{job_id}/events")
-    async def stream_job_events(job_id: str, after_seq: int = 0) -> StreamingResponse:
+    async def stream_job_events(
+        request: Request,
+        job_id: str,
+        after_seq: int = Query(default=0, ge=0),
+    ) -> StreamingResponse:
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
 
-        async def _gen() -> AsyncIterator[str]:
-            events = await engine.store.run(engine.store.list_events, job_id, after_seq=after_seq)
-            for ev in events:
-                yield f"id: {ev.seq}\nevent: {ev.kind}\ndata: {json.dumps(ev.model_dump(mode='json'), ensure_ascii=False)}\n\n"
+        last_id_hdr = request.headers.get("last-event-id", "").strip()
+        cursor = after_seq
+        if cursor == 0 and last_id_hdr.isdigit():
+            cursor = int(last_id_hdr)
 
-        return StreamingResponse(_gen(), media_type="text/event-stream")
+        async def _gen() -> AsyncIterator[str]:
+            nonlocal cursor
+            last_ping = time.monotonic()
+            while True:
+                events = await engine.store.run(engine.store.list_events, job_id, after_seq=cursor)
+                for ev in events:
+                    cursor = max(cursor, ev.seq)
+                    yield (
+                        f"id: {ev.seq}\n"
+                        f"event: {ev.kind}\n"
+                        f"data: {json.dumps(ev.model_dump(mode='json'), ensure_ascii=False)}\n\n"
+                    )
+                    last_ping = time.monotonic()
+
+                cur_job = await engine.store.run(engine.store.get_job, job_id)
+                if cur_job is None or cur_job.status != "running":
+                    end_payload = json.dumps(
+                        {"job_id": job_id, "status": cur_job.status if cur_job else "deleted"}
+                    )
+                    yield f"event: stream_end\ndata: {end_payload}\n\n"
+                    return
+
+                if await request.is_disconnected():
+                    return
+
+                if time.monotonic() - last_ping >= 15.0:
+                    yield ": keepalive\n\n"
+                    last_ping = time.monotonic()
+
+                await asyncio.sleep(0.5)
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     # --- Blocks & Issues ---------------------------------------------------
 
@@ -494,8 +613,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not art_path.is_file():
             raise HTTPException(status_code=404, detail="Artifact file missing on disk")
         if inline:
-            return FileResponse(path=str(art_path), content_disposition_type="inline")
-        return FileResponse(path=str(art_path), filename=art_path.name)
+            csp = (
+                "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
+                if art.format.lower() == "pdf"
+                else "sandbox"
+            )
+            return FileResponse(
+                path=str(art_path),
+                content_disposition_type="inline",
+                headers={
+                    "X-Content-Type-Options": "nosniff",
+                    "Content-Security-Policy": csp,
+                },
+            )
+        return FileResponse(
+            path=str(art_path),
+            filename=art_path.name,
+            headers={"X-Content-Type-Options": "nosniff"},
+        )
 
     # --- Glossaries --------------------------------------------------------
 
@@ -526,8 +661,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # --- Translation Memory ------------------------------------------------
 
     @router.get("/tm", response_model=list[TmEntry])
-    async def list_tm(q: str | None = None, limit: int = 200) -> list[TmEntry]:
-        return await engine.store.run(engine.store.list_tm_entries, query=q, limit=min(limit, 500))
+    async def list_tm(
+        q: str | None = None,
+        limit: int = Query(default=200, ge=1, le=500),
+    ) -> list[TmEntry]:
+        return await engine.store.run(engine.store.list_tm_entries, query=q, limit=limit)
 
     @router.delete("/tm/{tm_id}")
     async def delete_tm(tm_id: int) -> dict[str, bool]:

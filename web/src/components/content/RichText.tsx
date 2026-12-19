@@ -38,18 +38,19 @@ function imageIsSameOrigin(src: string | undefined): boolean {
   if (!value) return true
   if (RASTER_DATA_URL.test(value)) return true
   if (value.startsWith('blob:')) return true
-  // Protocol-relative (`//host/x.png`) and any non-http scheme is off-origin.
-  if (value.startsWith('//')) return false
+  // Reject protocol-relative (`//host`) and backslash forms (`\\host`, `/\host`)
+  // which WHATWG URL parsing normalizes into cross-origin hosts.
+  if (value.startsWith('//') || value.startsWith('\\') || value.startsWith('/\\')) return false
   if (ABSOLUTE_URL.test(value) && !/^https?:/i.test(value)) return false
-  if (/^https?:/i.test(value)) {
-    try {
-      return new URL(value, window.location.origin).origin === window.location.origin
-    } catch {
-      return false
-    }
+  try {
+    const resolved = new URL(value, window.location.origin)
+    return (
+      (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
+      resolved.origin === window.location.origin
+    )
+  } catch {
+    return false
   }
-  // A relative path resolves against this origin.
-  return true
 }
 
 function imageHost(src: string | undefined): string {
@@ -90,7 +91,7 @@ export function RichText({
     >
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath, remarkBreaks]}
-        rehypePlugins={[rehypeKatex]}
+        rehypePlugins={[[rehypeKatex, { trust: false, maxExpand: 1000, maxSize: 10 }]]}
         components={{
           a: ({ href, children }) => (
             <a href={href} target="_blank" rel="noreferrer">

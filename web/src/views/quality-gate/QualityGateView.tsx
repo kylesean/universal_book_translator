@@ -42,12 +42,12 @@ import { artifactFilename, formatArtifactSize, isPreviewableArtifact } from './a
 import { PreviewDrawer } from './PreviewDrawer'
 
 const HARD_GATES = [
-  { key: 'inline_anchor_integrity', labelEn: 'Inline Anchor Integrity', labelZh: '行内锚点完整性' },
-  { key: 'formula_preservation', labelEn: 'Formula Preservation', labelZh: '公式保真与 LaTeX 完整' },
-  { key: 'code_block_preservation', labelEn: 'Code Block Protection', labelZh: '代码块零篡改保护' },
-  { key: 'table_preservation', labelEn: 'Table Structure Integrity', labelZh: '表格结构完整性' },
-  { key: 'target_script_purity', labelEn: 'Target Language Script Purity', labelZh: '目标语言文字纯净度' },
+  { key: 'completeness_and_language', labelEn: 'Completeness & Target Language', labelZh: '译文完整性与目标语言' },
+  { key: 'math_compile', labelEn: 'Math & LaTeX Compilation', labelZh: '数学公式与 LaTeX 编译' },
+  { key: 'reference_conservation', labelEn: 'Reference & Code Conservation', labelZh: '引用、脚注与行内代码守恒' },
+  { key: 'table_structure', labelEn: 'Table Structure Integrity', labelZh: '表格行列结构完整性' },
   { key: 'glossary_enforcement', labelEn: 'Strict Glossary Enforcement', labelZh: '严格术语锁一致性' },
+  { key: 'artifact_integrity', labelEn: 'Compiled Artifact Integrity', labelZh: '出版成品完整性检查' },
 ] as const
 
 type CheckStatus = 'pass' | 'warn' | 'fail'
@@ -155,7 +155,7 @@ export function QualityGateView() {
               variant="ghost"
               size="sm"
               className="-ml-2 h-7 px-2 text-xs text-muted-foreground"
-              onClick={() => navigate(`/jobs/${jobId}`)}
+              onClick={() => navigate(`/jobs/${encodeURIComponent(jobId)}`)}
             >
               <ArrowLeft />
               {t.nav.currentJob}
@@ -184,7 +184,7 @@ export function QualityGateView() {
             <RefreshCw />
             {isZh ? '刷新' : 'Refresh'}
           </Button>
-          <Button size="sm" onClick={() => navigate(`/jobs/${jobId}/review`)}>
+          <Button size="sm" onClick={() => navigate(`/jobs/${encodeURIComponent(jobId)}/review`)}>
             {t.nav.reviewWorkbench}
             <ArrowUpRight />
           </Button>
@@ -298,7 +298,7 @@ export function QualityGateView() {
                                 variant="link"
                                 size="sm"
                                 className="h-auto p-0 text-xs"
-                                onClick={() => navigate(`/jobs/${jobId}/review`)}
+                                onClick={() => navigate(`/jobs/${encodeURIComponent(jobId)}/review`)}
                               >
                                 {isZh ? '去修复' : 'Fix'}
                               </Button>
@@ -377,6 +377,15 @@ export function QualityGateView() {
                 : 'Export'}
           </Button>
         </div>
+
+        {allowIssues ? (
+          <p className="mt-2.5 flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            {isZh
+              ? '警告：强制导出将跳过未解决的质量门禁告警，成品可能包含漏译、公式异常或术语不一致。'
+              : 'Warning: forcing export bypasses open quality gate issues; the deliverable may contain missing translations, math errors, or glossary drift.'}
+          </p>
+        ) : null}
 
         {summary.artifacts.length > 0 ? (
           <div className="mt-5 divide-y divide-border rounded-lg border border-border">

@@ -428,6 +428,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "minimum": 0,
               "default": 0,
               "title": "After Seq"
             }
@@ -1017,6 +1018,8 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
               "default": 200,
               "title": "Limit"
             }
@@ -2038,28 +2041,63 @@
             "title": "Auth Enabled"
           },
           "data_dir": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Data Dir"
           },
           "model": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Model"
           },
           "api_base": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Api Base"
           },
           "api_key_configured": {
-            "type": "boolean",
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Api Key Configured"
           },
           "pdf_parser_default": {
-            "type": "string",
-            "enum": [
-              "auto",
-              "pymupdf",
-              "vlm",
-              "docling"
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "auto",
+                  "pymupdf",
+                  "vlm",
+                  "docling"
+                ]
+              },
+              {
+                "type": "null"
+              }
             ],
             "title": "Pdf Parser Default"
           }
@@ -2067,12 +2105,7 @@
         "type": "object",
         "required": [
           "version",
-          "auth_enabled",
-          "data_dir",
-          "model",
-          "api_base",
-          "api_key_configured",
-          "pdf_parser_default"
+          "auth_enabled"
         ],
         "title": "SystemInfoResponse"
       },

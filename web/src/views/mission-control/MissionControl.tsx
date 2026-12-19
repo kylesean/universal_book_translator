@@ -245,7 +245,7 @@ export function MissionControl() {
                   <button
                     key={job.job_id}
                     type="button"
-                    onClick={() => navigate(`/jobs/${job.job_id}`)}
+                    onClick={() => navigate(`/jobs/${encodeURIComponent(job.job_id)}`)}
                     className={cn(
                       'flex w-full items-start justify-between gap-2 px-3.5 py-3 text-left transition-colors',
                       selected ? 'bg-accent/70' : 'hover:bg-muted/35'
@@ -381,14 +381,14 @@ export function MissionControl() {
 
                 <div className="mt-4 flex flex-wrap gap-2 border-t border-border/70 pt-4">
                   <Button variant="secondary" size="sm" asChild>
-                    <Link to={`/jobs/${summary.job.job_id}/review`}>
+                    <Link to={`/jobs/${encodeURIComponent(summary.job.job_id)}/review`}>
                       <SplitSquareVertical />
                       {t.nav.reviewWorkbench}
                       <ArrowUpRight />
                     </Link>
                   </Button>
                   <Button variant="secondary" size="sm" asChild>
-                    <Link to={`/jobs/${summary.job.job_id}/quality`}>
+                    <Link to={`/jobs/${encodeURIComponent(summary.job.job_id)}/quality`}>
                       <ShieldCheck />
                       {t.nav.qualityGate}
                       <ArrowUpRight />
@@ -567,7 +567,9 @@ export function MissionControl() {
                               variant="link"
                               size="sm"
                               className="h-auto p-0 text-xs"
-                              onClick={() => navigate(`/jobs/${summary.job.job_id}/review`)}
+                              onClick={() =>
+                                navigate(`/jobs/${encodeURIComponent(summary.job.job_id)}/review`)
+                              }
                             >
                               {isZh ? '去审校' : 'Review'}
                             </Button>

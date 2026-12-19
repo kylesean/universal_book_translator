@@ -78,17 +78,15 @@ export function ReviewWorkbench() {
   const drafts = draftsByJob[jobId] ?? readDrafts(jobId)
 
   const updateDrafts = (updater: (prev: Record<string, string>) => Record<string, string>) => {
-    setDraftsByJob((all) => {
-      const current = all[jobId] ?? readDrafts(jobId)
-      const next = updater(current)
-      try {
-        if (Object.keys(next).length === 0) sessionStorage.removeItem(DRAFT_PREFIX + jobId)
-        else sessionStorage.setItem(DRAFT_PREFIX + jobId, JSON.stringify(next))
-      } catch {
-        // ignore storage refusal
-      }
-      return { ...all, [jobId]: next }
-    })
+    const current = draftsByJob[jobId] ?? readDrafts(jobId)
+    const next = updater(current)
+    try {
+      if (Object.keys(next).length === 0) sessionStorage.removeItem(DRAFT_PREFIX + jobId)
+      else sessionStorage.setItem(DRAFT_PREFIX + jobId, JSON.stringify(next))
+    } catch {
+      // ignore storage refusal
+    }
+    setDraftsByJob((all) => ({ ...all, [jobId]: next }))
   }
 
   const issuesByBlock = useMemo(() => {
@@ -144,7 +142,7 @@ export function ReviewWorkbench() {
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-card px-4 py-2.5">
         <div className="flex items-center gap-3">
           <Button variant="ghost" size="sm" asChild className="-ml-2 h-8 text-xs">
-            <Link to={`/jobs/${jobId}`}>
+            <Link to={`/jobs/${encodeURIComponent(jobId)}`}>
               <ArrowLeft />
               {t.nav.currentJob}
             </Link>

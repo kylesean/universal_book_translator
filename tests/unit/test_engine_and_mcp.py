@@ -102,6 +102,7 @@ def test_builtin_llm_worker_repairs_gate_failures_and_prefills_tm(tmp_path: Path
 
 def test_mcp_10_tool_agent_workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("UBT_DATA_DIR", str(tmp_path / "mcp_data"))
+    monkeypatch.setenv("UBT_ALLOWED_DIRS", str(tmp_path))
     src = _write_sample_book(tmp_path)
 
     # 1. Glossary upsert

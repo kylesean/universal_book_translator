@@ -41,8 +41,10 @@ def _validate_source_path(source_path: str, settings: Settings) -> Path:
     if not resolved.is_file():
         raise ToolError(f"Source file does not exist: {resolved}")
     allowed = settings.parsed_allowed_dirs()
-    if allowed and not any(resolved.is_relative_to(root) for root in allowed):
-        raise ToolError(f"Source path {resolved} is outside configured UBT_ALLOWED_DIRS")
+    if not allowed:
+        allowed = [settings.data_dir.resolve(), Path.cwd().resolve()]
+    if not any(resolved.is_relative_to(root) for root in allowed):
+        raise ToolError(f"Source path {resolved} is outside allowed directories")
     return resolved
 
 

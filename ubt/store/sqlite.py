@@ -515,6 +515,32 @@ class SqliteJobStore:
                 raise
         return claimed
 
+    def verify_work_unit_lease(
+        self,
+        job_id: str,
+        work_unit_id: str,
+        claim_token: str,
+    ) -> WorkUnitRecord:
+        """Verify that ``work_unit_id`` is actively claimed by ``claim_token`` and unexpired."""
+        tok_hash = _hash_token(claim_token)
+        now = _utc_now()
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM work_units WHERE job_id = ? AND work_unit_id = ?",
+                (job_id, work_unit_id),
+            ).fetchone()
+            if row is None:
+                raise KeyError(f"WorkUnit {work_unit_id!r} not found in job {job_id!r}")
+            expected_hash = row["claim_token_hash"]
+            if row["status"] != "claimed" or not expected_hash:
+                raise PermissionError(f"WorkUnit {work_unit_id!r} is not actively claimed")
+            if not secrets.compare_digest(str(expected_hash), tok_hash):
+                raise PermissionError(f"Invalid claim token for work unit {work_unit_id!r}")
+            expires = row["lease_expires_at"]
+            if expires is not None and str(expires) < now:
+                raise PermissionError(f"Lease expired for work unit {work_unit_id!r}")
+            return _row_to_work_unit(row)
+
     def complete_work_unit(
         self,
         job_id: str,
@@ -524,6 +550,7 @@ class SqliteJobStore:
         status: WorkUnitState = "verified",
     ) -> WorkUnitRecord:
         tok_hash = _hash_token(claim_token)
+        now = _utc_now()
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
@@ -534,10 +561,13 @@ class SqliteJobStore:
                 if row is None:
                     raise KeyError(f"WorkUnit {work_unit_id!r} not found in job {job_id!r}")
                 expected_hash = row["claim_token_hash"]
-                if expected_hash is not None and not secrets.compare_digest(
-                    str(expected_hash), tok_hash
-                ):
+                if row["status"] != "claimed" or not expected_hash:
+                    raise PermissionError(f"WorkUnit {work_unit_id!r} is not actively claimed")
+                if not secrets.compare_digest(str(expected_hash), tok_hash):
                     raise PermissionError(f"Invalid claim token for work unit {work_unit_id!r}")
+                expires = row["lease_expires_at"]
+                if expires is not None and str(expires) < now:
+                    raise PermissionError(f"Lease expired for work unit {work_unit_id!r}")
                 self._conn.execute(
                     "UPDATE work_units SET status = ? WHERE work_unit_id = ?",
                     (status, work_unit_id),

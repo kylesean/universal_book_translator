@@ -27,6 +27,7 @@ export function PreviewDrawer({
   onClose: () => void
 }) {
   const { t } = useI18n()
+  const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
   const filename = artifactFilename(item)
   const title = `${item.format.toUpperCase()} · ${item.layout_variant}`
@@ -81,15 +82,21 @@ export function PreviewDrawer({
             </div>
           ) : (
             <>
-              <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-sm text-muted-foreground">
-                <LoaderCircle className="size-4 animate-spin" />
-                {t.quality.previewLoading}
-              </div>
+              {!loaded ? (
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center gap-2 text-sm text-muted-foreground">
+                  <LoaderCircle className="size-4 animate-spin" />
+                  {t.quality.previewLoading}
+                </div>
+              ) : null}
               <iframe
                 src={artifactDownloadUrl(jobId, item.artifact_id, { inline: true })}
                 title={title}
                 className="relative z-10 size-full border-0"
-                onError={() => setFailed(true)}
+                onLoad={() => setLoaded(true)}
+                onError={() => {
+                  setLoaded(true)
+                  setFailed(true)
+                }}
               />
             </>
           )}

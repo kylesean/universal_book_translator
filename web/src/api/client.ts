@@ -28,11 +28,11 @@ export interface HealthResponse {
 export interface SystemInfo {
   version: string
   auth_enabled: boolean
-  data_dir: string
-  model: string
-  api_base: string
-  api_key_configured: boolean
-  pdf_parser_default: PdfParserMode
+  data_dir?: string | null
+  model?: string | null
+  api_base?: string | null
+  api_key_configured?: boolean | null
+  pdf_parser_default?: PdfParserMode | null
 }
 
 export interface JobRecord {
@@ -262,12 +262,22 @@ export function subscribeJobEvents(
       // ignore malformed frame
     }
   }
+  const eventNames = [
+    'job_created',
+    'job_status',
+    'work_planned',
+    'work_claimed',
+    'work_completed',
+    'block_updated',
+    'artifact_exported',
+  ]
   es.onmessage = handle
-  es.addEventListener('status_changed', handle as EventListener)
-  es.addEventListener('work_claimed', handle as EventListener)
-  es.addEventListener('work_submitted', handle as EventListener)
-  es.addEventListener('artifact_exported', handle as EventListener)
-  es.addEventListener('job_created', handle as EventListener)
+  for (const name of eventNames) {
+    es.addEventListener(name, handle as EventListener)
+  }
+  es.addEventListener('stream_end', () => {
+    es.close()
+  })
   es.onerror = () => {
     onError?.()
   }

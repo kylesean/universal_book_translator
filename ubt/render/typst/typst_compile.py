@@ -76,6 +76,7 @@ def typst_compile(
     binary: str = "typst",
     timeout: float = 120.0,
     target_lang: str | None = None,
+    root_dir: str | None = None,
 ) -> tuple[bool, str]:
     """Compile one Typst file; return ``(ok, stderr_tail)``. Never raises.
 
@@ -98,11 +99,16 @@ def typst_compile(
     # only a language whose script the set actually covers is sealed off; the
     # rest keep system fonts and the report says ``bundled: false``.
     font_args = _font_args(target_lang)
+    resolved_root = (
+        str(Path(root_dir).resolve()) if root_dir else str(Path(typ_path).resolve().parent)
+    )
     try:
         proc = subprocess.run(
             [
                 resolved,
                 "compile",
+                "--root",
+                resolved_root,
                 "--creation-timestamp",
                 str(REPRODUCIBLE_TIMESTAMP),
                 *font_args,

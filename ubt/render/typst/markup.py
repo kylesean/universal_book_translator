@@ -7,7 +7,8 @@ import re
 from ubt.ir import parse_gfm_table
 from ubt.render.typst.math_transpiler import clean_math_fallback_text, typstify_math
 
-_TYPST_SPECIAL_RE = re.compile(r"([\\#*_$@<>`\[\]])")
+_TYPST_SPECIAL_RE = re.compile(r'([\\#*_$@<>`\[\]="\/])')
+_SAFE_LANG_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$")
 _INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$")
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 
@@ -31,6 +32,12 @@ def escape_typst(text: str) -> str:
     return _TYPST_SPECIAL_RE.sub(r"\\\1", text)
 
 
+def escape_typst_string(text: str) -> str:
+    """Escape a string literal placed inside Typst double quotes ``"..."``."""
+    cleaned = re.sub(r"[\x00-\x1f\x7f]", " ", text).strip()
+    return cleaned.replace("\\", "\\\\").replace('"', '\\"')
+
+
 def typst_lang_arguments(target_lang: str) -> str:
     """Return leading-comma Typst ``#set text(...)`` language arguments."""
     key = target_lang.strip().lower().replace("_", "-")
@@ -39,7 +46,8 @@ def typst_lang_arguments(target_lang: str) -> str:
     base = key.split("-")[0]
     if base in _LANG_MAP:
         return _LANG_MAP[base]
-    return f', lang: "{escape_typst(base or "en")}"'
+    safe = base if _SAFE_LANG_RE.match(base) else "en"
+    return f', lang: "{safe}"'
 
 
 def render_typst_prose(text: str) -> str:

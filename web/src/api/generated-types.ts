@@ -840,18 +840,15 @@ export interface components {
             /** Auth Enabled */
             auth_enabled: boolean;
             /** Data Dir */
-            data_dir: string;
+            data_dir?: string | null;
             /** Model */
-            model: string;
+            model?: string | null;
             /** Api Base */
-            api_base: string;
+            api_base?: string | null;
             /** Api Key Configured */
-            api_key_configured: boolean;
-            /**
-             * Pdf Parser Default
-             * @enum {string}
-             */
-            pdf_parser_default: "auto" | "pymupdf" | "vlm" | "docling";
+            api_key_configured?: boolean | null;
+            /** Pdf Parser Default */
+            pdf_parser_default?: ("auto" | "pymupdf" | "vlm" | "docling") | null;
         };
         /** TmEntry */
         TmEntry: {
