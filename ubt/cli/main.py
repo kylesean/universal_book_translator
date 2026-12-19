@@ -19,6 +19,7 @@ from typing import Annotated
 
 import typer
 from rich.console import Console
+from rich.markup import escape as rich_escape
 from rich.table import Table
 
 from ubt import __version__
@@ -121,7 +122,7 @@ def translate_command(
             f"[bold green]Exported[/] {exp.artifact.path} ({exp.artifact.size_bytes} bytes)"
         )
     except Exception as exc:
-        console.print(f"[bold red]Error:[/] {exc}")
+        console.print(f"[bold red]Error:[/] {rich_escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     finally:
         engine.close()
@@ -274,7 +275,7 @@ def serve_command(
     try:
         run_server(host=host, port=port, auth_token=auth_token)
     except RuntimeError as exc:
-        console.print(f"[bold red]Refused to start:[/] {exc}")
+        console.print(f"[bold red]Refused to start:[/] {rich_escape(str(exc))}")
         raise typer.Exit(code=1) from exc
 
 
@@ -313,13 +314,19 @@ def doctor_command(
     report = collect_doctor_report(Settings())
     if as_json:
         typer.echo(report.model_dump_json(indent=2))
+        if not report.ok:
+            raise typer.Exit(code=1)
         return
     tbl = Table(title=f"UBT v{__version__} Doctor")
     tbl.add_column("Check")
     tbl.add_column("Status")
     tbl.add_column("Detail")
     for c in report.checks:
-        tbl.add_row(c.name, "[green]OK[/]" if c.ok else "[red]FAIL[/]", c.detail)
+        tbl.add_row(
+            rich_escape(c.name),
+            "[green]OK[/]" if c.ok else "[red]FAIL[/]",
+            rich_escape(c.detail),
+        )
     console.print(tbl)
     if not report.ok:
         raise typer.Exit(code=1)

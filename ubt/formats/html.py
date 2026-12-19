@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import base64
 import html
+import re
+from collections.abc import Callable
 from pathlib import Path
 
 from bs4 import BeautifulSoup, Tag
@@ -271,6 +273,7 @@ def _render_block_html(
     blob_store: BlobStore,
     *,
     bilingual: bool,
+    image_href_fn: Callable[[FigurePayload], str | None] | None = None,
 ) -> str:
     p = blk.payload
     if isinstance(p, HeadingPayload):
@@ -295,8 +298,12 @@ def _render_block_html(
     if isinstance(p, ListPayload):
         tag = "ol" if p.ordered else "ul"
         raw_items = (tr or blk.source_text).splitlines()
-        cleaned = [ln.lstrip("-*+0123456789.) ").strip() for ln in raw_items if ln.strip()]
-        lis = "".join(f"<li>{html.escape(item)}</li>" for item in cleaned)
+        cleaned = [
+            re.sub(r"^(?:[-*+]\s+|\d+[.)]\s+)", "", ln.strip()).strip()
+            for ln in raw_items
+            if ln.strip()
+        ]
+        lis = "".join(f"<li>{html.escape(item)}</li>" for item in cleaned if item)
         return f"<{tag}>{lis}</{tag}>"
     if isinstance(p, TablePayload):
         headers, rows = parse_gfm_table(tr) if tr else (p.headers, p.rows)
@@ -320,12 +327,20 @@ def _render_block_html(
     if isinstance(p, FigurePayload):
         if not blob_store.exists(p.asset):
             return ""
-        b64 = base64.b64encode(blob_store.read_bytes(p.asset)).decode("ascii")
         cap = (tr or p.caption or p.asset.alt or "").strip()
         cap_html = f"<figcaption>{html.escape(cap)}</figcaption>" if cap else ""
+        if image_href_fn is not None:
+            href = image_href_fn(p)
+            if not href:
+                return ""
+            return (
+                f'<figure><img src="{html.escape(href, quote=True)}" '
+                f'alt="{html.escape(cap, quote=True)}" />{cap_html}</figure>'
+            )
+        b64 = base64.b64encode(blob_store.read_bytes(p.asset)).decode("ascii")
         return (
             f'<figure><img src="data:{p.asset.media_type};base64,{b64}" '
-            f'alt="{html.escape(cap, quote=True)}">{cap_html}</figure>'
+            f'alt="{html.escape(cap, quote=True)}" />{cap_html}</figure>'
         )
     text = (tr or blk.source_text).strip()
     return f"<p>{html.escape(text)}</p>" if text else ""

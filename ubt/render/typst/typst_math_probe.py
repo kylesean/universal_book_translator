@@ -57,7 +57,7 @@ class TypstMathProbe:
         if clean in self._cache:
             return self._cache[clean]
         ok = False
-        if clean and "//" not in clean.replace(" ", ""):
+        if clean and "//" not in clean.replace(" ", "") and "/*" not in clean:
             ok = self._compile_source(_PROBE_DOC.format(body=clean.replace("\n", " ")))
         self._cache[clean] = ok
         return ok
@@ -74,7 +74,10 @@ class TypstMathProbe:
         pending = [
             clean
             for clean in dict.fromkeys(self._normalize(body) for body in bodies)
-            if clean and clean not in self._cache and "//" not in clean.replace(" ", "")
+            if clean
+            and clean not in self._cache
+            and "//" not in clean.replace(" ", "")
+            and "/*" not in clean
         ]
         self._probe_batch(pending)
 

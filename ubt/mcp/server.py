@@ -257,6 +257,10 @@ def ubt_glossary(
         eng.close()
 
 
+_MAX_PAGE_SPEC_COUNT = 10_000
+_MAX_PAGE_NUMBER = 100_000
+
+
 def _parse_pages_spec(spec: str | None) -> set[int] | None:
     if not spec or not spec.strip():
         return None
@@ -268,14 +272,16 @@ def _parse_pages_spec(spec: str | None) -> set[int] | None:
         if "-" in p:
             lo_s, hi_s = p.split("-", 1)
             lo, hi = int(lo_s), int(hi_s)
-            if lo < 1 or hi < lo:
-                raise ToolError(f"Invalid page range: {p!r}")
+            if lo < 1 or hi < lo or hi > _MAX_PAGE_NUMBER or (hi - lo + 1) > _MAX_PAGE_SPEC_COUNT:
+                raise ToolError(f"Invalid or oversized page range: {p!r}")
             out.update(range(lo, hi + 1))
         else:
             val = int(p)
-            if val < 1:
+            if val < 1 or val > _MAX_PAGE_NUMBER:
                 raise ToolError(f"Invalid page number: {p!r}")
             out.add(val)
+        if len(out) > _MAX_PAGE_SPEC_COUNT:
+            raise ToolError(f"Page specification exceeds {_MAX_PAGE_SPEC_COUNT} pages cap")
     return out
 
 

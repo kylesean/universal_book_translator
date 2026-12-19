@@ -9,7 +9,9 @@ and external MCP Agents identically:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
+import shutil
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
@@ -121,6 +123,14 @@ class TranslationEngine:
 
     def blob_store(self, job_id: str) -> BlobStore:
         return BlobStore(self._settings.blobs_dir(job_id))
+
+    def delete_job(self, job_id: str) -> bool:
+        """Delete job metadata from SQLite and purge its on-disk directory."""
+        deleted = self._store.delete_job(job_id)
+        if deleted:
+            with contextlib.suppress(ValueError):
+                shutil.rmtree(self._settings.job_dir(job_id), ignore_errors=True)
+        return deleted
 
     # --- 1. Create & Plan --------------------------------------------------
 
@@ -463,7 +473,11 @@ class TranslationEngine:
                         repair_feedback=feedback,
                     )
                     next_failed: dict[str, list[GateFinding]] = {}
-                    for bid, new_text in repaired.items():
+                    for bid, orig_findings in current_failed.items():
+                        new_text = repaired.get(bid)
+                        if new_text is None:
+                            next_failed[bid] = list(orig_findings)
+                            continue
                         edit_res = await self._store.run(self.edit_block, job_id, bid, new_text)
                         if not edit_res.gate_report.passed:
                             next_failed[bid] = list(edit_res.gate_report.failures)
@@ -496,9 +510,10 @@ class TranslationEngine:
         tmap = self._store.get_translations_map(job_id)
         glossary = self._store.list_glossary_terms(scope=job_id)
         job_gate = verify_job(job_id, doc, tmap, target_lang=job.target_lang, glossary=glossary)
-        if job_gate.critical_count > 0 and not allow_issues:
+        if not job_gate.passed and not allow_issues:
             raise ValueError(
-                f"Job {job_id} has {job_gate.critical_count} critical gate issue(s); "
+                f"Job {job_id} has {job_gate.critical_count} critical and "
+                f"{job_gate.major_count} major gate issue(s); "
                 "repair failing blocks or pass allow_issues=True to force export."
             )
 
@@ -520,6 +535,7 @@ class TranslationEngine:
             target_out,
             export_format=export_format,
             options=opts,
+            source_path=Path(job.source_path) if job.source_path else None,
         )
 
         art_findings = check_artifact_integrity(
@@ -542,6 +558,10 @@ class TranslationEngine:
                 for f in art_findings
             ],
         )
+        art_critical = [f for f in art_findings if not f.passed and f.severity == "critical"]
+        if art_critical and not allow_issues:
+            exported_path.unlink(missing_ok=True)
+            raise ValueError(f"Exported artifact failed integrity gate: {art_critical[0].message}")
         artifact = self._store.record_artifact(
             job_id=job_id,
             fmt=export_format,

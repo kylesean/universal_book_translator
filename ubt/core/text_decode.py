@@ -51,6 +51,11 @@ def decode_markup(raw: bytes) -> str:
             # instead of raising out of an adapter's ``DocumentParseError``
             # contract.
             pass
+    if raw.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        try:
+            return raw.decode("utf-32")
+        except UnicodeDecodeError:
+            return raw.decode("utf-32", errors="replace")
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         try:
             return raw.decode("utf-16")

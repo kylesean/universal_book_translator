@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ubt.formats.protocol import PdfParserMode
+
+_SAFE_JOB_ID_RE = re.compile(r"^job_[0-9a-f]{12}$")
 
 
 class Settings(BaseSettings):
@@ -35,12 +38,15 @@ class Settings(BaseSettings):
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_token: SecretStr | None = None
     allowed_dirs: str = ""
+    max_upload_mb: int = Field(default=100, ge=1, le=2048)
 
     @property
     def db_path(self) -> Path:
         return self.data_dir / "ubt.sqlite"
 
     def job_dir(self, job_id: str) -> Path:
+        if not _SAFE_JOB_ID_RE.fullmatch(job_id):
+            raise ValueError(f"Invalid job_id format: {job_id!r}")
         return self.data_dir / "jobs" / job_id
 
     def blobs_dir(self, job_id: str) -> Path:

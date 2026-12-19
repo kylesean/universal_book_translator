@@ -7,7 +7,9 @@ the isolated Typst build directory before invoking the Typst binary.
 
 from __future__ import annotations
 
+import re
 import shutil
+import tempfile
 from pathlib import Path
 
 from ubt.core.exceptions import DocumentParseError
@@ -33,7 +35,13 @@ from ubt.render.typst.markup import (
     typst_lang_arguments,
 )
 from ubt.render.typst.math_transpiler import strip_math_delimiters, typstify_math
-from ubt.render.typst.typst_compile import typst_compile
+from ubt.render.typst.typst_compile import typst_available, typst_compile
+from ubt.render.typst.typst_math_probe import TypstMathProbe
+
+
+def _safe_fence(content: str) -> str:
+    runs = [len(m.group(0)) for m in re.finditer(r"`+", content)]
+    return "`" * max(3, (max(runs) + 1) if runs else 3)
 
 
 def build_typst_source(
@@ -42,6 +50,8 @@ def build_typst_source(
     blob_store: BlobStore,
     build_dir: Path,
     options: ExportOptions,
+    *,
+    math_probe: TypstMathProbe | None = None,
 ) -> str:
     """Emit complete, deterministic Typst source for ``document``."""
     build_dir.mkdir(parents=True, exist_ok=True)
@@ -86,6 +96,15 @@ def build_typst_source(
             f'#align(center)[#text(size: 16pt, weight: "bold")[{escape_typst(title)}]]\n#v(0.8em)'
         )
 
+    # Pre-probe FormulaPayload math bodies in a single batched Typst invocation when available
+    if math_probe is not None:
+        formula_candidates = [
+            typstify_math(strip_math_delimiters(blk.payload.latex.strip()))
+            for blk in document.blocks
+            if isinstance(blk.payload, FormulaPayload)
+        ]
+        math_probe.check_many(c for c in formula_candidates if c)
+
     for blk in document.blocks:
         p = blk.payload
         tr = translations.get(blk.block_id)
@@ -118,7 +137,7 @@ def build_typst_source(
             raw = (tr or blk.source_text).strip()
             list_lines: list[str] = []
             for ln in raw.splitlines():
-                cleaned = ln.lstrip("-*+0123456789.) ").strip()
+                cleaned = re.sub(r"^(?:[-*+]\s+|\d+[.)]\s+)", "", ln.strip()).strip()
                 if not cleaned:
                     continue
                 marker = "+" if p.ordered else "-"
@@ -132,16 +151,21 @@ def build_typst_source(
         elif isinstance(p, FormulaPayload):
             inner = strip_math_delimiters(p.latex.strip())
             typst_math = typstify_math(inner)
-            if typst_math:
+            probe_ok = (
+                math_probe.check(typst_math) if (typst_math and math_probe is not None) else True
+            )
+            if typst_math and probe_ok:
                 body.append(f"$ {typst_math} $")
             else:
-                body.append(f"```tex\n{p.latex.strip()}\n```")
+                raw_tex = p.latex.strip()
+                fence = _safe_fence(raw_tex)
+                body.append(f"{fence}tex\n{raw_tex}\n{fence}")
         elif isinstance(p, CodePayload):
             fence_lang = p.language if p.language.isidentifier() else ""
-            safe_code = p.code.replace("```", "` ` `")
+            fence = _safe_fence(p.code)
             body.append(
                 f"#block(fill: luma(246), inset: 8pt, radius: 3pt, width: 100%)[\n"
-                f"```{fence_lang}\n{safe_code}\n```\n]"
+                f"{fence}{fence_lang}\n{p.code}\n{fence}\n]"
             )
         elif isinstance(p, FigurePayload):
             if blob_store.exists(p.asset):
@@ -175,15 +199,22 @@ def compile_document_to_pdf(
     """Compile ``document`` + ``translations`` + ``blob_store`` into a PDF via Typst."""
     out_path = Path(output_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    build_dir = out_path.parent / f".{out_path.stem}_typst_build"
-    typ_path = build_dir / "main.typ"
-
-    source = build_typst_source(document, translations, blob_store, build_dir, options)
-    typ_path.write_text(source, encoding="utf-8")
-
-    ok, stderr = typst_compile(str(typ_path), str(out_path), target_lang=options.target_lang)
-    if not ok:
-        raise DocumentParseError(f"Typst compilation failed for {out_path.name}: {stderr}")
+    probe = TypstMathProbe() if typst_available() else None
+    with tempfile.TemporaryDirectory(prefix="ubt_typst_", dir=str(out_path.parent)) as tmp_dir:
+        build_dir = Path(tmp_dir)
+        typ_path = build_dir / "main.typ"
+        source = build_typst_source(
+            document, translations, blob_store, build_dir, options, math_probe=probe
+        )
+        typ_path.write_text(source, encoding="utf-8")
+        ok, stderr = typst_compile(
+            str(typ_path),
+            str(out_path),
+            target_lang=options.target_lang,
+            root_dir=str(build_dir),
+        )
+        if not ok:
+            raise DocumentParseError(f"Typst compilation failed for {out_path.name}: {stderr}")
     return out_path
 
 

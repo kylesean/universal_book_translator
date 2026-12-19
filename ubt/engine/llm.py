@@ -7,6 +7,7 @@ stable cacheable system prompt prefix (book brief + style profile + glossary).
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from collections.abc import Sequence
@@ -18,6 +19,8 @@ from pydantic import BaseModel, ConfigDict
 from ubt.store.models import GlossaryTerm
 
 logger = logging.getLogger(__name__)
+
+_RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 
 class BlockTranslationItem(BaseModel):
@@ -172,20 +175,44 @@ class OpenAICompatibleClient:
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
 
-        async with httpx.AsyncClient(timeout=self._timeout_s) as client:
-            resp = await client.post(
-                f"{self._api_base}/chat/completions", headers=headers, json=body
-            )
-            if resp.status_code == 400:
-                # Fallback for OpenAI-compatible servers supporting json_object but not strict json_schema
-                body["response_format"] = {"type": "json_object"}
-                resp = await client.post(
-                    f"{self._api_base}/chat/completions", headers=headers, json=body
-                )
-            resp.raise_for_status()
-            data = resp.json()
+        async with httpx.AsyncClient(timeout=self._timeout_s, trust_env=False) as client:
+            last_exc: Exception | None = None
+            data: dict[str, Any] | None = None
+            for attempt in range(4):
+                try:
+                    resp = await client.post(
+                        f"{self._api_base}/chat/completions", headers=headers, json=body
+                    )
+                    if resp.status_code == 400 and body["response_format"]["type"] == "json_schema":
+                        body["response_format"] = {"type": "json_object"}
+                        resp = await client.post(
+                            f"{self._api_base}/chat/completions", headers=headers, json=body
+                        )
+                    if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < 3:
+                        retry_after = resp.headers.get("retry-after", "").strip()
+                        delay = (
+                            float(retry_after)
+                            if retry_after.isdigit()
+                            else min(8.0, 0.5 * (2**attempt))
+                        )
+                        await asyncio.sleep(min(delay, 30.0))
+                        continue
+                    resp.raise_for_status()
+                    data = resp.json()
+                    break
+                except (httpx.TimeoutException, httpx.TransportError) as exc:
+                    last_exc = exc
+                    if attempt < 3:
+                        await asyncio.sleep(min(8.0, 0.5 * (2**attempt)))
+                        continue
+                    raise
+            if data is None:
+                raise RuntimeError(f"LLM request failed after retries: {last_exc}")
 
-        content = str(data["choices"][0]["message"]["content"] or "").strip()
+        choice = data["choices"][0]
+        if str(choice.get("finish_reason") or "") == "length":
+            raise RuntimeError("LLM response truncated (finish_reason='length')")
+        content = str(choice["message"]["content"] or "").strip()
         parsed = StructuredTranslationBatch.model_validate_json(content)
         return {item.block_id: item.text for item in parsed.translations}
 

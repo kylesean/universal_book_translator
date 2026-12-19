@@ -14,11 +14,16 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import uuid
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_UNSAFE_SVG_RE = re.compile(
+    rb"(?:<\s*script\b|javascript\s*:|\bon[a-z]{2,}\s*=|<\s*foreignobject\b)",
+    re.IGNORECASE,
+)
 
 #: Allowlisted media types and canonical file extensions for book assets.
 MEDIA_TYPE_TO_EXT: dict[str, str] = {
@@ -83,11 +88,15 @@ class BlobStore:
             raise ValueError(f"Asset payload ({len(data)} bytes) exceeds {MAX_BLOB_BYTES} byte cap")
 
         resolved_ext, resolved_media = self._resolve_type(media_type=media_type, ext=ext)
+        if resolved_ext == "svg" and _UNSAFE_SVG_RE.search(data):
+            raise ValueError(
+                "Unsafe SVG asset rejected (contains script, event handler, or foreignObject)"
+            )
         digest = hashlib.sha256(data).hexdigest()
         target = self._path_for(digest, resolved_ext)
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
-            tmp = target.with_suffix(f".{resolved_ext}.tmp.{os.getpid()}")
+            tmp = target.with_suffix(f".{resolved_ext}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
             tmp.write_bytes(data)
             tmp.replace(target)
 

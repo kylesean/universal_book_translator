@@ -11,6 +11,7 @@ from bs4 import BeautifulSoup, Tag
 from defusedxml import ElementTree as SafeET
 
 from ubt.core.text_decode import decode_markup
+from ubt.core.xml_safety import strip_doctype_declarations
 from ubt.core.zip_safety import ZipReadBudget, read_member
 from ubt.formats.html import _render_block_html
 from ubt.formats.protocol import ExportOptions, compute_sha256
@@ -268,12 +269,28 @@ class EpubCodec:
         nav_items: list[str] = []
         chapter_files: list[tuple[str, str]] = []
 
+        packaged_images: dict[str, tuple[str, bytes]] = {}
+
+        def _pack_image(fig: FigurePayload) -> str | None:
+            if not blob_store.exists(fig.asset):
+                return None
+            fname = f"images/{fig.asset.sha256[:16]}.{fig.asset.ext}"
+            if fname not in packaged_images:
+                packaged_images[fname] = (fig.asset.media_type, blob_store.read_bytes(fig.asset))
+            return fname
+
         for idx, sec in enumerate(sections):
             chap_name = f"chap_{idx:04d}.xhtml"
             chap_id = f"chap_{idx:04d}"
             sec_blocks = blocks_by_sec.get(sec.section_id, [])
             body_parts = [
-                _render_block_html(b, translations.get(b.block_id), blob_store, bilingual=bilingual)
+                _render_block_html(
+                    b,
+                    translations.get(b.block_id),
+                    blob_store,
+                    bilingual=bilingual,
+                    image_href_fn=_pack_image,
+                )
                 for b in sec_blocks
             ]
             chap_xhtml = (
@@ -289,6 +306,12 @@ class EpubCodec:
             )
             spine_entries.append(f'<itemref idref="{chap_id}"/>')
             nav_items.append(f'<li><a href="{chap_name}">{html.escape(sec.title)}</a></li>')
+
+        for img_idx, (img_href, (img_media, _)) in enumerate(packaged_images.items()):
+            manifest_entries.append(
+                f'<item id="img_{img_idx:04d}" href="{html.escape(img_href, quote=True)}" '
+                f'media-type="{html.escape(img_media, quote=True)}"/>'
+            )
 
         nav_xhtml = (
             '<?xml version="1.0" encoding="utf-8"?>\n'
@@ -325,6 +348,8 @@ class EpubCodec:
             zf.writestr("OEBPS/nav.xhtml", nav_xhtml, compress_type=zipfile.ZIP_DEFLATED)
             for fname, content in chapter_files:
                 zf.writestr(f"OEBPS/{fname}", content, compress_type=zipfile.ZIP_DEFLATED)
+            for img_href, (_, img_bytes) in packaged_images.items():
+                zf.writestr(f"OEBPS/{img_href}", img_bytes, compress_type=zipfile.ZIP_DEFLATED)
         return out_path
 
 
@@ -332,7 +357,8 @@ def _find_opf_path(zf: zipfile.ZipFile, budget: ZipReadBudget) -> str:
     container_bytes = read_member(zf, "META-INF/container.xml", budget)
     if container_bytes is None:
         raise ValueError("EPUB missing META-INF/container.xml")
-    root = SafeET.fromstring(container_bytes)
+    safe_xml = strip_doctype_declarations(decode_markup(container_bytes))
+    root = SafeET.fromstring(safe_xml.encode("utf-8"))
     rf = root.find(".//c:rootfile", _CONTAINER_NS)
     if rf is None or not rf.get("full-path"):
         raise ValueError("EPUB missing rootfile in META-INF/container.xml")

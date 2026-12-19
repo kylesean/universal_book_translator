@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import re
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,8 @@ from docx.oxml.text.paragraph import CT_P
 from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph as DocxParagraph
 
+from ubt.core.xml_safety import assert_no_doctype
+from ubt.core.zip_safety import ZipReadBudget, read_member
 from ubt.formats.protocol import ExportOptions, compute_sha256, parse_gfm_table
 from ubt.ir import (
     BlobStore,
@@ -49,6 +53,16 @@ class DocxCodec:
         path = Path(source_path).resolve()
         sha = compute_sha256(path)
         doc_id = f"docx_{sha[:12]}"
+        # Enforce ZIP decompression budget & XXE/DOCTYPE safety before handing to python-docx
+        budget = ZipReadBudget()
+        with zipfile.ZipFile(path, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                if info.filename.lower().endswith((".xml", ".rels")):
+                    raw_xml = read_member(zf, info.filename, budget=budget)
+                    if raw_xml is not None:
+                        assert_no_doctype(raw_xml, context=f"DOCX member {info.filename!r}")
         docx_doc = DocxDocument(str(path))
 
         title = (docx_doc.core_properties.title or "").strip() or path.stem
@@ -180,7 +194,7 @@ class DocxCodec:
             elif isinstance(p, ListPayload):
                 style = "List Number" if p.ordered else "List Bullet"
                 for line in (tr or blk.source_text).splitlines():
-                    cleaned = line.lstrip("-*+0123456789.) ").strip()
+                    cleaned = re.sub(r"^(?:[-*+]\s+|\d+[.)]\s+)", "", line.strip()).strip()
                     if cleaned:
                         out_doc.add_paragraph(cleaned, style=style)
             elif isinstance(p, TablePayload):

@@ -18,6 +18,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import re
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -101,7 +102,7 @@ class PdfCodec:
 
         if resolved_parser == "docling":
             return self._parse_docling(
-                path, doc_id, sha, title, page_geometry, blob_store, selected
+                path, doc_id, sha, title, page_geometry, blob_store, selected, pdf_password
             )
         if resolved_parser == "vlm":
             return self._parse_vlm(
@@ -162,14 +163,12 @@ class PdfCodec:
 
             for pno in selected:
                 page = doc[pno - 1]
+                crop = page.cropbox
                 page_h = float(page.rect.height)
-                text_dict = page.get_text("dict")
-                raw_blocks = sorted(
-                    text_dict.get("blocks", ()),
-                    key=lambda b: (
-                        round(float(b.get("bbox", (0, 0, 0, 0))[1]) / 12.0),
-                        float(b.get("bbox", (0, 0, 0, 0))[0]),
-                    ),
+                page_w = float(crop.width) if float(crop.width) > 0 else float(page.rect.width)
+                text_dict = page.get_text("dict", clip=crop)
+                raw_blocks = _sort_pdf_blocks_reading_order(
+                    text_dict.get("blocks", ()), page_width=page_w
                 )
 
                 for raw in raw_blocks:
@@ -319,6 +318,8 @@ class PdfCodec:
                     scale,
                     int(page.rotation) % 360,
                 )
+                if getattr(transcript, "truncated", False):
+                    logger.warning("VLM transcript truncated on page %d of %s", pno, path.name)
                 for line in transcript.lines:
                     txt = line.text.strip()
                     if not txt:
@@ -374,6 +375,7 @@ class PdfCodec:
         page_geometry: PageGeometry | None,
         blob_store: BlobStore,
         selected: list[int],
+        pdf_password: str | None = None,
     ) -> Document:
         if importlib.util.find_spec("docling") is None:
             raise OptionalDependencyError(
@@ -382,19 +384,28 @@ class PdfCodec:
             )
         from docling.document_converter import DocumentConverter
 
-        converter = DocumentConverter()
-        conv = converter.convert(str(path))
-        md_text = conv.document.export_to_markdown()
-        del selected
-        # Re-use MarkdownCodec parser over Docling's structured markdown output
-        tmp_md = blob_store.root / f".docling_{sha[:12]}.md"
-        tmp_md.write_text(md_text, encoding="utf-8")
-        try:
+        with tempfile.TemporaryDirectory(prefix="ubt_docling_") as tmp_dir:
+            work_dir = Path(tmp_dir)
+            input_pdf = path
+            if pdf_password or selected:
+                with pymupdf.open(str(path)) as src_doc:
+                    _authenticate_or_raise(src_doc, path, pdf_password)
+                    if pdf_password or len(selected) < len(src_doc):
+                        subset = pymupdf.open()
+                        for pno in selected:
+                            subset.insert_pdf(src_doc, from_page=pno - 1, to_page=pno - 1)
+                        input_pdf = work_dir / "subset.pdf"
+                        subset.save(str(input_pdf))
+                        subset.close()
+
+            converter = DocumentConverter()
+            conv = converter.convert(str(input_pdf))
+            md_text = conv.document.export_to_markdown()
+            tmp_md = work_dir / "docling.md"
+            tmp_md.write_text(md_text, encoding="utf-8")
             from ubt.formats.markdown import MarkdownCodec
 
             parsed = MarkdownCodec().parse(tmp_md, blob_store)
-        finally:
-            tmp_md.unlink(missing_ok=True)
         return Document(
             doc_id=doc_id,
             title=title or parsed.title,
@@ -420,21 +431,92 @@ def _authenticate_or_raise(doc: Any, path: Path, password: str | None) -> None:
     )
 
 
+def _detect_two_column_page(raw_blocks: Any, page_width: float) -> bool:
+    if page_width <= 0:
+        return False
+    mid = page_width / 2.0
+    left = 0
+    right = 0
+    spanning = 0
+    for b in raw_blocks:
+        if b.get("type") != 0:
+            continue
+        x0, _y0, x1, _y1 = b.get("bbox", (0.0, 0.0, 0.0, 0.0))
+        bw = float(x1) - float(x0)
+        if bw <= 0:
+            continue
+        if float(x1) <= mid + page_width * 0.04 and bw < page_width * 0.52:
+            left += 1
+        elif float(x0) >= mid - page_width * 0.04 and bw < page_width * 0.52:
+            right += 1
+        elif bw >= page_width * 0.58:
+            spanning += 1
+    return left >= 2 and right >= 2 and (left + right) >= spanning * 2
+
+
+def _sort_pdf_blocks_reading_order(raw_blocks: Any, *, page_width: float) -> list[Any]:
+    items = list(raw_blocks)
+    if not _detect_two_column_page(items, page_width):
+        return sorted(
+            items,
+            key=lambda b: (
+                round(float(b.get("bbox", (0, 0, 0, 0))[1]) / 12.0),
+                float(b.get("bbox", (0, 0, 0, 0))[0]),
+            ),
+        )
+    mid = page_width / 2.0
+    top_span: list[Any] = []
+    left_col: list[Any] = []
+    right_col: list[Any] = []
+    bottom_span: list[Any] = []
+    for b in items:
+        x0, y0, x1, _y1 = b.get("bbox", (0.0, 0.0, 0.0, 0.0))
+        bw = float(x1) - float(x0)
+        if bw >= page_width * 0.58:
+            if not left_col and not right_col and float(y0) < 220.0:
+                top_span.append(b)
+            else:
+                bottom_span.append(b)
+        elif (float(x0) + float(x1)) / 2.0 < mid:
+            left_col.append(b)
+        else:
+            right_col.append(b)
+
+    def _by_y(b: Any) -> tuple[float, float]:
+        bb = b.get("bbox", (0.0, 0.0, 0.0, 0.0))
+        return (float(bb[1]), float(bb[0]))
+
+    return (
+        sorted(top_span, key=_by_y)
+        + sorted(left_col, key=_by_y)
+        + sorted(right_col, key=_by_y)
+        + sorted(bottom_span, key=_by_y)
+    )
+
+
 def _measure_page_geometry(doc: Any) -> PageGeometry | None:
     if len(doc) == 0:
         return None
     page = doc[0]
-    mb = page.mediabox
-    w_pt = abs(float(mb.x1) - float(mb.x0))
-    h_pt = abs(float(mb.y1) - float(mb.y0))
+    cb = page.cropbox
+    w_pt = abs(float(cb.x1) - float(cb.x0))
+    h_pt = abs(float(cb.y1) - float(cb.y0))
     if int(page.rotation) % 180 == 90:
         w_pt, h_pt = h_pt, w_pt
     if w_pt <= 0 or h_pt <= 0:
         return None
+    two_col_pages = 0
+    sample_count = min(5, len(doc))
+    for i in range(sample_count):
+        pg = doc[i]
+        pw = abs(float(pg.cropbox.width)) or float(pg.rect.width)
+        if _detect_two_column_page(pg.get_text("dict", clip=pg.cropbox).get("blocks", ()), pw):
+            two_col_pages += 1
+    columns = 2 if two_col_pages * 2 >= sample_count and sample_count > 0 else 1
     return PageGeometry(
         width_mm=round(w_pt * MM_PER_PT, 1),
         height_mm=round(h_pt * MM_PER_PT, 1),
-        columns=1,
+        columns=columns,
     )
 
 

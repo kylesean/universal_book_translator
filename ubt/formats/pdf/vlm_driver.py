@@ -109,7 +109,7 @@ class StructuredVlmDriver:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        with httpx.Client(timeout=self.timeout_s) as client:
+        with httpx.Client(timeout=self.timeout_s, trust_env=False) as client:
             resp = client.post(f"{self.endpoint}/chat/completions", headers=headers, json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -126,13 +126,18 @@ class StructuredVlmDriver:
 
 
 def _parse_lines_payload(content: str) -> list[str]:
+    text = content.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if len(lines) >= 2 and lines[-1].strip().startswith("```"):
+            text = "\n".join(lines[1:-1]).strip()
     try:
-        obj = json.loads(content)
-        if isinstance(obj, dict) and isinstance(obj.get("lines"), list):
-            return [str(x) for x in obj["lines"] if isinstance(x, str)]
-    except json.JSONDecodeError:
-        pass
-    return [ln for ln in content.splitlines() if ln.strip()]
+        obj = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"VLM returned malformed JSON transcript: {exc}") from exc
+    if not isinstance(obj, dict) or not isinstance(obj.get("lines"), list):
+        raise ValueError("VLM JSON transcript missing 'lines' array")
+    return [str(x) for x in obj["lines"] if isinstance(x, str)]
 
 
 __all__ = ["PageTranscript", "StructuredVlmDriver", "VlmLine"]

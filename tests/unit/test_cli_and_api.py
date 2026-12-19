@@ -156,6 +156,7 @@ def test_cli_8_commands_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPat
             "--layout",
             "bilingual",
             "--dry-run",
+            "--allow-issues",
             "-o",
             str(out_html),
         ],
@@ -171,7 +172,9 @@ def test_cli_8_commands_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     job_id = jobs[0]["job_id"]
 
     out_md = tmp_path / "demo_zh.md"
-    exp_res = runner.invoke(cli_app, ["export", job_id, "--format", "markdown", "-o", str(out_md)])
+    exp_res = runner.invoke(
+        cli_app, ["export", job_id, "--format", "markdown", "--allow-issues", "-o", str(out_md)]
+    )
     assert exp_res.exit_code == 0, exp_res.output
     assert out_md.is_file()
 

@@ -78,14 +78,13 @@ def strip_doctype_declarations(text: str) -> str:
     than what follows it.
     """
     current = text
-    # Iterate to fixed point so nested smuggling like ``<!DO<!DOCTYPE x>CTYPE ...>``
-    # cannot reconstitute a DOCTYPE after a single pass.
-    for _ in range(16):
+    # Iterate to fixed point so arbitrary-depth nested smuggling like
+    # ``<!DO<!DOCTYPE x>CTYPE ...>`` cannot reconstitute a DOCTYPE.
+    while True:
         stripped = _strip_doctype_once(current)
-        if stripped == current:
+        if stripped == current or len(stripped) >= len(current):
             return stripped
         current = stripped
-    return current
 
 
 def _strip_doctype_once(text: str) -> str:
@@ -120,6 +119,10 @@ def _strip_doctype_once(text: str) -> str:
             if quote is not None:
                 if ch == quote:
                     quote = None
+            elif text.startswith("<!--", pos):
+                comment_end = text.find("-->", pos + 4)
+                pos = len(text) if comment_end == -1 else comment_end + 3
+                continue
             elif ch in ('"', "'"):
                 quote = ch
             elif ch == "[":
@@ -137,22 +140,32 @@ def _strip_doctype_once(text: str) -> str:
 
 
 def _decode_xml_bytes_for_scan(data: bytes) -> str:
-    """Decode raw XML bytes honoring UTF-16/UTF-32 BOMs and null-byte patterns."""
+    """Decode raw XML bytes honoring UTF-16/UTF-32 BOMs and aligned null-byte patterns."""
     if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
         return data.decode("utf-32", errors="replace")
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         return data.decode("utf-16", errors="replace")
     if data.startswith(b"\xef\xbb\xbf"):
         return data[3:].decode("utf-8", errors="replace")
-    head = data[:64]
-    if b"\x00\x00\x00<" in head or b"\x00\x00\x00!" in head:
-        return data.decode("utf-32-be", errors="replace")
-    if b"<\x00\x00\x00" in head or b"!\x00\x00\x00" in head:
-        return data.decode("utf-32-le", errors="replace")
-    if b"\x00<" in head or b"\x00!" in head:
-        return data.decode("utf-16-be", errors="replace")
-    if b"<\x00" in head or b"!\x00" in head:
-        return data.decode("utf-16-le", errors="replace")
+    head = data[:4096]
+    if b"\x00" in head:
+        # Check aligned 4-byte UTF-32 patterns before 2-byte UTF-16
+        if len(head) >= 4:
+            q0 = sum(1 for b in head[0::4] if b == 0)
+            q1 = sum(1 for b in head[1::4] if b == 0)
+            q2 = sum(1 for b in head[2::4] if b == 0)
+            q3 = sum(1 for b in head[3::4] if b == 0)
+            quarter = max(1, len(head) // 4)
+            if q0 > quarter // 2 and q1 > quarter // 2 and q2 > quarter // 2 and q3 < quarter // 4:
+                return data.decode("utf-32-be", errors="replace")
+            if q1 > quarter // 2 and q2 > quarter // 2 and q3 > quarter // 2 and q0 < quarter // 4:
+                return data.decode("utf-32-le", errors="replace")
+        even_nulls = sum(1 for b in head[0::2] if b == 0)
+        odd_nulls = sum(1 for b in head[1::2] if b == 0)
+        if even_nulls > len(head) // 4 and odd_nulls < even_nulls // 4:
+            return data.decode("utf-16-be", errors="replace")
+        if odd_nulls > len(head) // 4 and even_nulls < odd_nulls // 4:
+            return data.decode("utf-16-le", errors="replace")
     return data.decode("utf-8", errors="replace")
 
 

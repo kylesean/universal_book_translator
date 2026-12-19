@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import uuid
 from pathlib import Path
 
 from ubt.core.exceptions import UnsupportedDocumentFormatError
@@ -90,16 +92,32 @@ def export_document(
     *,
     export_format: ExportFormat,
     options: ExportOptions | None = None,
+    source_path: Path | None = None,
 ) -> Path:
-    """Export a translated :class:`Document` to ``export_format``."""
+    """Export a translated :class:`Document` to ``export_format`` atomically."""
+    out = Path(output_path).resolve()
+    if source_path is not None:
+        try:
+            if out == Path(source_path).resolve():
+                raise ValueError(f"Refusing to overwrite source document: {out}")
+        except OSError:
+            pass
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp_out = out.with_name(f".{out.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}{out.suffix}")
     codec = resolve_exporter(export_format)
-    return codec.export(
-        document,
-        translations,
-        blob_store,
-        output_path,
-        options or ExportOptions(),
-    )
+    try:
+        written = codec.export(
+            document,
+            translations,
+            blob_store,
+            tmp_out,
+            options or ExportOptions(),
+        )
+        Path(written).replace(out)
+    except Exception:
+        tmp_out.unlink(missing_ok=True)
+        raise
+    return out
 
 
 __all__ = [

@@ -21,7 +21,6 @@ from urllib.parse import urlparse
 import uvicorn
 from fastapi import (
     APIRouter,
-    BackgroundTasks,
     FastAPI,
     File,
     Form,
@@ -61,6 +60,13 @@ from ubt.store import (
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_SAFE_JOB_ID_RE = re.compile(r"^job_[0-9a-f]{12}$")
+
+
+def _validate_job_id(job_id: str) -> str:
+    if not _SAFE_JOB_ID_RE.fullmatch(job_id):
+        raise HTTPException(status_code=400, detail=f"Invalid job_id format: {job_id!r}")
+    return job_id
 
 
 class CreateJobRequest(BaseModel):
@@ -184,12 +190,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     """Construct the UBT FastAPI application."""
     cfg = settings or Settings()
     engine = TranslationEngine(cfg)
+    active_tasks: dict[str, asyncio.Task[None]] = {}
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
             yield
         finally:
+            pending = list(active_tasks.values())
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            active_tasks.clear()
             engine.close()
 
     app = FastAPI(
@@ -272,6 +285,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await call_next(request)
 
     router = APIRouter(prefix="/api")
+
+    def _schedule_job_background(job_id: str, *, dry_run: bool) -> bool:
+        existing = active_tasks.get(job_id)
+        if existing is not None and not existing.done():
+            return False
+        task = asyncio.create_task(_run_job_background(job_id, dry_run=dry_run))
+        active_tasks[job_id] = task
+
+        def _done(_t: asyncio.Task[None]) -> None:
+            active_tasks.pop(job_id, None)
+
+        task.add_done_callback(_done)
+        return True
 
     async def _run_job_background(job_id: str, *, dry_run: bool) -> None:
         job = await engine.store.run(engine.store.get_job, job_id)
@@ -380,10 +406,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await engine.store.run(engine.store.list_jobs, limit=max(1, min(limit, 500)))
 
     @router.post("/jobs", response_model=JobSummary, status_code=status.HTTP_201_CREATED)
-    async def create_job(req: CreateJobRequest, bg: BackgroundTasks) -> JobSummary:
+    async def create_job(req: CreateJobRequest) -> JobSummary:
         src = _validate_local_source(req.source_path)
         try:
-            summary = await engine.store.run(
+            summary = await asyncio.to_thread(
                 engine.create_job,
                 src,
                 target_lang=req.target_lang,
@@ -393,12 +419,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if req.run_llm:
-            bg.add_task(_run_job_background, summary.job.job_id, dry_run=req.dry_run)
+            _schedule_job_background(summary.job.job_id, dry_run=req.dry_run)
         return summary
 
     @router.post("/jobs/upload", response_model=JobSummary, status_code=status.HTTP_201_CREATED)
     async def upload_job(
-        bg: BackgroundTasks,
         file: Annotated[UploadFile, File()],
         target_lang: Annotated[str, Form()] = "zh",
         profile: Annotated[str, Form()] = "general",
@@ -414,13 +439,28 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         upload_dir = cfg.data_dir / "uploads" / uuid.uuid4().hex[:8]
         upload_dir.mkdir(parents=True, exist_ok=True)
         dest = upload_dir / f"{safe_stem}{suffix}"
-        content = await file.read()
-        if not content:
+
+        max_bytes = cfg.max_upload_mb * 1024 * 1024
+        written_bytes = 0
+        try:
+            with dest.open("wb") as out_fh:
+                while chunk := await file.read(65536):
+                    written_bytes += len(chunk)
+                    if written_bytes > max_bytes:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail=f"Upload exceeds {cfg.max_upload_mb} MiB limit",
+                        )
+                    out_fh.write(chunk)
+        except HTTPException:
+            dest.unlink(missing_ok=True)
+            raise
+        if written_bytes == 0:
+            dest.unlink(missing_ok=True)
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
-        dest.write_bytes(content)
 
         try:
-            summary = await engine.store.run(
+            summary = await asyncio.to_thread(
                 engine.create_job,
                 dest,
                 target_lang=target_lang,
@@ -430,11 +470,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if run_llm:
-            bg.add_task(_run_job_background, summary.job.job_id, dry_run=dry_run)
+            _schedule_job_background(summary.job.job_id, dry_run=dry_run)
         return summary
 
     @router.get("/jobs/{job_id}", response_model=JobSummary)
     async def get_job(job_id: str) -> JobSummary:
+        _validate_job_id(job_id)
         summary = await engine.store.run(engine.store.get_job_summary, job_id)
         if summary is None:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
@@ -442,28 +483,37 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @router.delete("/jobs/{job_id}")
     async def delete_job(job_id: str) -> dict[str, bool]:
-        deleted = await engine.store.run(engine.store.delete_job, job_id)
+        _validate_job_id(job_id)
+        task = active_tasks.pop(job_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+        deleted = await engine.store.run(engine.delete_job, job_id)
         if not deleted:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
         return {"deleted": True}
 
     @router.post("/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str) -> dict[str, str]:
+        _validate_job_id(job_id)
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        task = active_tasks.pop(job_id, None)
+        if task is not None and not task.done():
+            task.cancel()
         await engine.store.run(
             engine.store.set_job_status, job_id, "cancelled", detail="Cancelled via API"
         )
         return {"job_id": job_id, "status": "cancelled"}
 
     @router.post("/jobs/{job_id}/run")
-    async def run_job(job_id: str, bg: BackgroundTasks, dry_run: bool = False) -> dict[str, str]:
+    async def run_job(job_id: str, dry_run: bool = False) -> dict[str, str]:
+        _validate_job_id(job_id)
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
-        bg.add_task(_run_job_background, job_id, dry_run=dry_run)
-        return {"job_id": job_id, "status": "queued"}
+        started = _schedule_job_background(job_id, dry_run=dry_run)
+        return {"job_id": job_id, "status": "queued" if started else "running"}
 
     @router.get("/jobs/{job_id}/events")
     async def stream_job_events(
@@ -576,8 +626,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @router.post("/jobs/{job_id}/export", response_model=ExportResult)
     async def export_job(job_id: str, req: ExportJobRequest) -> ExportResult:
+        _validate_job_id(job_id)
         try:
-            return await engine.store.run(
+            return await asyncio.to_thread(
                 engine.verify_and_export,
                 job_id,
                 export_format=req.export_format,
@@ -592,12 +643,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @router.get("/jobs/{job_id}/artifacts", response_model=list[ArtifactRecord])
     async def list_artifacts(job_id: str) -> list[ArtifactRecord]:
+        _validate_job_id(job_id)
         return await engine.store.run(engine.store.list_artifacts, job_id)
 
     @router.get("/jobs/{job_id}/artifacts/{artifact_id}")
     async def download_artifact(
         job_id: str, artifact_id: str, inline: bool = False
     ) -> FileResponse:
+        _validate_job_id(job_id)
         arts = await engine.store.run(engine.store.list_artifacts, job_id)
         art = next((a for a in arts if a.artifact_id == artifact_id), None)
         if art is None:

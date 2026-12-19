@@ -14,6 +14,7 @@ checks an objective, verifiable structural or semantic invariant:
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from collections.abc import Sequence
@@ -35,8 +36,51 @@ _CITATION_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
 _FOOTNOTE_REF_RE = re.compile(r"\[\^[^\]]+\]")
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _LEAKED_LATEX_RE = re.compile(r"\\(?:textbf|textit|emph|section|subsection|begin\{|end\{)")
+_DISPLAY_MATH_RE = re.compile(r"\$\$([\s\S]*?)\$\$")
 _INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$")
+_CURRENCY_DOLLAR_RE = re.compile(r"(?<!\\)\$\s?\d[\d,]*(?:\.\d+)?(?:\s?[KkMmBbTt]\b|%|\+)?")
 _UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)\$")
+_REPETITION_RE = re.compile(r"(.{12,}?)\1{3,}")
+_NUMERIC_TOKEN_RE = re.compile(r"(?<!\w)\d+(?:[.,]\d+)?(?:\s?[%KkMmBb])?(?!\w)")
+
+
+def _target_script_ratio(text: str, target_lang: str) -> float:
+    letters = [c for c in text if c.isalpha()]
+    if not letters:
+        return 1.0
+    lang = target_lang.strip().lower().split("-")[0].split("_")[0]
+    if lang in {"zh", "zh_cn", "zh_tw"}:
+        matched = sum(1 for c in letters if _CJK_RE.match(c))
+    elif lang == "ja":
+        matched = sum(1 for c in letters if _KANA_RE.match(c) or _CJK_RE.match(c))
+    elif lang == "ko":
+        matched = sum(1 for c in letters if _HANGUL_RE.match(c))
+    elif lang in {"ru", "uk", "bg"}:
+        matched = sum(1 for c in letters if _CYRILLIC_RE.match(c))
+    elif lang in {"ar", "fa", "ur"}:
+        matched = sum(1 for c in letters if _ARABIC_RE.match(c))
+    else:
+        return 1.0
+    return matched / len(letters)
+
+
+def _balanced_braces(expr: str) -> bool:
+    depth = 0
+    escaped = False
+    for ch in expr:
+        if escaped:
+            escaped = False
+            continue
+        if ch == "\\":
+            escaped = True
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth < 0:
+                return False
+    return depth == 0
 
 
 def _has_target_script(text: str, target_lang: str) -> bool:
@@ -87,7 +131,7 @@ def check_completeness_and_language(
             )
         )
 
-    # Only enforce target-script presence on prose long enough to carry words (not pure numbers/symbols)
+    # Enforce target-script presence & minimum ratio on prose long enough to carry words
     alpha_chars = sum(1 for c in src if c.isalpha())
     if alpha_chars >= 20 and not _has_target_script(trg, target_lang):
         findings.append(
@@ -98,6 +142,34 @@ def check_completeness_and_language(
                 message=f"Target script for {target_lang!r} absent in translated prose",
                 block_id=block.block_id,
                 evidence={"target_lang": target_lang, "sample": trg[:80]},
+            )
+        )
+    elif alpha_chars >= 60:
+        prose_only = _INLINE_CODE_RE.sub("", _INLINE_MATH_RE.sub("", _DISPLAY_MATH_RE.sub("", trg)))
+        ratio = _target_script_ratio(prose_only, target_lang)
+        if ratio < 0.15:
+            findings.append(
+                GateFinding(
+                    gate="completeness_and_language",
+                    severity="major",
+                    passed=False,
+                    message=f"Target script ratio too low ({ratio:.0%}) for {target_lang!r}",
+                    block_id=block.block_id,
+                    evidence={"target_lang": target_lang, "script_ratio": round(ratio, 3)},
+                )
+            )
+
+    # Detect runaway consecutive phrase repetition hallucinations
+    rep_match = _REPETITION_RE.search(trg)
+    if rep_match:
+        findings.append(
+            GateFinding(
+                gate="completeness_and_language",
+                severity="major",
+                passed=False,
+                message="Consecutive repetition hallucination detected in translation",
+                block_id=block.block_id,
+                evidence={"repeated_phrase": rep_match.group(1)[:40]},
             )
         )
 
@@ -124,13 +196,47 @@ def check_completeness_and_language(
 
 
 def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
-    """Gate 2: balanced math delimiters, no leaked LaTeX prose macros, Typst math transpilable."""
+    """Gate 2: balanced math delimiters, display+inline Typst transpilability, no leaked macros."""
     findings: list[GateFinding] = []
     trg = translated_text
-    # Check balanced single `$` after stripping display `$$...$$`
-    stripped_display = re.sub(r"\$\$[\s\S]*?\$\$", "", trg)
-    dollar_count = len(_UNESCAPED_DOLLAR_RE.findall(stripped_display))
-    if dollar_count % 2 != 0:
+
+    # 1. Validate balanced `$$` display math delimiters
+    display_marker_count = len(re.findall(r"(?<!\\)\$\$", trg))
+    if display_marker_count % 2 != 0:
+        findings.append(
+            GateFinding(
+                gate="math_compile",
+                severity="critical",
+                passed=False,
+                message="Unbalanced display math '$$' delimiter in translation",
+                block_id=block.block_id,
+                evidence={"display_marker_count": display_marker_count},
+            )
+        )
+
+    # 2. Validate every display math body (`$$...$$`)
+    for m in _DISPLAY_MATH_RE.finditer(trg):
+        expr = m.group(1).strip()
+        if not expr:
+            continue
+        if not _balanced_braces(expr) or not typstify_math(expr):
+            findings.append(
+                GateFinding(
+                    gate="math_compile",
+                    severity="major",
+                    passed=False,
+                    message=f"Display math expression failed validation: {expr[:40]!r}",
+                    block_id=block.block_id,
+                )
+            )
+
+    # 3. Strip valid display math and inline code before inspecting single `$`
+    stripped_display = _INLINE_CODE_RE.sub("", _DISPLAY_MATH_RE.sub("", trg))
+    # Remove genuine inline `$math$` pairs first; any remaining currency `$100` is NOT math
+    without_inline_math = _INLINE_MATH_RE.sub("", stripped_display)
+    without_currency = _CURRENCY_DOLLAR_RE.sub("", without_inline_math)
+    stray_dollars = len(_UNESCAPED_DOLLAR_RE.findall(without_currency))
+    if stray_dollars > 0:
         findings.append(
             GateFinding(
                 gate="math_compile",
@@ -138,13 +244,12 @@ def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
                 passed=False,
                 message="Unbalanced inline math '$' delimiter in translation",
                 block_id=block.block_id,
-                evidence={"dollar_count": dollar_count},
+                evidence={"stray_dollars": stray_dollars},
             )
         )
 
-    # Check leaked raw LaTeX prose macros outside math spans
-    outside_math = _INLINE_MATH_RE.sub("", stripped_display)
-    leaked = _LEAKED_LATEX_RE.findall(outside_math)
+    # 4. Check leaked raw LaTeX prose macros outside math spans
+    leaked = _LEAKED_LATEX_RE.findall(without_inline_math)
     if leaked:
         findings.append(
             GateFinding(
@@ -157,10 +262,15 @@ def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
             )
         )
 
-    # Check inline math bodies transpile cleanly via Typst transpiler
+    # 5. Check inline math bodies transpile cleanly via Typst transpiler & have balanced braces
     for m in _INLINE_MATH_RE.finditer(stripped_display):
         expr = m.group(1).strip()
-        if expr and not typstify_math(expr):
+        if not expr:
+            continue
+        # Skip accidental match spanning two currency amounts like "$10 and $20"
+        if re.match(r"^\d[\d,]*(?:\.\d+)?\s+\w+", expr):
+            continue
+        if not _balanced_braces(expr) or not typstify_math(expr):
             findings.append(
                 GateFinding(
                     gate="math_compile",
@@ -221,6 +331,32 @@ def check_reference_conservation(block: Block, translated_text: str) -> list[Gat
                 message=f"Dropped inline code span(s): {missing_code[:5]}",
                 block_id=block.block_id,
                 evidence={"missing_code": missing_code[:10]},
+            )
+        )
+
+    # Numeric + unit conservation (e.g. 65M, 100K, 3.14%, 2025) outside math/code spans
+    src_plain = _INLINE_CODE_RE.sub("", _INLINE_MATH_RE.sub("", _DISPLAY_MATH_RE.sub("", src)))
+    trg_plain = _INLINE_CODE_RE.sub("", _INLINE_MATH_RE.sub("", _DISPLAY_MATH_RE.sub("", trg)))
+    src_nums = Counter(
+        tok.replace(",", "").replace(" ", "").upper()
+        for tok in _NUMERIC_TOKEN_RE.findall(src_plain)
+        if len(tok) >= 2 or any(u in tok for u in "%KkMmBb")
+    )
+    trg_nums = Counter(
+        tok.replace(",", "").replace(" ", "").upper()
+        for tok in _NUMERIC_TOKEN_RE.findall(trg_plain)
+        if len(tok) >= 2 or any(u in tok for u in "%KkMmBb")
+    )
+    missing_nums = list((src_nums - trg_nums).elements())
+    if missing_nums:
+        findings.append(
+            GateFinding(
+                gate="reference_conservation",
+                severity="major",
+                passed=False,
+                message=f"Dropped numeric/unit token(s): {missing_nums[:5]}",
+                block_id=block.block_id,
+                evidence={"missing_numbers": missing_nums[:10]},
             )
         )
     return findings
@@ -379,13 +515,73 @@ def check_artifact_integrity(
                             message="EPUB missing required container.xml or content.opf",
                         )
                     ]
+                # Validate XML well-formedness of OPF and every chapter XHTML
+                for member in sorted(names):
+                    if member.endswith((".xhtml", ".opf", ".xml")):
+                        ET.fromstring(zf.read(member))
         except Exception as exc:
             return [
                 GateFinding(
                     gate="artifact_integrity",
                     severity="critical",
                     passed=False,
-                    message=f"EPUB archive unreadable: {exc}",
+                    message=f"EPUB archive or chapter XML invalid: {exc}",
+                )
+            ]
+        return []
+
+    if export_format == "docx":
+        try:
+            with zipfile.ZipFile(path, "r") as zf:
+                if "word/document.xml" not in set(zf.namelist()):
+                    return [
+                        GateFinding(
+                            gate="artifact_integrity",
+                            severity="critical",
+                            passed=False,
+                            message="DOCX missing word/document.xml",
+                        )
+                    ]
+                ET.fromstring(zf.read("word/document.xml"))
+        except Exception as exc:
+            return [
+                GateFinding(
+                    gate="artifact_integrity",
+                    severity="critical",
+                    passed=False,
+                    message=f"DOCX archive invalid: {exc}",
+                )
+            ]
+        return []
+
+    if export_format in {"html", "markdown"}:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except Exception as exc:
+            return [
+                GateFinding(
+                    gate="artifact_integrity",
+                    severity="critical",
+                    passed=False,
+                    message=f"{export_format.upper()} output unreadable: {exc}",
+                )
+            ]
+        if not text.strip():
+            return [
+                GateFinding(
+                    gate="artifact_integrity",
+                    severity="critical",
+                    passed=False,
+                    message=f"{export_format.upper()} output is empty",
+                )
+            ]
+        if export_format == "html" and "<html" not in text.lower():
+            return [
+                GateFinding(
+                    gate="artifact_integrity",
+                    severity="critical",
+                    passed=False,
+                    message="HTML output missing <html> root element",
                 )
             ]
         return []

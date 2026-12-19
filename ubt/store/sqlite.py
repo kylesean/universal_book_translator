@@ -316,7 +316,8 @@ class SqliteJobStore:
                 raise
 
     def delete_job(self, job_id: str) -> bool:
-        with self._lock:
+        with self._lock, self._conn:
+            self._conn.execute("DELETE FROM glossary_terms WHERE scope = ?", (job_id,))
             cur = self._conn.execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
             return cur.rowcount > 0
 
@@ -791,18 +792,26 @@ class SqliteJobStore:
         path: Path,
     ) -> ArtifactRecord:
         p = Path(path)
-        raw = p.read_bytes()
-        sha = hashlib.sha256(raw).hexdigest()
-        art_id = f"art_{sha[:12]}_{fmt}_{layout_variant}"
+        hasher = hashlib.sha256()
+        size_bytes = 0
+        with p.open("rb") as fh:
+            while chunk := fh.read(65536):
+                hasher.update(chunk)
+                size_bytes += len(chunk)
+        sha = hasher.hexdigest()
+        scoped_digest = hashlib.sha256(
+            f"{job_id}:{sha}:{fmt}:{layout_variant}".encode()
+        ).hexdigest()[:12]
+        art_id = f"art_{scoped_digest}_{fmt}_{layout_variant}"
         now = _utc_now()
-        with self._lock:
+        with self._lock, self._conn:
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO artifacts(
                     artifact_id, job_id, format, layout_variant, path, sha256, size_bytes, created_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (art_id, job_id, fmt, layout_variant, str(p), sha, len(raw), now),
+                (art_id, job_id, fmt, layout_variant, str(p), sha, size_bytes, now),
             )
             self._append_event_unlocked(
                 job_id,
@@ -816,7 +825,7 @@ class SqliteJobStore:
             layout_variant=layout_variant,
             path=str(p),
             sha256=sha,
-            size_bytes=len(raw),
+            size_bytes=size_bytes,
             created_at=now,
         )
 
