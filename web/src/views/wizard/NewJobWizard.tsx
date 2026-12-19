@@ -1,0 +1,388 @@
+import React, { useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import {
+  AlertTriangle,
+  ArrowRight,
+  FileText,
+  Loader2,
+  UploadCloud,
+  X,
+} from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Input } from '@/components/ui/input'
+import { Switch } from '@/components/ui/switch'
+import { Alert, AlertDescription } from '@/components/ui/Alert'
+import { useToast } from '@/components/ui/useToast'
+import { cn } from '@/lib/utils'
+import { type PdfParserMode } from '@/api/client'
+import { useCreateJobFromPath, useSystemInfo, useUploadJob } from '@/queries/useUbtQueries'
+import { useI18n } from '@/i18n/useI18n'
+import { ChoiceSelect, FieldLabel, WizardSection } from './WizardPrimitives'
+import { formatFileSize } from './wizardHelpers'
+
+const LANGUAGES: ReadonlyArray<{ value: string; label: string }> = [
+  { value: 'zh', label: '简体中文 (zh)' },
+  { value: 'zh-tw', label: '繁體中文 (zh-tw)' },
+  { value: 'en', label: 'English (en)' },
+  { value: 'ja', label: '日本語 (ja)' },
+  { value: 'ko', label: '한국어 (ko)' },
+  { value: 'de', label: 'Deutsch (de)' },
+  { value: 'fr', label: 'Français (fr)' },
+  { value: 'es', label: 'Español (es)' },
+  { value: 'ru', label: 'Русский (ru)' },
+]
+
+export function NewJobWizard() {
+  const { t, language } = useI18n()
+  const isZh = language === 'zh'
+  const toast = useToast()
+  const navigate = useNavigate()
+
+  const { data: sysInfo } = useSystemInfo()
+  const uploadMutation = useUploadJob()
+  const pathMutation = useCreateJobFromPath()
+
+  const fileInputRef = useRef<HTMLInputElement>(null)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [isDragOver, setIsDragOver] = useState(false)
+  const [showServerPath, setShowServerPath] = useState(false)
+  const [serverPath, setServerPath] = useState('')
+
+  const [targetLang, setTargetLang] = useState('zh')
+  const [profile, setProfile] = useState('general')
+  const [pdfParser, setPdfParser] = useState<PdfParserMode>('auto')
+  const [runLlm, setRunLlm] = useState(true)
+  const [dryRun, setDryRun] = useState(false)
+
+  const apiKeyMissing = sysInfo ? !sysInfo.api_key_configured : false
+  const isSubmitting = uploadMutation.isPending || pathMutation.isPending
+  const submitError = uploadMutation.error?.message ?? pathMutation.error?.message ?? null
+
+  const handleFilePick = (file: File | null) => {
+    if (!file) return
+    setSelectedFile(file)
+    setShowServerPath(false)
+    setServerPath('')
+  }
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault()
+    setIsDragOver(false)
+    const dropped = e.dataTransfer.files?.[0] ?? null
+    handleFilePick(dropped)
+  }
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (showServerPath) {
+      if (!serverPath.trim()) return
+      pathMutation.mutate(
+        {
+          source_path: serverPath.trim(),
+          target_lang: targetLang,
+          profile,
+          pdf_parser: pdfParser,
+          run_llm: runLlm,
+          dry_run: dryRun,
+        },
+        {
+          onSuccess: (summary) => {
+            toast.push(
+              isZh ? `已创建翻译任务：${summary.job.title}` : `Created job: ${summary.job.title}`,
+              'success'
+            )
+            navigate(`/jobs/${summary.job.job_id}`)
+          },
+        }
+      )
+      return
+    }
+
+    if (!selectedFile) return
+    uploadMutation.mutate(
+      {
+        file: selectedFile,
+        targetLang,
+        profile,
+        pdfParser,
+        runLlm,
+        dryRun,
+      },
+      {
+        onSuccess: (summary) => {
+          toast.push(
+            isZh ? `已创建翻译任务：${summary.job.title}` : `Created job: ${summary.job.title}`,
+            'success'
+          )
+          navigate(`/jobs/${summary.job.job_id}`)
+        },
+      }
+    )
+  }
+
+  const profileOptions = [
+    { value: 'general', label: isZh ? '通用出版（general）' : 'General Publication (general)' },
+    { value: 'academic', label: isZh ? '学术论文与专著（academic）' : 'Academic & Papers (academic)' },
+    { value: 'technical', label: isZh ? '技术文档与代码书籍（technical）' : 'Technical & Code (technical)' },
+    { value: 'literary', label: isZh ? '文学与社科译著（literary）' : 'Literary & Editorial (literary)' },
+  ]
+
+  const parserOptions = [
+    { value: 'auto', label: isZh ? '自动路由（auto：文本型 PDF 用 PyMuPDF，扫描/复杂页按配置回退）' : 'Auto routing (PyMuPDF / VLM / Docling)' },
+    { value: 'pymupdf', label: isZh ? 'PyMuPDF 快速文本解析（推荐 Born-Digital PDF）' : 'PyMuPDF fast semantic extraction' },
+    { value: 'vlm', label: isZh ? '多模态 VLM 视觉结构化解析（复杂双栏/公式/扫描页）' : 'Multimodal VLM structured page parser' },
+    { value: 'docling', label: isZh ? 'Docling 本地离线 OCR 解析（需安装 [scan] 扩展）' : 'Docling offline OCR (requires [scan] extra)' },
+  ]
+
+  return (
+    <div className="mx-auto w-full max-w-4xl p-4 sm:p-6 lg:p-8">
+      <header className="mb-6 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-2xl font-semibold tracking-[-0.025em] text-foreground">
+            {t.wizard.title}
+          </h1>
+          <Badge variant="outline" className="font-mono text-[11px]">
+            PDF · EPUB · DOCX · HTML · MD
+          </Badge>
+        </div>
+        <p className="text-sm text-muted-foreground">{t.wizard.subtitle}</p>
+      </header>
+
+      {apiKeyMissing && runLlm && !dryRun ? (
+        <Alert className="mb-6 border-amber-500/35 bg-amber-500/10 text-amber-900 dark:text-amber-200">
+          <AlertTriangle className="size-4 text-amber-600 dark:text-amber-400" />
+          <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span>
+              {isZh
+                ? '当前未配置 UBT_API_KEY。你可以开启下方「演练模式（Dry-run）」零成本验证整套解析/门禁/Typst 排版流程，或前往系统诊断页查看配置说明。'
+                : 'UBT_API_KEY is not configured. Enable Dry-run rehearsal below to test parsing, gates, and Typst export without an API key, or check System Doctor.'}
+            </span>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs"
+              onClick={() => setDryRun(true)}
+            >
+              {isZh ? '一键开启演练模式' : 'Enable Dry-run'}
+            </Button>
+          </AlertDescription>
+        </Alert>
+      ) : null}
+
+      <form
+        onSubmit={handleSubmit}
+        className="space-y-6 rounded-2xl border border-border/80 bg-card p-5 shadow-card sm:p-7"
+      >
+        {/* Step 01: Source Document */}
+        <WizardSection
+          step={1}
+          title={t.wizard.stepFile}
+          meta={
+            <button
+              type="button"
+              onClick={() => setShowServerPath((v) => !v)}
+              className="text-xs font-medium text-primary underline-offset-4 hover:underline"
+            >
+              {showServerPath
+                ? isZh
+                  ? '切换回本地文件上传'
+                  : 'Switch to file upload'
+                : isZh
+                  ? '或输入服务器本地路径'
+                  : 'Or enter server file path'}
+            </button>
+          }
+        >
+          {showServerPath ? (
+            <div className="space-y-2">
+              <FieldLabel htmlFor="ubt-server-path">
+                {isZh ? '服务器文件路径' : 'Server source file path'}
+              </FieldLabel>
+              <Input
+                id="ubt-server-path"
+                value={serverPath}
+                onChange={(e) => setServerPath(e.target.value)}
+                placeholder="/data/books/sample.pdf"
+                className="font-mono text-xs"
+              />
+            </div>
+          ) : (
+            <div
+              onDragOver={(e) => {
+                e.preventDefault()
+                setIsDragOver(true)
+              }}
+              onDragLeave={() => setIsDragOver(false)}
+              onDrop={handleDrop}
+              onClick={() => fileInputRef.current?.click()}
+              className={cn(
+                'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors',
+                isDragOver
+                  ? 'border-primary bg-primary/5'
+                  : 'border-border/80 bg-background/50 hover:border-primary/50 hover:bg-muted/30'
+              )}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".pdf,.epub,.docx,.html,.htm,.xhtml,.md,.markdown,.txt"
+                className="hidden"
+                onChange={(e) => handleFilePick(e.target.files?.[0] ?? null)}
+              />
+              {selectedFile ? (
+                <div className="flex items-center gap-3">
+                  <span className="flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                    <FileText className="size-5" />
+                  </span>
+                  <div className="text-left">
+                    <div className="text-sm font-medium text-foreground">{selectedFile.name}</div>
+                    <div className="font-mono text-xs text-muted-foreground">
+                      {formatFileSize(selectedFile.size)}
+                    </div>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    className="size-8"
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      setSelectedFile(null)
+                    }}
+                  >
+                    <X className="size-4" />
+                  </Button>
+                </div>
+              ) : (
+                <>
+                  <UploadCloud className="mb-2.5 size-8 text-muted-foreground" />
+                  <p className="text-sm font-medium text-foreground">
+                    {isZh ? '点击选择或拖放书籍文件到此处' : 'Drop a book file here or click to browse'}
+                  </p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {isZh
+                      ? '支持 PDF、EPUB、DOCX、HTML、Markdown（统一解析为不可变 AST 与 Typst 出版重排）'
+                      : 'Supports PDF, EPUB, DOCX, HTML, Markdown — compiled into immutable AST & Typst typesetting'}
+                  </p>
+                </>
+              )}
+            </div>
+          )}
+        </WizardSection>
+
+        {/* Step 02: Translation & Compiler Configuration */}
+        <WizardSection step={2} title={t.wizard.stepDelivery}>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <div className="space-y-2">
+              <FieldLabel htmlFor="ubt-target-lang">{t.wizard.targetLang}</FieldLabel>
+              <ChoiceSelect
+                id="ubt-target-lang"
+                value={targetLang}
+                onValueChange={setTargetLang}
+                options={LANGUAGES}
+              />
+            </div>
+
+            <div className="space-y-2">
+              <FieldLabel htmlFor="ubt-profile">
+                {isZh ? '译文风格领域（Profile）' : 'Style Profile'}
+              </FieldLabel>
+              <ChoiceSelect
+                id="ubt-profile"
+                value={profile}
+                onValueChange={setProfile}
+                options={profileOptions}
+              />
+            </div>
+
+            <div className="space-y-2 sm:col-span-2">
+              <FieldLabel htmlFor="ubt-pdf-parser">
+                {isZh ? 'PDF 语义解析引擎' : 'PDF Semantic Parser'}
+              </FieldLabel>
+              <ChoiceSelect
+                id="ubt-pdf-parser"
+                value={pdfParser}
+                onValueChange={(v) => setPdfParser(v as PdfParserMode)}
+                options={parserOptions}
+              />
+            </div>
+          </div>
+        </WizardSection>
+
+        {/* Step 03: Execution Mode */}
+        <WizardSection
+          step={3}
+          title={isZh ? '执行与调度方式' : 'Execution Mode'}
+          meta={
+            sysInfo ? (
+              <span className="font-mono text-xs">
+                {sysInfo.model} · {sysInfo.api_key_configured ? 'API Key OK' : 'Dry-run / MCP'}
+              </span>
+            ) : null
+          }
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border/80 bg-background/50 p-3.5">
+              <div className="space-y-0.5">
+                <div className="text-sm font-medium">
+                  {isZh ? '建单后自动启动内置 LLM 并发翻译' : 'Auto-start built-in LLM worker'}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {isZh
+                    ? '关闭后仅完成解析切块，可供外部 MCP Agent 领取翻译'
+                    : 'Turn off to only parse & plan WorkUnits for external MCP agents'}
+                </div>
+              </div>
+              <Switch checked={runLlm} onCheckedChange={setRunLlm} />
+            </label>
+
+            <label className="flex items-center justify-between gap-3 rounded-xl border border-border/80 bg-background/50 p-3.5">
+              <div className="space-y-0.5">
+                <div className="text-sm font-medium">
+                  {isZh ? '演练模式（Dry-run，不消耗 Token）' : 'Dry-run rehearsal (no LLM cost)'}
+                </div>
+                <div className="text-xs text-muted-foreground">
+                  {isZh
+                    ? '使用内置 Mock 客户端跑完门禁检查与 Typst 排版导出'
+                    : 'Run full gates and Typst compilation with built-in mock translator'}
+                </div>
+              </div>
+              <Switch checked={dryRun} onCheckedChange={setDryRun} disabled={!runLlm} />
+            </label>
+          </div>
+        </WizardSection>
+
+        {submitError ? (
+          <Alert variant="destructive">
+            <AlertTriangle className="size-4" />
+            <AlertDescription className="text-xs">{submitError}</AlertDescription>
+          </Alert>
+        ) : null}
+
+        <div className="flex items-center justify-end gap-3 border-t border-border/70 pt-5">
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => navigate('/jobs')}
+          >
+            {t.nav.missionControl}
+          </Button>
+          <Button
+            type="submit"
+            disabled={isSubmitting || (showServerPath ? !serverPath.trim() : !selectedFile)}
+          >
+            {isSubmitting ? <Loader2 className="animate-spin" /> : null}
+            {isSubmitting
+              ? isZh
+                ? '正在解析并建单…'
+                : 'Parsing & Creating…'
+              : t.wizard.startCompile}
+            {!isSubmitting ? <ArrowRight /> : null}
+          </Button>
+        </div>
+      </form>
+    </div>
+  )
+}

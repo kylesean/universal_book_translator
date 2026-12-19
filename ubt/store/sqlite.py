@@ -711,6 +711,31 @@ class SqliteJobStore:
             ).fetchone()
         return _row_to_tm(row) if row is not None else None
 
+    def list_tm_entries(self, *, query: str | None = None, limit: int = 200) -> list[TmEntry]:
+        with self._lock:
+            if query and query.strip():
+                like = f"%{query.strip()}%"
+                rows = self._conn.execute(
+                    """
+                    SELECT * FROM tm_entries
+                    WHERE source_text LIKE ? OR target_text LIKE ?
+                    ORDER BY updated_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (like, like, limit),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM tm_entries ORDER BY updated_at DESC, id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+        return [_row_to_tm(r) for r in rows]
+
+    def delete_tm_entry(self, tm_id: int) -> bool:
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM tm_entries WHERE id = ?", (tm_id,))
+            return cur.rowcount > 0
+
     # --- Events & Artifacts ------------------------------------------------
 
     def append_event(self, job_id: str, kind: str, payload: dict[str, Any] | None = None) -> int:

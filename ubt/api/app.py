@@ -50,6 +50,7 @@ from ubt.store import (
     GlossaryTerm,
     JobRecord,
     JobSummary,
+    TmEntry,
 )
 
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -106,6 +107,20 @@ class DoctorReport(BaseModel):
     version: str
     ok: bool
     checks: list[DoctorCheckItem]
+
+
+class SystemInfoResponse(BaseModel):
+    version: str
+    auth_enabled: bool
+    data_dir: str
+    model: str
+    api_base: str
+    api_key_configured: bool
+    pdf_parser_default: PdfParserMode
+
+
+class AuthSessionRequest(BaseModel):
+    token: str = Field(min_length=1)
 
 
 class ClaimWorkResponse(BaseModel):
@@ -188,12 +203,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if (
             expected_token
             and request.url.path.startswith("/api/")
-            and request.url.path != "/api/system/health"
+            and request.url.path
+            not in {"/api/system/health", "/api/system/info", "/api/auth/session"}
         ):
             auth_header = request.headers.get("authorization", "")
             bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
             api_key = request.headers.get("x-api-key", "").strip()
-            candidate = bearer or api_key
+            cookie_tok = request.cookies.get("ubt_session", "").strip()
+            candidate = bearer or api_key or cookie_tok
             if not candidate or not secrets.compare_digest(candidate, expected_token):
                 return JSONResponse(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -238,6 +255,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @router.get("/system/health")
     async def system_health() -> dict[str, str]:
         return {"status": "ok", "version": __version__}
+
+    @router.get("/system/info", response_model=SystemInfoResponse)
+    async def system_info() -> SystemInfoResponse:
+        return SystemInfoResponse(
+            version=__version__,
+            auth_enabled=bool(expected_token),
+            data_dir=str(cfg.data_dir),
+            model=cfg.model,
+            api_base=cfg.api_base,
+            api_key_configured=bool(cfg.api_key and cfg.api_key.get_secret_value().strip()),
+            pdf_parser_default=cfg.pdf_parser,
+        )
+
+    @router.post("/auth/session")
+    async def create_auth_session(req: AuthSessionRequest) -> JSONResponse:
+        if expected_token and not secrets.compare_digest(req.token.strip(), expected_token):
+            raise HTTPException(status_code=401, detail="Invalid API token")
+        resp = JSONResponse({"authenticated": True})
+        if expected_token:
+            resp.set_cookie(
+                key="ubt_session",
+                value=expected_token,
+                httponly=True,
+                samesite="lax",
+                path="/api",
+            )
+        return resp
+
+    @router.delete("/auth/session")
+    async def delete_auth_session() -> JSONResponse:
+        resp = JSONResponse({"authenticated": False})
+        resp.delete_cookie(key="ubt_session", path="/api")
+        return resp
 
     @router.get("/system/doctor", response_model=DoctorReport)
     async def system_doctor() -> DoctorReport:
@@ -426,7 +476,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return await engine.store.run(engine.store.list_artifacts, job_id)
 
     @router.get("/jobs/{job_id}/artifacts/{artifact_id}")
-    async def download_artifact(job_id: str, artifact_id: str) -> FileResponse:
+    async def download_artifact(
+        job_id: str, artifact_id: str, inline: bool = False
+    ) -> FileResponse:
         arts = await engine.store.run(engine.store.list_artifacts, job_id)
         art = next((a for a in arts if a.artifact_id == artifact_id), None)
         if art is None:
@@ -441,6 +493,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             ) from exc
         if not art_path.is_file():
             raise HTTPException(status_code=404, detail="Artifact file missing on disk")
+        if inline:
+            return FileResponse(path=str(art_path), content_disposition_type="inline")
         return FileResponse(path=str(art_path), filename=art_path.name)
 
     # --- Glossaries --------------------------------------------------------
@@ -467,6 +521,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ok = await engine.store.run(engine.store.delete_glossary_term, term_id)
         if not ok:
             raise HTTPException(status_code=404, detail=f"Glossary term {term_id} not found")
+        return {"deleted": True}
+
+    # --- Translation Memory ------------------------------------------------
+
+    @router.get("/tm", response_model=list[TmEntry])
+    async def list_tm(q: str | None = None, limit: int = 200) -> list[TmEntry]:
+        return await engine.store.run(engine.store.list_tm_entries, query=q, limit=min(limit, 500))
+
+    @router.delete("/tm/{tm_id}")
+    async def delete_tm(tm_id: int) -> dict[str, bool]:
+        ok = await engine.store.run(engine.store.delete_tm_entry, tm_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"TM entry {tm_id} not found")
         return {"deleted": True}
 
     app.include_router(router)

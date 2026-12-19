@@ -28,6 +28,74 @@
         }
       }
     },
+    "/api/system/info": {
+      "get": {
+        "summary": "System Info",
+        "operationId": "system_info_api_system_info_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SystemInfoResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/session": {
+      "post": {
+        "summary": "Create Auth Session",
+        "operationId": "create_auth_session_api_auth_session_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthSessionRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Delete Auth Session",
+        "operationId": "delete_auth_session_api_auth_session_delete",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/system/doctor": {
       "get": {
         "summary": "System Doctor",
@@ -759,6 +827,16 @@
               "type": "string",
               "title": "Artifact Id"
             }
+          },
+          {
+            "name": "inline",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Inline"
+            }
           }
         ],
         "responses": {
@@ -911,6 +989,109 @@
           }
         }
       }
+    },
+    "/api/tm": {
+      "get": {
+        "summary": "List Tm",
+        "operationId": "list_tm_api_tm_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Q"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/TmEntry"
+                  },
+                  "title": "Response List Tm Api Tm Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tm/{tm_id}": {
+      "delete": {
+        "summary": "Delete Tm",
+        "operationId": "delete_tm_api_tm__tm_id__delete",
+        "parameters": [
+          {
+            "name": "tm_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Tm Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "boolean"
+                  },
+                  "title": "Response Delete Tm Api Tm  Tm Id  Delete"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -962,6 +1143,20 @@
           "created_at"
         ],
         "title": "ArtifactRecord"
+      },
+      "AuthSessionRequest": {
+        "properties": {
+          "token": {
+            "type": "string",
+            "minLength": 1,
+            "title": "Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "title": "AuthSessionRequest"
       },
       "BlockEditResult": {
         "properties": {
@@ -1831,6 +2026,98 @@
           "work_unit_status"
         ],
         "title": "SubmitWorkResult"
+      },
+      "SystemInfoResponse": {
+        "properties": {
+          "version": {
+            "type": "string",
+            "title": "Version"
+          },
+          "auth_enabled": {
+            "type": "boolean",
+            "title": "Auth Enabled"
+          },
+          "data_dir": {
+            "type": "string",
+            "title": "Data Dir"
+          },
+          "model": {
+            "type": "string",
+            "title": "Model"
+          },
+          "api_base": {
+            "type": "string",
+            "title": "Api Base"
+          },
+          "api_key_configured": {
+            "type": "boolean",
+            "title": "Api Key Configured"
+          },
+          "pdf_parser_default": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "pymupdf",
+              "vlm",
+              "docling"
+            ],
+            "title": "Pdf Parser Default"
+          }
+        },
+        "type": "object",
+        "required": [
+          "version",
+          "auth_enabled",
+          "data_dir",
+          "model",
+          "api_base",
+          "api_key_configured",
+          "pdf_parser_default"
+        ],
+        "title": "SystemInfoResponse"
+      },
+      "TmEntry": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id",
+            "default": 0
+          },
+          "source_lang": {
+            "type": "string",
+            "title": "Source Lang"
+          },
+          "target_lang": {
+            "type": "string",
+            "title": "Target Lang"
+          },
+          "source_hash": {
+            "type": "string",
+            "title": "Source Hash"
+          },
+          "source_text": {
+            "type": "string",
+            "title": "Source Text"
+          },
+          "target_text": {
+            "type": "string",
+            "title": "Target Text"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_lang",
+          "target_lang",
+          "source_hash",
+          "source_text",
+          "target_text",
+          "updated_at"
+        ],
+        "title": "TmEntry"
       },
       "UpsertGlossaryRequest": {
         "properties": {

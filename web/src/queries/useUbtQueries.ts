@@ -1,13 +1,33 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type ExportFormat, type LayoutVariant, type PdfParserMode } from '../api/client'
+import { api, type ExportFormat, type LayoutVariant, type PdfParserMode } from '@/api/client'
 
 export const queryKeys = {
+  health: ['health'] as const,
+  systemInfo: ['systemInfo'] as const,
   jobs: ['jobs'] as const,
   job: (jobId: string) => ['jobs', jobId] as const,
   blocks: (jobId: string, filter: string) => ['jobs', jobId, 'blocks', filter] as const,
   issues: (jobId: string) => ['jobs', jobId, 'issues'] as const,
   glossaries: ['glossaries'] as const,
+  tm: (q: string) => ['tm', q] as const,
   doctor: ['doctor'] as const,
+}
+
+export function useHealth() {
+  return useQuery({
+    queryKey: queryKeys.health,
+    queryFn: api.checkHealth,
+    refetchInterval: 10000,
+    retry: false,
+  })
+}
+
+export function useSystemInfo() {
+  return useQuery({
+    queryKey: queryKeys.systemInfo,
+    queryFn: api.getSystemInfo,
+    staleTime: 15000,
+  })
 }
 
 export function useJobs() {
@@ -46,7 +66,14 @@ export function useJobIssues(jobId: string | undefined) {
 export function useGlossaries() {
   return useQuery({
     queryKey: queryKeys.glossaries,
-    queryFn: api.listGlossaries,
+    queryFn: () => api.listGlossaries(),
+  })
+}
+
+export function useTmEntries(query = '') {
+  return useQuery({
+    queryKey: queryKeys.tm(query),
+    queryFn: () => api.listTm(query),
   })
 }
 
@@ -74,10 +101,38 @@ export function useUploadJob() {
   })
 }
 
+export function useCreateJobFromPath() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (params: {
+      source_path: string
+      target_lang: string
+      profile: string
+      pdf_parser: PdfParserMode
+      run_llm: boolean
+      dry_run: boolean
+    }) => api.createJobFromPath(params),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.jobs })
+    },
+  })
+}
+
 export function useRunJob(jobId: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (dryRun: boolean) => api.runJob(jobId, dryRun),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.jobs })
+    },
+  })
+}
+
+export function useCancelJob(jobId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.cancelJob(jobId),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
       void qc.invalidateQueries({ queryKey: queryKeys.jobs })
@@ -112,10 +167,14 @@ export function useEditBlock(jobId: string) {
 export function useExportJob(jobId: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (payload: { export_format: ExportFormat; layout: LayoutVariant; allow_issues?: boolean }) =>
-      api.exportJob(jobId, payload),
+    mutationFn: (payload: {
+      export_format: ExportFormat
+      layout: LayoutVariant
+      allow_issues?: boolean
+    }) => api.exportJob(jobId, payload),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.jobs })
     },
   })
 }
@@ -136,6 +195,16 @@ export function useDeleteGlossary() {
     mutationFn: api.deleteGlossary,
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.glossaries })
+    },
+  })
+}
+
+export function useDeleteTm() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: api.deleteTm,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['tm'] })
     },
   })
 }

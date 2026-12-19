@@ -1,16 +1,43 @@
 /**
- * Typed UBT REST client speaking exclusively to ``/api``.
+ * Typed UBT REST + SSE client speaking exclusively to ``/api``.
  */
 
-import { useUiStore } from '../store/uiStore'
+import { useUiStore } from '@/store/uiStore'
 
+export type JobStatus =
+  | 'created'
+  | 'planned'
+  | 'running'
+  | 'paused'
+  | 'verifying'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+
+export type BlockState = 'pending' | 'translated' | 'verified' | 'needs_review' | 'skipped'
+export type GateSeverity = 'info' | 'major' | 'critical'
 export type ExportFormat = 'pdf' | 'epub' | 'html' | 'markdown' | 'docx'
 export type LayoutVariant = 'single' | 'two-col' | 'bilingual'
 export type PdfParserMode = 'auto' | 'pymupdf' | 'vlm' | 'docling'
 
+export interface HealthResponse {
+  status: string
+  version: string
+}
+
+export interface SystemInfo {
+  version: string
+  auth_enabled: boolean
+  data_dir: string
+  model: string
+  api_base: string
+  api_key_configured: boolean
+  pdf_parser_default: PdfParserMode
+}
+
 export interface JobRecord {
   job_id: string
-  status: string
+  status: JobStatus
   title: string
   source_path: string
   source_sha256: string
@@ -20,6 +47,7 @@ export interface JobRecord {
   profile: string
   created_at: string
   updated_at: string
+  error: string | null
 }
 
 export interface ArtifactRecord {
@@ -50,52 +78,28 @@ export interface JobSummary {
 export interface BlockRecord {
   job_id: string
   block_id: string
-  seq: number
   section_id: string
+  order_index: number
   block_type: string
   translatable: boolean
   source_text: string
   translated_text: string | null
-  status: 'pending' | 'translated' | 'verified' | 'needs_review' | 'skipped'
+  status: BlockState
   revision: number
   updated_at: string
 }
 
-export interface GateFinding {
-  gate: string
-  severity: 'info' | 'major' | 'critical'
-  passed: boolean
-  message: string
-  block_id: string | null
-  evidence: Record<string, unknown>
-}
-
-export interface GateResultRecord extends GateFinding {
+export interface GateResultRecord {
   id: number
   job_id: string
+  block_id: string | null
   revision: number
-}
-
-export interface BlockEditResult {
-  block: BlockRecord
-  gate_report: {
-    block_id: string
-    passed: boolean
-    findings: GateFinding[]
-  }
-}
-
-export interface ExportResult {
-  job_id: string
-  artifact: ArtifactRecord
-  job_gate: {
-    job_id: string
-    passed: boolean
-    critical_count: number
-    major_count: number
-    findings: GateFinding[]
-  }
-  artifact_findings: GateFinding[]
+  gate: string
+  severity: GateSeverity
+  passed: boolean
+  message: string
+  evidence: Record<string, unknown>
+  created_at: string
 }
 
 export interface GlossaryTerm {
@@ -105,42 +109,174 @@ export interface GlossaryTerm {
   target_term: string
   strict: boolean
   notes: string
+  created_at: string
+}
+
+export interface TmEntry {
+  id: number
+  source_lang: string
+  target_lang: string
+  source_hash: string
+  source_text: string
+  target_text: string
+  updated_at: string
+}
+
+export interface DoctorCheckItem {
+  name: string
+  ok: boolean
+  detail: string
 }
 
 export interface DoctorReport {
   version: string
   ok: boolean
-  checks: { name: string; ok: boolean; detail: string }[]
+  checks: DoctorCheckItem[]
 }
 
-function authHeaders(): Record<string, string> {
-  const token = useUiStore.getState().apiToken.trim()
-  return token ? { Authorization: `Bearer ${token}` } : {}
+export interface ExportResult {
+  job_id: string
+  artifact: ArtifactRecord
+  gate_report: {
+    job_id: string
+    passed: boolean
+    critical_count: number
+    major_count: number
+  }
 }
 
-async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers: Record<string, string> = {
-    ...authHeaders(),
-    ...(init.headers as Record<string, string> | undefined),
+export interface JobEventFrame {
+  seq: number
+  job_id: string
+  kind: string
+  payload: Record<string, unknown>
+  created_at: string
+}
+
+export class ApiError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
   }
-  if (init.body && !(init.body instanceof FormData) && !headers['Content-Type']) {
-    headers['Content-Type'] = 'application/json'
+}
+
+export function getStoredApiKey(): string {
+  return useUiStore.getState().apiToken.trim()
+}
+
+function buildHeaders(extra?: HeadersInit): Headers {
+  const headers = new Headers(extra)
+  const token = getStoredApiKey()
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`)
   }
-  const resp = await fetch(path, { ...init, headers })
-  if (!resp.ok) {
-    let detail = `${resp.status} ${resp.statusText}`
+  return headers
+}
+
+async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, {
+    ...init,
+    credentials: 'same-origin',
+    headers: buildHeaders(init?.headers),
+  })
+  if (!res.ok) {
+    let msg = `${res.status} ${res.statusText}`
     try {
-      const payload = (await resp.json()) as { detail?: string }
-      if (payload.detail) detail = payload.detail
+      const data = (await res.json()) as { detail?: string }
+      if (data.detail) msg = data.detail
     } catch {
-      // keep HTTP status text
+      // ignore non-JSON error body
     }
-    throw new Error(detail)
+    throw new ApiError(res.status, msg)
   }
-  return (await resp.json()) as T
+  return (await res.json()) as T
+}
+
+export async function checkHealth(): Promise<HealthResponse> {
+  return requestJson<HealthResponse>('/api/system/health')
+}
+
+export async function getSystemInfo(): Promise<SystemInfo> {
+  return requestJson<SystemInfo>('/api/system/info')
+}
+
+export async function signIn(token: string): Promise<boolean> {
+  const trimmed = token.trim()
+  if (!trimmed) return false
+  const res = await fetch('/api/auth/session', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token: trimmed }),
+  })
+  if (!res.ok) {
+    useUiStore.getState().setApiToken('')
+    return false
+  }
+  useUiStore.getState().setApiToken(trimmed)
+  return true
+}
+
+export async function signOut(): Promise<void> {
+  useUiStore.getState().setApiToken('')
+  try {
+    await fetch('/api/auth/session', { method: 'DELETE', credentials: 'same-origin' })
+  } catch {
+    // ignore network error during sign-out
+  }
+}
+
+export function artifactDownloadUrl(
+  jobId: string,
+  artifactId: string,
+  options?: { inline?: boolean }
+): string {
+  const base = `/api/jobs/${encodeURIComponent(jobId)}/artifacts/${encodeURIComponent(artifactId)}`
+  return options?.inline ? `${base}?inline=1` : base
+}
+
+export function triggerBrowserDownload(url: string, filename?: string): void {
+  const anchor = document.createElement('a')
+  anchor.href = url
+  if (filename) anchor.download = filename
+  anchor.rel = 'noopener'
+  document.body.appendChild(anchor)
+  anchor.click()
+  anchor.remove()
+}
+
+export function subscribeJobEvents(
+  jobId: string,
+  onEvent: (frame: JobEventFrame) => void,
+  onError?: () => void
+): () => void {
+  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`, {
+    withCredentials: true,
+  })
+  const handle = (ev: MessageEvent<string>) => {
+    try {
+      const parsed = JSON.parse(ev.data) as JobEventFrame
+      onEvent(parsed)
+    } catch {
+      // ignore malformed frame
+    }
+  }
+  es.onmessage = handle
+  es.addEventListener('status_changed', handle as EventListener)
+  es.addEventListener('work_claimed', handle as EventListener)
+  es.addEventListener('work_submitted', handle as EventListener)
+  es.addEventListener('artifact_exported', handle as EventListener)
+  es.addEventListener('job_created', handle as EventListener)
+  es.onerror = () => {
+    onError?.()
+  }
+  return () => es.close()
 }
 
 export const api = {
+  checkHealth,
+  getSystemInfo,
   listJobs: () => requestJson<JobRecord[]>('/api/jobs'),
 
   getJob: (jobId: string) => requestJson<JobSummary>(`/api/jobs/${encodeURIComponent(jobId)}`),
@@ -163,16 +299,30 @@ export const api = {
     return requestJson<JobSummary>('/api/jobs/upload', { method: 'POST', body: fd })
   },
 
+  createJobFromPath: (params: {
+    source_path: string
+    target_lang: string
+    profile: string
+    pdf_parser: PdfParserMode
+    run_llm: boolean
+    dry_run: boolean
+  }) =>
+    requestJson<JobSummary>('/api/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(params),
+    }),
+
   runJob: (jobId: string, dryRun = false) =>
     requestJson<{ job_id: string; status: string }>(
       `/api/jobs/${encodeURIComponent(jobId)}/run?dry_run=${dryRun}`,
-      { method: 'POST' },
+      { method: 'POST' }
     ),
 
   cancelJob: (jobId: string) =>
     requestJson<{ job_id: string; status: string }>(
       `/api/jobs/${encodeURIComponent(jobId)}/cancel`,
-      { method: 'POST' },
+      { method: 'POST' }
     ),
 
   deleteJob: (jobId: string) =>
@@ -181,17 +331,18 @@ export const api = {
     }),
 
   listBlocks: (jobId: string, statusFilter?: string) => {
-    const q = statusFilter && statusFilter !== 'all' ? `?status_filter=${encodeURIComponent(statusFilter)}` : ''
+    const q = statusFilter && statusFilter !== 'all' ? `?status_filter=${statusFilter}` : ''
     return requestJson<BlockRecord[]>(`/api/jobs/${encodeURIComponent(jobId)}/blocks${q}`)
   },
 
   editBlock: (jobId: string, blockId: string, translatedText: string) =>
-    requestJson<BlockEditResult>(
+    requestJson<unknown>(
       `/api/jobs/${encodeURIComponent(jobId)}/blocks/${encodeURIComponent(blockId)}`,
       {
         method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ translated_text: translatedText }),
-      },
+      }
     ),
 
   listIssues: (jobId: string) =>
@@ -199,32 +350,44 @@ export const api = {
 
   exportJob: (
     jobId: string,
-    payload: { export_format: ExportFormat; layout: LayoutVariant; allow_issues?: boolean },
+    payload: { export_format: ExportFormat; layout: LayoutVariant; allow_issues?: boolean }
   ) =>
     requestJson<ExportResult>(`/api/jobs/${encodeURIComponent(jobId)}/export`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
 
-  artifactUrl: (jobId: string, artifactId: string) =>
-    `/api/jobs/${encodeURIComponent(jobId)}/artifacts/${encodeURIComponent(artifactId)}`,
+  artifactUrl: artifactDownloadUrl,
 
-  listGlossaries: () => requestJson<GlossaryTerm[]>('/api/glossaries'),
+  listGlossaries: (scope?: string) => {
+    const q = scope ? `?scope=${encodeURIComponent(scope)}` : ''
+    return requestJson<GlossaryTerm[]>(`/api/glossaries${q}`)
+  },
 
   upsertGlossary: (payload: {
     scope: string
     source_term: string
     target_term: string
     strict: boolean
-    notes?: string
+    notes: string
   }) =>
     requestJson<GlossaryTerm>('/api/glossaries', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
 
   deleteGlossary: (termId: number) =>
     requestJson<{ deleted: boolean }>(`/api/glossaries/${termId}`, { method: 'DELETE' }),
+
+  listTm: (query?: string) => {
+    const q = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ''
+    return requestJson<TmEntry[]>(`/api/tm${q}`)
+  },
+
+  deleteTm: (tmId: number) =>
+    requestJson<{ deleted: boolean }>(`/api/tm/${tmId}`, { method: 'DELETE' }),
 
   getDoctor: () => requestJson<DoctorReport>('/api/system/doctor'),
 }

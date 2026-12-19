@@ -1,0 +1,641 @@
+import { useEffect, useMemo, useState } from 'react'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import {
+  Activity,
+  AlertTriangle,
+  ArrowUpRight,
+  CheckCheck,
+  Copy,
+  Download,
+  Eye,
+  FileOutput,
+  Play,
+  PlusCircle,
+  RefreshCw,
+  Search,
+  ShieldCheck,
+  SplitSquareVertical,
+  Square,
+  Trash2,
+} from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import { Card, CardContent } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import { Progress } from '@/components/ui/progress'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { useToast } from '@/components/ui/useToast'
+import { cn } from '@/lib/utils'
+import {
+  artifactDownloadUrl,
+  subscribeJobEvents,
+  triggerBrowserDownload,
+  type ArtifactRecord,
+  type ExportFormat,
+  type JobEventFrame,
+  type JobStatus,
+  type LayoutVariant,
+} from '@/api/client'
+import {
+  useCancelJob,
+  useDeleteJob,
+  useExportJob,
+  useJobIssues,
+  useJobs,
+  useJobSummary,
+  useRunJob,
+} from '@/queries/useUbtQueries'
+import { useI18n } from '@/i18n/useI18n'
+import {
+  artifactFilename,
+  formatArtifactSize,
+  isPreviewableArtifact,
+} from '@/views/quality-gate/artifactHelpers'
+import { PreviewDrawer } from '@/views/quality-gate/PreviewDrawer'
+
+type QueueFilter = 'ALL' | 'ACTIVE' | 'COMPLETED' | 'FAILED'
+
+function statusBadgeTone(status: JobStatus): string {
+  switch (status) {
+    case 'completed':
+      return 'border-emerald-600/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+    case 'running':
+      return 'border-blue-600/25 bg-blue-500/10 text-blue-700 dark:text-blue-400'
+    case 'verifying':
+      return 'border-amber-600/25 bg-amber-500/10 text-amber-700 dark:text-amber-400'
+    case 'failed':
+    case 'cancelled':
+      return 'border-destructive/25 bg-destructive/10 text-destructive'
+    default:
+      return 'border-border bg-secondary text-foreground'
+  }
+}
+
+export function MissionControl() {
+  const { t, language } = useI18n()
+  const isZh = language === 'zh'
+  const toast = useToast()
+  const navigate = useNavigate()
+  const { jobId } = useParams<{ jobId: string }>()
+
+  const { data: jobs = [], isLoading: jobsLoading, error: jobsError, refetch: refetchJobs } = useJobs()
+  const activeJobId = jobId ?? jobs[0]?.job_id ?? ''
+  const { data: summary, refetch: refetchSummary } = useJobSummary(activeJobId || undefined)
+  const { data: issues = [] } = useJobIssues(activeJobId || undefined)
+
+  const runMutation = useRunJob(activeJobId)
+  const cancelMutation = useCancelJob(activeJobId)
+  const deleteMutation = useDeleteJob()
+  const exportMutation = useExportJob(activeJobId)
+
+  const [queueFilter, setQueueFilter] = useState<QueueFilter>('ALL')
+  const [search, setSearch] = useState('')
+  const [copiedId, setCopiedId] = useState(false)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [previewItem, setPreviewItem] = useState<ArtifactRecord | null>(null)
+  const [eventLog, setEventLog] = useState<{ jobId: string; items: JobEventFrame[] }>({
+    jobId: '',
+    items: [],
+  })
+  const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
+  const [layout, setLayout] = useState<LayoutVariant>('single')
+
+  useEffect(() => {
+    if (!activeJobId) return
+    return subscribeJobEvents(activeJobId, (frame) => {
+      setEventLog((prev) => {
+        const base = prev.jobId === activeJobId ? prev.items : []
+        if (base.some((e) => e.seq === frame.seq)) return prev
+        return { jobId: activeJobId, items: [...base.slice(-199), frame] }
+      })
+    })
+  }, [activeJobId])
+
+  const events = eventLog.jobId === activeJobId ? eventLog.items : []
+
+  const filteredJobs = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return jobs.filter((job) => {
+      if (queueFilter === 'ACTIVE' && !['created', 'planned', 'running', 'verifying'].includes(job.status)) {
+        return false
+      }
+      if (queueFilter === 'COMPLETED' && job.status !== 'completed') return false
+      if (queueFilter === 'FAILED' && !['failed', 'cancelled'].includes(job.status)) return false
+      if (q && !`${job.title} ${job.job_id} ${job.source_format}`.toLowerCase().includes(q)) {
+        return false
+      }
+      return true
+    })
+  }, [jobs, queueFilter, search])
+
+  const verifiedPct =
+    summary && summary.translatable_blocks > 0
+      ? Math.round((summary.verified_blocks / summary.translatable_blocks) * 100)
+      : summary
+        ? 100
+        : 0
+
+  const handleCopyId = () => {
+    if (!activeJobId) return
+    void navigator.clipboard.writeText(activeJobId)
+    setCopiedId(true)
+    toast.push(t.quality.jobIdCopied, 'success')
+    setTimeout(() => setCopiedId(false), 1500)
+  }
+
+  const handleConfirmDelete = () => {
+    if (!confirmDeleteId) return
+    const target = confirmDeleteId
+    setConfirmDeleteId(null)
+    deleteMutation.mutate(target, {
+      onSuccess: () => {
+        toast.push(isZh ? '已删除任务' : 'Job deleted', 'success')
+        if (target === jobId) navigate('/jobs')
+      },
+    })
+  }
+
+  return (
+    <div className="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 sm:p-6">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="flex items-center gap-2 text-xl font-semibold tracking-[-0.02em]">
+            <Activity className="size-5 text-primary" />
+            {t.nav.missionControl}
+          </h1>
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            {isZh
+              ? '管理全部书籍编译任务、查看实时进度事件流、一键编译预览与下载成品'
+              : 'Monitor translation jobs, live SSE events, hard-invariant gates, and deliverables'}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => { void refetchJobs(); void refetchSummary() }}>
+            <RefreshCw />
+            {isZh ? '刷新' : 'Refresh'}
+          </Button>
+          <Button size="sm" onClick={() => navigate('/wizard')}>
+            <PlusCircle />
+            {t.nav.newJob}
+          </Button>
+        </div>
+      </div>
+
+      {jobsError ? (
+        <Card className="border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive">
+          {jobsError.message}
+        </Card>
+      ) : null}
+
+      <div className="grid gap-5 lg:grid-cols-12">
+        {/* Left: Job Queue */}
+        <Card className="flex flex-col overflow-hidden shadow-card lg:col-span-4">
+          <div className="space-y-3 border-b border-border/70 p-3.5">
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-2.5 top-2.5 size-3.5 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={isZh ? '搜索书名或任务 ID…' : 'Search title or job ID…'}
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {(['ALL', 'ACTIVE', 'COMPLETED', 'FAILED'] as QueueFilter[]).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setQueueFilter(f)}
+                  className={cn(
+                    'rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                    queueFilter === f
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground'
+                  )}
+                >
+                  {f}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="max-h-[540px] divide-y divide-border/70 overflow-y-auto">
+            {jobsLoading ? (
+              <p className="p-4 text-xs text-muted-foreground">{isZh ? '加载中…' : 'Loading…'}</p>
+            ) : filteredJobs.length === 0 ? (
+              <div className="p-6 text-center text-xs text-muted-foreground">
+                <p>{t.mission.noActiveJobTitle}</p>
+                <Button variant="link" size="sm" className="mt-1" onClick={() => navigate('/wizard')}>
+                  {t.nav.newJob}
+                </Button>
+              </div>
+            ) : (
+              filteredJobs.map((job) => {
+                const selected = job.job_id === activeJobId
+                return (
+                  <button
+                    key={job.job_id}
+                    type="button"
+                    onClick={() => navigate(`/jobs/${job.job_id}`)}
+                    className={cn(
+                      'flex w-full items-start justify-between gap-2 px-3.5 py-3 text-left transition-colors',
+                      selected ? 'bg-accent/70' : 'hover:bg-muted/35'
+                    )}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-medium text-foreground">{job.title}</div>
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+                        {job.job_id} · {job.source_format.toUpperCase()} → {job.target_lang}
+                      </div>
+                    </div>
+                    <Badge variant="outline" className={cn('shrink-0 text-[10px]', statusBadgeTone(job.status))}>
+                      {job.status}
+                    </Badge>
+                  </button>
+                )
+              })
+            )}
+          </div>
+        </Card>
+
+        {/* Right: Active Job Dashboard */}
+        <div className="space-y-4 lg:col-span-8">
+          {!summary ? (
+            <Card className="flex flex-col items-center justify-center p-12 text-center shadow-card">
+              <Activity className="mb-3 size-8 text-muted-foreground/60" />
+              <p className="text-sm font-medium">{t.mission.noActiveJobTitle}</p>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {isZh ? '点击「新建翻译任务」上传书籍即可开始编译。' : 'Create a new translation job to start compiling a book.'}
+              </p>
+              <Button size="sm" className="mt-4" onClick={() => navigate('/wizard')}>
+                <PlusCircle />
+                {t.nav.newJob}
+              </Button>
+            </Card>
+          ) : (
+            <>
+              <Card className="p-5 shadow-card">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="truncate text-lg font-semibold">{summary.job.title}</h2>
+                      <Badge variant="outline" className={statusBadgeTone(summary.job.status)}>
+                        {summary.job.status}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <button
+                        type="button"
+                        onClick={handleCopyId}
+                        className="inline-flex items-center gap-1 rounded border border-border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] hover:text-foreground"
+                      >
+                        {summary.job.job_id}
+                        {copiedId ? <CheckCheck className="size-3 text-emerald-600" /> : <Copy className="size-3" />}
+                      </button>
+                      <span>
+                        {summary.job.source_format.toUpperCase()} → {summary.job.target_lang} · {summary.job.profile}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      onClick={() => runMutation.mutate(false)}
+                      disabled={runMutation.isPending || summary.job.status === 'running'}
+                    >
+                      <Play />
+                      {isZh ? '运行翻译' : 'Run LLM'}
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => runMutation.mutate(true)}
+                      disabled={runMutation.isPending || summary.job.status === 'running'}
+                    >
+                      Dry-run
+                    </Button>
+                    {summary.job.status === 'running' ? (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => cancelMutation.mutate()}
+                        disabled={cancelMutation.isPending}
+                      >
+                        <Square />
+                        {isZh ? '停止' : 'Cancel'}
+                      </Button>
+                    ) : null}
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="size-8 text-muted-foreground hover:text-destructive"
+                      onClick={() => setConfirmDeleteId(summary.job.job_id)}
+                      title={isZh ? '删除任务' : 'Delete job'}
+                    >
+                      <Trash2 className="size-4" />
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Progress + KPIs */}
+                <div className="mt-4 space-y-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-muted-foreground">
+                      {isZh ? '硬不变量通过进度' : 'Verified Progress'}
+                    </span>
+                    <span className="font-mono font-medium">
+                      {summary.verified_blocks}/{summary.translatable_blocks} ({verifiedPct}%)
+                    </span>
+                  </div>
+                  <Progress value={verifiedPct} className="h-2" />
+                </div>
+
+                <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <MiniMetric
+                    label={isZh ? '工作单元' : 'Work Units'}
+                    value={`${summary.completed_work_units}/${summary.total_work_units}`}
+                  />
+                  <MiniMetric
+                    label={isZh ? '待审校块' : 'Needs Review'}
+                    value={String(summary.needs_review_blocks)}
+                  />
+                  <MiniMetric
+                    label={isZh ? '门禁异常' : 'Gate Issues'}
+                    value={`${summary.open_critical_issues}C / ${summary.open_major_issues}M`}
+                  />
+                  <MiniMetric
+                    label={isZh ? '已生成成品' : 'Deliverables'}
+                    value={String(summary.artifacts.length)}
+                  />
+                </div>
+
+                <div className="mt-4 flex flex-wrap gap-2 border-t border-border/70 pt-4">
+                  <Button variant="secondary" size="sm" asChild>
+                    <Link to={`/jobs/${summary.job.job_id}/review`}>
+                      <SplitSquareVertical />
+                      {t.nav.reviewWorkbench}
+                      <ArrowUpRight />
+                    </Link>
+                  </Button>
+                  <Button variant="secondary" size="sm" asChild>
+                    <Link to={`/jobs/${summary.job.job_id}/quality`}>
+                      <ShieldCheck />
+                      {t.nav.qualityGate}
+                      <ArrowUpRight />
+                    </Link>
+                  </Button>
+                </div>
+              </Card>
+
+              {/* Tabs: Deliverables / Gate Issues / Live Events */}
+              <Tabs defaultValue="deliverables" className="w-full">
+                <TabsList>
+                  <TabsTrigger value="deliverables">
+                    {isZh ? '成品编译与预览' : 'Deliverables'} ({summary.artifacts.length})
+                  </TabsTrigger>
+                  <TabsTrigger value="issues">
+                    {isZh ? '质量门禁告警' : 'Gate Findings'} ({issues.length})
+                  </TabsTrigger>
+                  <TabsTrigger value="events">
+                    {isZh ? '实时事件流' : 'Live Activity'} ({events.length})
+                  </TabsTrigger>
+                </TabsList>
+
+                <TabsContent value="deliverables">
+                  <Card className="shadow-card">
+                    <CardContent className="space-y-4 p-4">
+                      <div className="flex flex-wrap items-end gap-2.5">
+                        <div className="space-y-1">
+                          <span className="text-[11px] text-muted-foreground">
+                            {isZh ? '格式' : 'Format'}
+                          </span>
+                          <Select
+                            value={exportFormat}
+                            onValueChange={(v) => setExportFormat(v as ExportFormat)}
+                          >
+                            <SelectTrigger className="h-8 w-36 text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="pdf">PDF (Typst)</SelectItem>
+                              <SelectItem value="epub">EPUB 3</SelectItem>
+                              <SelectItem value="html">HTML5 Reader</SelectItem>
+                              <SelectItem value="markdown">Markdown</SelectItem>
+                              <SelectItem value="docx">DOCX</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        <div className="space-y-1">
+                          <span className="text-[11px] text-muted-foreground">
+                            {isZh ? '排版' : 'Layout'}
+                          </span>
+                          <Select value={layout} onValueChange={(v) => setLayout(v as LayoutVariant)}>
+                            <SelectTrigger className="h-8 w-40 text-xs">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="single">{isZh ? '单栏出版' : 'Single Column'}</SelectItem>
+                              <SelectItem value="two-col">{isZh ? '双栏学术' : 'Two-Column'}</SelectItem>
+                              <SelectItem value="bilingual">{isZh ? '双语对照' : 'Bilingual'}</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+
+                        <Button
+                          size="sm"
+                          disabled={exportMutation.isPending}
+                          onClick={() =>
+                            exportMutation.mutate(
+                              { export_format: exportFormat, layout },
+                              {
+                                onSuccess: (res) =>
+                                  toast.push(
+                                    isZh
+                                      ? `已导出：${artifactFilename(res.artifact)}`
+                                      : `Exported ${artifactFilename(res.artifact)}`,
+                                    'success'
+                                  ),
+                                onError: (err) => toast.push(err.message, 'error'),
+                              }
+                            )
+                          }
+                        >
+                          <FileOutput />
+                          {exportMutation.isPending
+                            ? isZh
+                              ? '编译中…'
+                              : 'Compiling…'
+                            : isZh
+                              ? '编译导出'
+                              : 'Export'}
+                        </Button>
+                      </div>
+
+                      {summary.artifacts.length === 0 ? (
+                        <p className="text-xs text-muted-foreground">
+                          {isZh ? '尚无导出成品，选择格式与排版后点击「编译导出」。' : 'No deliverables yet.'}
+                        </p>
+                      ) : (
+                        <div className="divide-y divide-border rounded-lg border border-border">
+                          {summary.artifacts.map((art) => (
+                            <div
+                              key={art.artifact_id}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-2 font-medium">
+                                  <Badge variant="secondary" className="font-mono text-[10px] uppercase">
+                                    {art.format}
+                                  </Badge>
+                                  <span>{art.layout_variant}</span>
+                                  <span className="font-mono text-muted-foreground">
+                                    {formatArtifactSize(art.size_bytes)}
+                                  </span>
+                                </div>
+                                <div className="truncate font-mono text-[11px] text-muted-foreground">
+                                  {artifactFilename(art)}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1.5">
+                                {isPreviewableArtifact(art) ? (
+                                  <Button
+                                    variant="outline"
+                                    size="sm"
+                                    className="h-7 text-xs"
+                                    onClick={() => setPreviewItem(art)}
+                                  >
+                                    <Eye />
+                                    {t.quality.previewAction}
+                                  </Button>
+                                ) : null}
+                                <Button
+                                  variant="secondary"
+                                  size="sm"
+                                  className="h-7 text-xs"
+                                  onClick={() =>
+                                    triggerBrowserDownload(
+                                      artifactDownloadUrl(summary.job.job_id, art.artifact_id),
+                                      artifactFilename(art)
+                                    )
+                                  }
+                                >
+                                  <Download />
+                                  {t.quality.downloadAction}
+                                </Button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </CardContent>
+                  </Card>
+                </TabsContent>
+
+                <TabsContent value="issues">
+                  <Card className="p-4 shadow-card">
+                    {issues.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        {isZh ? '所有硬不变量门禁均已通过。' : 'All hard-invariant gates are passing.'}
+                      </p>
+                    ) : (
+                      <ul className="space-y-2 text-xs">
+                        {issues.map((iss) => (
+                          <li
+                            key={iss.id}
+                            className="flex items-start justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2"
+                          >
+                            <div className="flex items-start gap-2">
+                              <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+                              <span>
+                                <strong className="font-mono uppercase">{iss.severity}</strong> ·{' '}
+                                <span className="font-mono">{iss.gate}</span>
+                                {iss.block_id ? ` (${iss.block_id})` : ''}: {iss.message}
+                              </span>
+                            </div>
+                            <Button
+                              variant="link"
+                              size="sm"
+                              className="h-auto p-0 text-xs"
+                              onClick={() => navigate(`/jobs/${summary.job.job_id}/review`)}
+                            >
+                              {isZh ? '去审校' : 'Review'}
+                            </Button>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </Card>
+                </TabsContent>
+
+                <TabsContent value="events">
+                  <Card className="p-4 shadow-card">
+                    {events.length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        {isZh ? '正在监听 SSE 事件流…' : 'Listening to job SSE stream…'}
+                      </p>
+                    ) : (
+                      <div className="max-h-64 space-y-1.5 overflow-y-auto font-mono text-[11px]">
+                        {events.map((ev) => (
+                          <div key={ev.seq} className="flex gap-2 border-b border-border/40 pb-1">
+                            <span className="shrink-0 text-muted-foreground">#{ev.seq}</span>
+                            <span className="shrink-0 font-semibold text-primary">{ev.kind}</span>
+                            <span className="truncate text-muted-foreground">
+                              {JSON.stringify(ev.payload)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </Card>
+                </TabsContent>
+              </Tabs>
+            </>
+          )}
+        </div>
+      </div>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteId)}
+        title={isZh ? '确认删除该任务？' : 'Delete this job?'}
+        body={
+          isZh
+            ? '删除后将移除任务记录、译文块与已生成的成品文件，无法撤销。'
+            : 'This permanently deletes the job, translated blocks, and exported artifacts.'
+        }
+        confirmLabel={isZh ? '删除' : 'Delete'}
+        cancelLabel={t.common.cancel}
+        danger
+        onConfirm={handleConfirmDelete}
+        onCancel={() => setConfirmDeleteId(null)}
+      />
+
+      {previewItem && summary ? (
+        <PreviewDrawer
+          jobId={summary.job.job_id}
+          item={previewItem}
+          onClose={() => setPreviewItem(null)}
+        />
+      ) : null}
+    </div>
+  )
+}
+
+function MiniMetric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="rounded-lg border border-border/70 bg-background/60 px-3 py-2">
+      <div className="text-[11px] text-muted-foreground">{label}</div>
+      <div className="mt-0.5 font-mono text-sm font-semibold text-foreground">{value}</div>
+    </div>
+  )
+}

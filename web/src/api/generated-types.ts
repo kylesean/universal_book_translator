@@ -21,6 +21,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/system/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** System Info */
+        get: operations["system_info_api_system_info_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/auth/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Auth Session */
+        post: operations["create_auth_session_api_auth_session_post"];
+        /** Delete Auth Session */
+        delete: operations["delete_auth_session_api_auth_session_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/system/doctor": {
         parameters: {
             query?: never;
@@ -313,6 +348,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/tm": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Tm */
+        get: operations["list_tm_api_tm_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tm/{tm_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete Tm */
+        delete: operations["delete_tm_api_tm__tm_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -335,6 +404,11 @@ export interface components {
             size_bytes: number;
             /** Created At */
             created_at: string;
+        };
+        /** AuthSessionRequest */
+        AuthSessionRequest: {
+            /** Token */
+            token: string;
         };
         /** BlockEditResult */
         BlockEditResult: {
@@ -759,6 +833,46 @@ export interface components {
             /** Work Unit Status */
             work_unit_status: string;
         };
+        /** SystemInfoResponse */
+        SystemInfoResponse: {
+            /** Version */
+            version: string;
+            /** Auth Enabled */
+            auth_enabled: boolean;
+            /** Data Dir */
+            data_dir: string;
+            /** Model */
+            model: string;
+            /** Api Base */
+            api_base: string;
+            /** Api Key Configured */
+            api_key_configured: boolean;
+            /**
+             * Pdf Parser Default
+             * @enum {string}
+             */
+            pdf_parser_default: "auto" | "pymupdf" | "vlm" | "docling";
+        };
+        /** TmEntry */
+        TmEntry: {
+            /**
+             * Id
+             * @default 0
+             */
+            id: number;
+            /** Source Lang */
+            source_lang: string;
+            /** Target Lang */
+            target_lang: string;
+            /** Source Hash */
+            source_hash: string;
+            /** Source Text */
+            source_text: string;
+            /** Target Text */
+            target_text: string;
+            /** Updated At */
+            updated_at: string;
+        };
         /** UpsertGlossaryRequest */
         UpsertGlossaryRequest: {
             /**
@@ -832,6 +946,79 @@ export interface operations {
                     "application/json": {
                         [key: string]: string;
                     };
+                };
+            };
+        };
+    };
+    system_info_api_system_info_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemInfoResponse"];
+                };
+            };
+        };
+    };
+    create_auth_session_api_auth_session_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AuthSessionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_auth_session_api_auth_session_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
         };
@@ -1356,7 +1543,9 @@ export interface operations {
     };
     download_artifact_api_jobs__job_id__artifacts__artifact_id__get: {
         parameters: {
-            query?: never;
+            query?: {
+                inline?: boolean;
+            };
             header?: never;
             path: {
                 job_id: string;
@@ -1456,6 +1645,71 @@ export interface operations {
             header?: never;
             path: {
                 term_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_tm_api_tm_get: {
+        parameters: {
+            query?: {
+                q?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TmEntry"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_tm_api_tm__tm_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tm_id: number;
             };
             cookie?: never;
         };
