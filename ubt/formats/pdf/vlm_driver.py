@@ -1,8 +1,9 @@
-"""Compact multimodal VLM structured PDF page parser for UBT v2.
+"""Multimodal VLM document page parser for UBT.
 
-Sends a PyMuPDF-rasterized page PNG to any OpenAI-compatible multimodal endpoint
-(local vLLM / llama.cpp / Ollama or opted-in cloud VLM) and returns structured
-Markdown/LaTeX lines with optional grounded bounding boxes.
+Sends a PyMuPDF-rasterized page PNG to any OpenAI-compatible multimodal OCR/VLM
+endpoint (e.g. local ``xiaomi-ocr-0``, ``GLM-OCR``, ``PaddleOCR-VL``, ``olmOCR``,
+or an opted-in cloud VLM) and parses its Markdown/LaTeX/OTSL transcript into
+clean structured lines/blocks.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import base64
 import io
 import json
 import os
+import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -18,7 +20,17 @@ from urllib.parse import urlparse
 import httpx
 from PIL import Image
 
+from ubt.core.text_decode import sanitize_xml_text
+
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+#: Default page-to-Markdown prompt compatible with Xiaomi-OCR-0, GLM-OCR, PaddleOCR-VL, and general VLMs.
+DEFAULT_VLM_PROMPT = "Convert the document to markdown."
+
+_INLINE_PAREN_MATH_RE = re.compile(r"\\\((.+?)\\\)")
+_DISPLAY_BRACKET_MATH_RE = re.compile(r"\\\[([\s\S]+?)\\\]")
+_MD_WRAPPER_RE = re.compile(r"^\s*<(?:md|doc)>\s*([\s\S]*?)\s*</(?:md|doc)>\s*$", re.IGNORECASE)
+_OTSL_CELL_RE = re.compile(r"<(?:fcel|ecel|lcel|ucel|xcel)>")
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,8 +52,162 @@ def _is_loopback_url(url: str) -> bool:
     return host in _LOOPBACK_HOSTS
 
 
+def otsl_to_gfm_table(raw: str) -> str:
+    """Convert an OTSL table block (``<fcel>...<nl>``) to a clean GFM pipe table."""
+    text = raw.strip()
+    text = re.sub(r"</?otsl>", "", text, flags=re.IGNORECASE).strip()
+    raw_rows = [r for r in re.split(r"<nl>", text) if r.strip()]
+    grid: list[list[str]] = []
+    for row in raw_rows:
+        parts = _OTSL_CELL_RE.split(row)
+        # First element before initial cell tag is empty
+        cells = [p.strip().replace("|", "\\|").replace("\n", " ") for p in parts[1:]]
+        if cells:
+            grid.append(cells)
+    if not grid:
+        return ""
+    width = max(len(r) for r in grid)
+    norm = [r + [""] * (width - len(r)) for r in grid]
+    header = "| " + " | ".join(norm[0]) + " |"
+    sep = "| " + " | ".join("---" for _ in range(width)) + " |"
+    body = ["| " + " | ".join(r) + " |" for r in norm[1:]]
+    return "\n".join([header, sep, *body])
+
+
+def parse_vlm_markdown_blocks(content: str) -> list[str]:
+    """Parse raw VLM Markdown/LaTeX/OTSL (or JSON ``{"lines": [...]}``) into logical blocks."""
+    text = sanitize_xml_text(content).strip()
+    if not text:
+        return []
+
+    # Unwrap fenced ```markdown / ```json or <md>...</md> wrappers
+    if text.startswith("```"):
+        fence_lines = text.splitlines()
+        if len(fence_lines) >= 2 and fence_lines[-1].strip().startswith("```"):
+            text = "\n".join(fence_lines[1:-1]).strip()
+    m_wrap = _MD_WRAPPER_RE.match(text)
+    if m_wrap:
+        text = m_wrap.group(1).strip()
+
+    # Support VLMs returning {"lines": [...]} JSON; fail closed on malformed JSON instead of
+    # leaking broken JSON syntax into translated prose.
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"VLM returned malformed JSON transcript: {exc}") from exc
+        if isinstance(obj, dict) and isinstance(obj.get("lines"), list):
+            return [
+                _normalize_math_delimiters(str(x).strip())
+                for x in obj["lines"]
+                if isinstance(x, str) and str(x).strip()
+            ]
+        raise ValueError("VLM JSON transcript missing 'lines' array")
+
+    # Normalize LaTeX delimiters: \[...\] -> $$...$$ and \(...\) -> $...$
+    text = _normalize_math_delimiters(text)
+
+    blocks: list[str] = []
+    lines = text.splitlines()
+    i = 0
+    n = len(lines)
+
+    while i < n:
+        ln = lines[i].strip()
+        if not ln:
+            i += 1
+            continue
+
+        # Multi-line display math $$ ... $$
+        if ln.startswith("$$"):
+            if ln.endswith("$$") and len(ln) > 4:
+                blocks.append(ln)
+                i += 1
+                continue
+            buf = [ln]
+            i += 1
+            while i < n:
+                cur = lines[i].strip()
+                buf.append(cur)
+                i += 1
+                if cur.endswith("$$"):
+                    break
+            blocks.append("\n".join(buf))
+            continue
+
+        # OTSL table block
+        if "<fcel>" in ln or "<otsl>" in ln.lower():
+            buf = [ln]
+            i += 1
+            while i < n and (
+                "<fcel>" in lines[i]
+                or "<ecel>" in lines[i]
+                or "<nl>" in lines[i]
+                or "</otsl>" in lines[i].lower()
+            ):
+                buf.append(lines[i].strip())
+                i += 1
+            gfm = otsl_to_gfm_table("\n".join(buf))
+            if gfm:
+                blocks.append(gfm)
+            continue
+
+        # Multi-line GFM pipe table
+        if ln.startswith("|") and ln.count("|") >= 2:
+            buf = [ln]
+            i += 1
+            while i < n and lines[i].strip().startswith("|") and lines[i].count("|") >= 2:
+                buf.append(lines[i].strip())
+                i += 1
+            blocks.append("\n".join(buf))
+            continue
+
+        # Headings or Markdown image placeholders stand alone
+        if ln.startswith("#") or ln.startswith("!["):
+            blocks.append(ln)
+            i += 1
+            continue
+
+        # Fenced code block
+        if ln.startswith("```"):
+            buf = [ln]
+            i += 1
+            while i < n:
+                buf.append(lines[i])
+                if lines[i].strip().startswith("```"):
+                    i += 1
+                    break
+                i += 1
+            blocks.append("\n".join(buf))
+            continue
+
+        # Regular paragraph / list run until blank line or block opener
+        buf = [ln]
+        i += 1
+        while i < n:
+            nxt = lines[i].strip()
+            if (
+                not nxt
+                or nxt.startswith(("#", "![", "$$", "|", "```"))
+                or "<fcel>" in nxt
+                or "<otsl>" in nxt.lower()
+            ):
+                break
+            buf.append(nxt)
+            i += 1
+        blocks.append(" ".join(buf))
+
+    return blocks
+
+
+def _normalize_math_delimiters(text: str) -> str:
+    text = _DISPLAY_BRACKET_MATH_RE.sub(lambda m: f"\n$$\n{m.group(1).strip()}\n$$\n", text)
+    text = _INLINE_PAREN_MATH_RE.sub(lambda m: f"${m.group(1).strip()}$", text)
+    return text
+
+
 class StructuredVlmDriver:
-    """OpenAI-compatible vision driver returning structured Markdown/LaTeX page transcripts."""
+    """OpenAI-compatible vision driver returning clean Markdown/LaTeX/OTSL page transcripts."""
 
     def __init__(
         self,
@@ -49,14 +215,16 @@ class StructuredVlmDriver:
         endpoint: str | None = None,
         api_key: str | None = None,
         model: str | None = None,
+        prompt: str | None = None,
         allow_remote_upload: bool = False,
         timeout_s: float = 120.0,
     ) -> None:
         self.endpoint = (
-            endpoint or os.environ.get("UBT_VLM_ENDPOINT") or "http://127.0.0.1:8000/v1"
+            endpoint or os.environ.get("UBT_VLM_ENDPOINT") or "http://127.0.0.1:9090/v1"
         ).rstrip("/")
-        self.api_key = api_key or os.environ.get("UBT_VLM_API_KEY") or ""
-        self.model = model or os.environ.get("UBT_VLM_MODEL") or "auto"
+        self.api_key = api_key if api_key is not None else (os.environ.get("UBT_VLM_API_KEY") or "")
+        self.model = model or os.environ.get("UBT_VLM_MODEL") or "xiaomi-ocr-0"
+        self.prompt = prompt or os.environ.get("UBT_VLM_PROMPT") or DEFAULT_VLM_PROMPT
         self.allow_remote_upload = allow_remote_upload or (
             os.environ.get("UBT_ALLOW_PAGE_UPLOAD", "").strip().lower() in {"1", "true", "yes"}
         )
@@ -83,27 +251,19 @@ class StructuredVlmDriver:
         payload: dict[str, Any] = {
             "model": self.model,
             "temperature": 0.0,
+            "max_tokens": 4096,
             "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        "Extract this book page into clean reading-order Markdown. "
-                        "Use # / ## headings, $$...$$ for display math, $...$ for inline math, "
-                        "and GFM pipe tables for tables. Output ONLY valid JSON: "
-                        '{"lines": ["..."]}.'
-                    ),
-                },
                 {
                     "role": "user",
                     "content": [
                         {
                             "type": "image_url",
                             "image_url": {"url": f"data:image/png;base64,{b64}"},
-                        }
+                        },
+                        {"type": "text", "text": self.prompt},
                     ],
                 },
             ],
-            "response_format": {"type": "json_object"},
         }
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -117,27 +277,19 @@ class StructuredVlmDriver:
         choice = data["choices"][0]
         truncated = str(choice.get("finish_reason") or "") == "length"
         raw_content = str(choice["message"]["content"] or "").strip()
-        parsed_lines = _parse_lines_payload(raw_content)
+        parsed_blocks = parse_vlm_markdown_blocks(raw_content)
         return PageTranscript(
-            lines=tuple(VlmLine(text=ln) for ln in parsed_lines if ln.strip()),
+            lines=tuple(VlmLine(text=blk) for blk in parsed_blocks if blk.strip()),
             engine=f"vlm:{self.model}",
             truncated=truncated,
         )
 
 
-def _parse_lines_payload(content: str) -> list[str]:
-    text = content.strip()
-    if text.startswith("```"):
-        lines = text.splitlines()
-        if len(lines) >= 2 and lines[-1].strip().startswith("```"):
-            text = "\n".join(lines[1:-1]).strip()
-    try:
-        obj = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"VLM returned malformed JSON transcript: {exc}") from exc
-    if not isinstance(obj, dict) or not isinstance(obj.get("lines"), list):
-        raise ValueError("VLM JSON transcript missing 'lines' array")
-    return [str(x) for x in obj["lines"] if isinstance(x, str)]
-
-
-__all__ = ["PageTranscript", "StructuredVlmDriver", "VlmLine"]
+__all__ = [
+    "DEFAULT_VLM_PROMPT",
+    "PageTranscript",
+    "StructuredVlmDriver",
+    "VlmLine",
+    "otsl_to_gfm_table",
+    "parse_vlm_markdown_blocks",
+]

@@ -280,11 +280,13 @@ def check_completeness_and_language(
                 )
             )
 
-    # Length sanity guard: catches severe truncation or runaway repetition
+    # Length sanity guard: catches severe truncation, runaway repetition, or batch copy-paste
     if len(src) >= 60:
         ratio = len(trg) / max(1, len(src))
-        # CJK naturally compresses Latin ~0.35-0.75x; flag extreme collapse (<0.12) or explosion (>4.5)
-        if ratio < 0.12 or ratio > 4.5:
+        lang_base = target_lang.strip().lower().split("-")[0].split("_")[0]
+        # CJK naturally compresses Latin ~0.30-0.75x; >2.5x on >=80 chars signals batch duplication
+        max_ratio = 2.5 if (lang_base in {"zh", "ja", "ko"} and len(src) >= 80) else 4.5
+        if ratio < 0.12 or ratio > max_ratio:
             findings.append(
                 GateFinding(
                     gate="completeness_and_language",

@@ -31,6 +31,9 @@ class Settings(BaseSettings):
     work_unit_max_chars: int = Field(default=3500, ge=200, le=20000)
     max_repair_rounds: int = Field(default=2, ge=0, le=5)
     pdf_parser: PdfParserMode = "auto"
+    vlm_endpoint: str | None = None
+    vlm_model: str | None = None
+    vlm_api_key: SecretStr | None = None
     request_timeout_s: float = Field(default=120.0, ge=5.0, le=600.0)
 
     # API server security defaults (loopback-only unless explicit token is configured)

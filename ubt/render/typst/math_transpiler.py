@@ -145,6 +145,10 @@ _TYPST_MATH_WORDS = frozenset(_LATEX_CMD_MAP.values()) | {
     "dot",
     "ddot",
     "diaer",
+    "stretch",
+    "quad",
+    "arrow.r",
+    "arrow.l",
 }
 # Word runs for the upright-label quoter. Dotted Typst identifiers
 # (plus.minus, lt.eq, lt.double from the map above) must match as ONE
@@ -525,6 +529,14 @@ def typstify_math(body: str) -> str | None:
     if body.startswith(("^", "_")):
         body = '""' + body
 
+    # Equation tags (\tag{2}) -> upright spaced tag via \text{(2)}
+    body = re.sub(r"\\tag\{([^{}]*)\}", r" quad \\text{(\1)}", body)
+    # Extensible arrows (\xrightarrow{f} -> stretch(arrow.r)^(f))
+    body = re.sub(r"\\xrightarrow(?:\[[^\]]*\])?\{([^{}]*)\}", r" stretch(arrow.r)^(\1) ", body)
+    body = re.sub(r"\\xleftarrow(?:\[[^\]]*\])?\{([^{}]*)\}", r" stretch(arrow.l)^(\1) ", body)
+    # Display-math explicit line breaks `\\` (not followed by a command letter) -> placeholder
+    body = re.sub(r"\\\\(?![A-Za-z])", " \x03 ", body)
+
     # LaTeX explicit spacing and delimiter sizing modifiers
     body = _LATEX_SPACES_RE.sub(" ", body)
     body = _LATEX_DELIM_SIZE_RE.sub("", body)
@@ -698,7 +710,8 @@ def typstify_math(body: str) -> str | None:
     # another script operator or by end-of-body is broken. Attach an empty
     # string, the same spelling the leading-script guard above uses, which Typst
     # accepts in every position.
-    return _DANGLING_SCRIPT_RE.sub(r'\1""', res)
+    res = _DANGLING_SCRIPT_RE.sub(r'\1""', res)
+    return res.replace("\x03", "\\")
 
 
 #: A subscript/superscript with nothing to attach to (see the call site).

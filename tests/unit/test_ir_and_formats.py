@@ -283,3 +283,89 @@ def test_json_escaped_latex_and_xml_control_chars_never_break_exports(tmp_path: 
         )
         assert out_pdf.exists()
         assert out_pdf.stat().st_size > 1000
+
+
+def test_vlm_markdown_otsl_and_vector_figure_cropper(tmp_path: Path) -> None:
+    """Verify VLM Markdown/OTSL parsing, vector figure cropping, and Typst single-col + math polish."""
+    from ubt.formats.pdf.figure_cropper import extract_page_visual_regions
+    from ubt.formats.pdf.vlm_driver import otsl_to_gfm_table, parse_vlm_markdown_blocks
+    from ubt.ir import PageGeometry
+    from ubt.render.typst.markup import render_typst_prose
+    from ubt.render.typst.math_transpiler import typstify_math
+
+    # 1. VLM Markdown + OTSL + LaTeX delimiter normalization
+    raw_vlm = (
+        "# Paper Title\n\n"
+        "Inline math \\( R = 32 \\) and **bold** text.\n\n"
+        "![FIGURE 1: Architecture](image)\n\n"
+        "$$\n"
+        "h' = h_R + \\omega(h_R - h_1) \\tag{2}\n"
+        "$$\n\n"
+        "<otsl><fcel>Model<fcel>Score<nl><fcel>LoopCD<fcel>73.3<nl></otsl>\n"
+    )
+    parsed = parse_vlm_markdown_blocks(raw_vlm)
+    assert parsed[0] == "# Paper Title"
+    assert "$R = 32$" in parsed[1]
+    assert parsed[2].startswith("![FIGURE 1")
+    assert parsed[3].startswith("$$")
+    assert "| Model | Score |" in parsed[4]
+    assert "| LoopCD | 73.3 |" in otsl_to_gfm_table(
+        "<fcel>Model<fcel>Score<nl><fcel>LoopCD<fcel>73.3<nl>"
+    )
+
+    # 2. Math transpiler polish: \tag, \xrightarrow, and multiline \\
+    eq_arrow = typstify_math(r"h_0 \xrightarrow{f} h_1 \tag{1}")
+    assert eq_arrow is not None
+    assert "stretch(arrow.r)^(f)" in eq_arrow
+    assert "quad (1)" in eq_arrow
+    eq_multi = typstify_math(r"a = 1 \\ b = 2 \tag{3}")
+    assert eq_multi is not None
+    assert "\\" in eq_multi
+
+    # 3. Markdown bold/italic rendering in Typst prose
+    prose_typ = render_typst_prose("**LoopCD-Hidden** uses *prelude* and $h_R$.")
+    assert "#strong[LoopCD-Hidden]" in prose_typ
+    assert "#emph[prelude]" in prose_typ
+    assert "$h_R$" in prose_typ
+
+    # 4. Vector figure clustering + cropping on synthetic diagram PDF & single-col layout respected
+    pdf_path = tmp_path / "vector_fig.pdf"
+    with pymupdf.open() as pdf:
+        pg = pdf.new_page(width=612, height=792)
+        pg.insert_text(
+            (72, 70), "Introduction paragraph explaining the diagram below.", fontsize=11
+        )
+        shape = pg.new_shape()
+        for idx in range(10):
+            x = 80 + idx * 42
+            shape.draw_rect(pymupdf.Rect(x, 140, x + 32, 260))
+        shape.finish(color=(0, 0, 0), fill=(0.85, 0.9, 0.95))
+        shape.commit()
+        pg.insert_text((100, 200), "NodeA", fontsize=9)
+        pg.insert_text((72, 340), "Following paragraph after the diagram.", fontsize=11)
+        pdf.save(str(pdf_path))
+
+    blobs = BlobStore(tmp_path / "vec_blobs")
+    with pymupdf.open(str(pdf_path)) as pdf:
+        regions = extract_page_visual_regions(pdf[0], blobs)
+    assert len(regions) == 1
+    assert regions[0].kind == "figure"
+    assert blobs.exists(regions[0].asset)
+
+    parsed_pdf = PdfCodec(parser="pymupdf").parse(pdf_path, blobs)
+    assert any(b.kind == "figure" for b in parsed_pdf.blocks)
+    # Interior diagram label "NodeA" must NOT leak into prose paragraphs
+    assert not any(b.source_text.strip() == "NodeA" for b in parsed_pdf.blocks)
+
+    # Compiler must respect options.layout="single" even if page_geometry reports columns=2
+    two_col_doc = parsed_pdf.model_copy(
+        update={"page_geometry": PageGeometry(width_mm=210.0, height_mm=297.0, columns=2)}
+    )
+    typ_single = build_typst_source(
+        two_col_doc,
+        {},
+        blobs,
+        tmp_path / "single_build",
+        ExportOptions(target_lang="zh", layout="single"),
+    )
+    assert "columns: 1" in typ_single

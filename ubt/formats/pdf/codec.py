@@ -1,14 +1,18 @@
-"""UBT v2 PDF FormatCodec: three-tier semantic PdfParser + Typst publication export.
+"""UBT PDF FormatCodec: three-tier semantic PdfParser + Typst publication export.
 
 Zero in-place PDF stream patching. Every PDF is parsed into the immutable
-Document AST (+ cropped figures in :class:`BlobStore`) via one of three
-pluggable parsers:
+Document AST (+ lossless high-DPI cropped figures in :class:`BlobStore`) via
+one of three pluggable parsers:
 
-- ``pymupdf``: fast native digital text + figure cropper (zero extra deps)
-- ``vlm``: PyMuPDF page rasterizer + multimodal VLM structured parser
+- ``pymupdf``: fast native digital text + vector/raster figure cluster cropper
+  + header/footer/rotated-watermark filtering (zero extra deps)
+- ``vlm``: PyMuPDF page rasterizer + OpenAI-compatible OCR/document VLM
+  (e.g. ``xiaomi-ocr-0``, ``GLM-OCR``, ``PaddleOCR-VL``, ``olmOCR``) paired
+  with PyMuPDF lossless 200 DPI vector figure cropping
 - ``docling``: optional offline neural layout/OCR parser (``[scan]`` extra)
-- ``auto``: inspects text coverage & routes digital PDFs to ``pymupdf`` and
-  scanned PDFs to ``docling`` (if installed) or ``vlm``.
+  with 200 DPI ``PictureItem`` cropping
+- ``auto``: routes scanned PDFs to ``docling`` (if installed) or ``vlm``, and
+  digital PDFs to ``pymupdf`` (or ``vlm`` when explicitly configured).
 
 Export always compiles cleanly via :func:`ubt.render.typst.compiler.compile_document_to_pdf`.
 """
@@ -25,6 +29,11 @@ from typing import Any
 import pymupdf
 
 from ubt.core.exceptions import DocumentParseError, OptionalDependencyError
+from ubt.formats.pdf.figure_cropper import (
+    CroppedRegion,
+    bbox_inside_any_region,
+    extract_page_visual_regions,
+)
 from ubt.formats.protocol import (
     ExportOptions,
     PdfParserMode,
@@ -53,16 +62,20 @@ from ubt.render.typst.compiler import compile_document_to_pdf
 logger = logging.getLogger(__name__)
 
 _MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
+_MD_IMAGE_RE = re.compile(r"^!\[(.*?)\]\((.*?)\)\s*$")
 _MD_LIST_UL_RE = re.compile(r"^[-*+]\s+(.+)$")
 _MD_LIST_OL_RE = re.compile(r"^\d+[.)]\s+(.+)$")
 _DISPLAY_MATH_RE = re.compile(r"^\$\$[\s\S]+\$\$$|^\\\[[\s\S]+\\\]$")
 _SECTION_HEADING_RE = re.compile(
     r"^(?:chapter\s+\d+|section\s+\d+|\d+(?:\.\d+)*\.?\s+\S)", re.IGNORECASE
 )
+_FIGURE_CAPTION_RE = re.compile(r"^(?:fig(?:ure)?\.?\s+[A-Za-z0-9]+)\b", re.IGNORECASE)
+_PAGE_NUMBER_RE = re.compile(r"^(?:[-–—]\s*)?\d{1,4}(?:\s*[-–—])?$")
+_HYPHEN_BREAK_RE = re.compile(r"([A-Za-z])[\-\u2010]\s+([a-z])")
 
 
 class PdfCodec:
-    """Single canonical v2 PDF FormatCodec (parse via PyMuPDF/VLM/Docling, export via Typst)."""
+    """Single canonical PDF FormatCodec (parse via PyMuPDF/VLM/Docling, export via Typst)."""
 
     format_name: SourceFormat = "pdf"
     suffixes: frozenset[str] = frozenset({".pdf"})
@@ -158,21 +171,50 @@ class PdfCodec:
 
         with pymupdf.open(str(path)) as doc:
             _authenticate_or_raise(doc, path, pdf_password)
-            # Estimate dominant body font size across selected pages for heading detection.
             body_font = _estimate_body_font_size(doc, selected)
 
             for pno in selected:
                 page = doc[pno - 1]
                 crop = page.cropbox
-                page_h = float(page.rect.height)
-                page_w = float(crop.width) if float(crop.width) > 0 else float(page.rect.width)
-                text_dict = page.get_text("dict", clip=crop)
-                raw_blocks = _sort_pdf_blocks_reading_order(
-                    text_dict.get("blocks", ()), page_width=page_w
-                )
+                page_h = abs(float(crop.height)) or float(page.rect.height)
+                page_w = abs(float(crop.width)) or float(page.rect.width)
+                crop_y0 = float(crop.y0)
 
-                for raw in raw_blocks:
-                    btype = raw.get("type")
+                # 1. Detect & crop coherent vector/raster figures and visual tables at 200 DPI
+                visual_regions = extract_page_visual_regions(page, blob_store, include_tables=True)
+
+                # 2. Extract horizontal non-margin prose blocks outside visual regions
+                text_dict = page.get_text("dict", clip=crop)
+                page_items: list[dict[str, Any]] = []
+
+                for reg in visual_regions:
+                    page_items.append(
+                        {
+                            "type": -1,  # synthetic cropped visual figure/table
+                            "bbox": reg.bbox_top_left,
+                            "_region": reg,
+                        }
+                    )
+
+                for raw in text_dict.get("blocks", ()):
+                    if raw.get("type") != 0:
+                        continue
+                    bb = raw.get("bbox", (0.0, 0.0, 0.0, 0.0))
+                    bb_tuple = (float(bb[0]), float(bb[1]), float(bb[2]), float(bb[3]))
+                    if _is_rotated_text_block(raw):
+                        continue
+                    if bbox_inside_any_region(bb_tuple, visual_regions):
+                        continue
+                    text = _extract_raw_block_text(raw)
+                    if not text:
+                        continue
+                    if _is_running_header_or_footer(text, bb_tuple, crop_y0=crop_y0, page_h=page_h):
+                        continue
+                    page_items.append(raw)
+
+                sorted_items = _sort_pdf_blocks_reading_order(page_items, page_width=page_w)
+
+                for raw in sorted_items:
                     bb = raw.get("bbox", (0.0, 0.0, 0.0, 0.0))
                     anchor = SourceAnchor(
                         page=pno,
@@ -184,35 +226,21 @@ class PdfCodec:
                         ),
                         source_file=path.name,
                     )
-                    if btype == 1:
-                        # Embedded raster image -> ingest directly into BlobStore
-                        img_bytes = raw.get("image")
-                        img_ext = str(raw.get("ext") or "png")
-                        if isinstance(img_bytes, (bytes, bytearray)) and img_bytes:
-                            try:
-                                ref = blob_store.put_bytes(
-                                    bytes(img_bytes),
-                                    ext=img_ext,
-                                    width_px=int(raw.get("width") or 0) or None,
-                                    height_px=int(raw.get("height") or 0) or None,
-                                )
-                                blocks.append(
-                                    Block(
-                                        block_id=f"b{order:05d}",
-                                        section_id=current_sec,
-                                        order=order,
-                                        payload=FigurePayload(asset=ref),
-                                        translatable=False,
-                                        anchor=anchor,
-                                    )
-                                )
-                                order += 1
-                            except ValueError:
-                                pass
+                    if raw.get("type") == -1:
+                        cropped: CroppedRegion = raw["_region"]
+                        blocks.append(
+                            Block(
+                                block_id=f"b{order:05d}",
+                                section_id=current_sec,
+                                order=order,
+                                payload=FigurePayload(asset=cropped.asset, caption=cropped.caption),
+                                translatable=False,
+                                anchor=anchor,
+                            )
+                        )
+                        order += 1
                         continue
 
-                    if btype != 0:
-                        continue
                     lines_text: list[str] = []
                     sizes: list[float] = []
                     bold_chars = 0
@@ -232,7 +260,7 @@ class PdfCodec:
                             total_chars += len(st)
                             if int(sp.get("flags", 0)) & 16:
                                 bold_chars += len(st)
-                    text = " ".join(lines_text).strip()
+                    text = _dehyphenate(" ".join(lines_text).strip())
                     if not text:
                         continue
                     avg_size = sum(sizes) / len(sizes) if sizes else body_font
@@ -310,16 +338,22 @@ class PdfCodec:
             _authenticate_or_raise(doc, path, pdf_password)
             for pno in selected:
                 page = doc[pno - 1]
+                page_h = float(page.rect.height)
+                # Hybrid: crop lossless 200 DPI vector/raster figures via PyMuPDF
+                page_figures = extract_page_visual_regions(page, blob_store, include_tables=False)
+                fig_cursor = 0
+
                 pix = page.get_pixmap(dpi=self._vlm_dpi, alpha=False)
                 img = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
                 transcript = driver.recognize(
                     img,
-                    (float(page.rect.width), float(page.rect.height)),
+                    (float(page.rect.width), page_h),
                     scale,
                     int(page.rotation) % 360,
                 )
                 if getattr(transcript, "truncated", False):
                     logger.warning("VLM transcript truncated on page %d of %s", pno, path.name)
+
                 for line in transcript.lines:
                     txt = line.text.strip()
                     if not txt:
@@ -329,6 +363,75 @@ class PdfCodec:
                         bbox=line.measured_box,
                         source_file=path.name,
                     )
+
+                    # Match Markdown image placeholder emitted by VLM (`![FIGURE 2: ...](image)`)
+                    img_m = _MD_IMAGE_RE.match(txt)
+                    if img_m:
+                        caption = img_m.group(1).strip()
+                        if fig_cursor < len(page_figures):
+                            reg = page_figures[fig_cursor]
+                            fig_cursor += 1
+                            blocks.append(
+                                Block(
+                                    block_id=f"b{order:05d}",
+                                    section_id=current_sec,
+                                    order=order,
+                                    payload=FigurePayload(asset=reg.asset, caption=caption),
+                                    translatable=bool(caption),
+                                    anchor=SourceAnchor(
+                                        page=pno,
+                                        bbox=(
+                                            reg.bbox_top_left[0],
+                                            page_h - reg.bbox_top_left[3],
+                                            reg.bbox_top_left[2],
+                                            page_h - reg.bbox_top_left[1],
+                                        ),
+                                        source_file=path.name,
+                                    ),
+                                )
+                            )
+                            order += 1
+                        elif caption:
+                            blocks.append(
+                                Block(
+                                    block_id=f"b{order:05d}",
+                                    section_id=current_sec,
+                                    order=order,
+                                    payload=ParagraphPayload(text=caption),
+                                    translatable=True,
+                                    anchor=anchor,
+                                )
+                            )
+                            order += 1
+                        continue
+
+                    # If VLM emitted a bare `FIGURE N ...` caption without `![](image)`,
+                    # place the corresponding cropped figure directly before its caption!
+                    if _FIGURE_CAPTION_RE.match(txt) and fig_cursor < len(page_figures):
+                        reg = page_figures[fig_cursor]
+                        fig_cursor += 1
+                        blocks.append(
+                            Block(
+                                block_id=f"b{order:05d}",
+                                section_id=current_sec,
+                                order=order,
+                                payload=FigurePayload(asset=reg.asset, caption=txt),
+                                translatable=True,
+                                anchor=SourceAnchor(
+                                    page=pno,
+                                    bbox=(
+                                        reg.bbox_top_left[0],
+                                        page_h - reg.bbox_top_left[3],
+                                        reg.bbox_top_left[2],
+                                        page_h - reg.bbox_top_left[1],
+                                    ),
+                                    source_file=path.name,
+                                ),
+                            )
+                        )
+                        order += 1
+                        continue
+
                     payload = _classify_vlm_markdown_line(txt)
                     if isinstance(payload, HeadingPayload) and payload.level <= 2:
                         current_sec = f"sec_{len(sections) + 1:04d}"
@@ -353,7 +456,31 @@ class PdfCodec:
                     )
                     order += 1
 
-        del blob_store
+                # Attach any remaining unplaced figures on this page so no illustration is lost
+                while fig_cursor < len(page_figures):
+                    reg = page_figures[fig_cursor]
+                    fig_cursor += 1
+                    blocks.append(
+                        Block(
+                            block_id=f"b{order:05d}",
+                            section_id=current_sec,
+                            order=order,
+                            payload=FigurePayload(asset=reg.asset, caption=reg.caption),
+                            translatable=False,
+                            anchor=SourceAnchor(
+                                page=pno,
+                                bbox=(
+                                    reg.bbox_top_left[0],
+                                    page_h - reg.bbox_top_left[3],
+                                    reg.bbox_top_left[2],
+                                    page_h - reg.bbox_top_left[1],
+                                ),
+                                source_file=path.name,
+                            ),
+                        )
+                    )
+                    order += 1
+
         if not sections:
             sections.append(Section(section_id="sec_0000", title=title, level=1, order=0))
         return Document(
@@ -400,6 +527,20 @@ class PdfCodec:
 
             converter = DocumentConverter()
             conv = converter.convert(str(input_pdf))
+
+            # Prefer structured Docling item iteration (preserves PictureItem crops + Tables + Formulas)
+            if hasattr(conv.document, "iterate_items"):
+                return self._build_doc_from_docling_items(
+                    conv.document,
+                    input_pdf=input_pdf,
+                    doc_id=doc_id,
+                    sha=sha,
+                    title=title,
+                    page_geometry=page_geometry,
+                    blob_store=blob_store,
+                    source_name=path.name,
+                )
+
             md_text = conv.document.export_to_markdown()
             tmp_md = work_dir / "docling.md"
             tmp_md.write_text(md_text, encoding="utf-8")
@@ -413,6 +554,156 @@ class PdfCodec:
             source_sha256=sha,
             sections=parsed.sections,
             blocks=parsed.blocks,
+            page_geometry=page_geometry,
+        )
+
+    def _build_doc_from_docling_items(
+        self,
+        dl_doc: Any,
+        *,
+        input_pdf: Path,
+        doc_id: str,
+        sha: str,
+        title: str,
+        page_geometry: PageGeometry | None,
+        blob_store: BlobStore,
+        source_name: str,
+    ) -> Document:
+        sections: list[Section] = []
+        blocks: list[Block] = []
+        order = 0
+        current_sec = "sec_0000"
+
+        with pymupdf.open(str(input_pdf)) as pdf:
+            for item, level in dl_doc.iterate_items():
+                label = str(getattr(item, "label", "") or "").lower()
+                if "header" in label or "footer" in label:
+                    continue
+                prov_list = getattr(item, "prov", None) or ()
+                pno = int(getattr(prov_list[0], "page_no", 1)) if prov_list else 1
+                bbox_obj = getattr(prov_list[0], "bbox", None) if prov_list else None
+                anchor = SourceAnchor(page=pno, source_file=source_name)
+
+                if "picture" in label or "figure" in label:
+                    if bbox_obj is not None and 1 <= pno <= len(pdf):
+                        page = pdf[pno - 1]
+                        page_h = float(page.rect.height)
+                        tl_box = (
+                            bbox_obj.to_top_left_origin(page_h)
+                            if hasattr(bbox_obj, "to_top_left_origin")
+                            else bbox_obj
+                        )
+                        clip = pymupdf.Rect(
+                            max(0.0, float(tl_box.l) - 1.0),
+                            max(0.0, float(tl_box.t) - 1.0),
+                            min(float(page.rect.width), float(tl_box.r) + 1.0),
+                            min(page_h, float(tl_box.b) + 1.0),
+                        )
+                        if clip.width >= 20.0 and clip.height >= 20.0:
+                            pix = page.get_pixmap(clip=clip, dpi=200, alpha=False)
+                            try:
+                                ref = blob_store.put_bytes(
+                                    bytes(pix.tobytes("png")),
+                                    ext="png",
+                                    width_px=int(pix.width),
+                                    height_px=int(pix.height),
+                                )
+                                cap = str(getattr(item, "caption_text", lambda _: "")(dl_doc) or "")
+                                blocks.append(
+                                    Block(
+                                        block_id=f"b{order:05d}",
+                                        section_id=current_sec,
+                                        order=order,
+                                        payload=FigurePayload(asset=ref, caption=cap.strip()),
+                                        translatable=bool(cap.strip()),
+                                        anchor=anchor,
+                                    )
+                                )
+                                order += 1
+                            except ValueError:
+                                pass
+                    continue
+
+                if "table" in label and hasattr(item, "export_to_markdown"):
+                    md_tbl = str(item.export_to_markdown(doc=dl_doc) or "").strip()
+                    headers, rows = parse_gfm_table(md_tbl)
+                    if headers or rows:
+                        blocks.append(
+                            Block(
+                                block_id=f"b{order:05d}",
+                                section_id=current_sec,
+                                order=order,
+                                payload=TablePayload(headers=headers, rows=rows),
+                                translatable=True,
+                                anchor=anchor,
+                            )
+                        )
+                        order += 1
+                    continue
+
+                txt = str(getattr(item, "text", "") or "").strip()
+                if not txt:
+                    continue
+                if "formula" in label:
+                    blocks.append(
+                        Block(
+                            block_id=f"b{order:05d}",
+                            section_id=current_sec,
+                            order=order,
+                            payload=FormulaPayload(latex=txt, display=True),
+                            translatable=False,
+                            anchor=anchor,
+                        )
+                    )
+                    order += 1
+                    continue
+
+                if "section_header" in label or "title" in label:
+                    lvl = 1 if "title" in label else max(1, min(6, int(level or 2)))
+                    if lvl <= 2:
+                        current_sec = f"sec_{len(sections) + 1:04d}"
+                        sections.append(
+                            Section(
+                                section_id=current_sec,
+                                title=txt,
+                                level=lvl,
+                                order=len(sections),
+                            )
+                        )
+                    blocks.append(
+                        Block(
+                            block_id=f"b{order:05d}",
+                            section_id=current_sec,
+                            order=order,
+                            payload=HeadingPayload(text=txt, level=lvl),
+                            translatable=True,
+                            anchor=anchor,
+                        )
+                    )
+                    order += 1
+                    continue
+
+                blocks.append(
+                    Block(
+                        block_id=f"b{order:05d}",
+                        section_id=current_sec,
+                        order=order,
+                        payload=ParagraphPayload(text=txt),
+                        translatable=True,
+                        anchor=anchor,
+                    )
+                )
+                order += 1
+
+        if not sections:
+            sections.append(Section(section_id="sec_0000", title=title, level=1, order=0))
+        return Document(
+            doc_id=doc_id,
+            title=title,
+            source_format="pdf",
+            source_sha256=sha,
+            sections=tuple(sections),
+            blocks=tuple(blocks),
             page_geometry=page_geometry,
         )
 
@@ -431,27 +722,84 @@ def _authenticate_or_raise(doc: Any, path: Path, password: str | None) -> None:
     )
 
 
+def _extract_raw_block_text(raw: dict[str, Any]) -> str:
+    parts: list[str] = []
+    for ln in raw.get("lines", ()):
+        s = "".join(str(sp.get("text", "")) for sp in ln.get("spans", ())).strip()
+        if s:
+            parts.append(s)
+    return " ".join(parts).strip()
+
+
+def _is_rotated_text_block(raw: dict[str, Any]) -> bool:
+    """Return True for vertical/sideways margin text (e.g. arXiv sidebar stamps)."""
+    lines = raw.get("lines", ())
+    if not lines:
+        return False
+    rotated = 0
+    for ln in lines:
+        direction = ln.get("dir", (1.0, 0.0))
+        if (
+            isinstance(direction, (tuple, list))
+            and len(direction) >= 2
+            and abs(float(direction[0])) < 0.8
+        ):
+            rotated += 1
+    return rotated * 2 >= len(lines)
+
+
+def _is_running_header_or_footer(
+    text: str,
+    bbox_top_left: tuple[float, float, float, float],
+    *,
+    crop_y0: float,
+    page_h: float,
+) -> bool:
+    """Drop standalone page numbers and narrow running headers/footers in outer margins."""
+    if page_h <= 0:
+        return False
+    rel_y0 = (bbox_top_left[1] - crop_y0) / page_h
+    rel_y1 = (bbox_top_left[3] - crop_y0) / page_h
+    if _PAGE_NUMBER_RE.match(text) and (rel_y0 >= 0.90 or rel_y1 <= 0.08):
+        return True
+    return len(text) <= 90 and (rel_y1 <= 0.065 or rel_y0 >= 0.94)
+
+
+def _dehyphenate(text: str) -> str:
+    return _HYPHEN_BREAK_RE.sub(r"\1\2", text)
+
+
 def _detect_two_column_page(raw_blocks: Any, page_width: float) -> bool:
     if page_width <= 0:
         return False
     mid = page_width / 2.0
-    left = 0
-    right = 0
-    spanning = 0
+    left_prose = 0
+    right_prose = 0
+    spanning_prose = 0
     for b in raw_blocks:
         if b.get("type") != 0:
+            continue
+        if _is_rotated_text_block(b):
+            continue
+        txt = _extract_raw_block_text(b)
+        # Skip single-token labels / numbers so diagram labels never trigger 2-col
+        if len(txt) < 14 or " " not in txt:
             continue
         x0, _y0, x1, _y1 = b.get("bbox", (0.0, 0.0, 0.0, 0.0))
         bw = float(x1) - float(x0)
         if bw <= 0:
             continue
-        if float(x1) <= mid + page_width * 0.04 and bw < page_width * 0.52:
-            left += 1
-        elif float(x0) >= mid - page_width * 0.04 and bw < page_width * 0.52:
-            right += 1
-        elif bw >= page_width * 0.58:
-            spanning += 1
-    return left >= 2 and right >= 2 and (left + right) >= spanning * 2
+        if float(x1) <= mid + page_width * 0.03 and bw < page_width * 0.48:
+            left_prose += 1
+        elif float(x0) >= mid - page_width * 0.03 and bw < page_width * 0.48:
+            right_prose += 1
+        elif bw >= page_width * 0.56:
+            spanning_prose += 1
+    return (
+        left_prose >= 2
+        and right_prose >= 2
+        and (left_prose + right_prose) >= max(4, spanning_prose * 3)
+    )
 
 
 def _sort_pdf_blocks_reading_order(raw_blocks: Any, *, page_width: float) -> list[Any]:
@@ -460,7 +808,7 @@ def _sort_pdf_blocks_reading_order(raw_blocks: Any, *, page_width: float) -> lis
         return sorted(
             items,
             key=lambda b: (
-                round(float(b.get("bbox", (0, 0, 0, 0))[1]) / 12.0),
+                round(float(b.get("bbox", (0, 0, 0, 0))[1]) / 10.0),
                 float(b.get("bbox", (0, 0, 0, 0))[0]),
             ),
         )
@@ -472,7 +820,7 @@ def _sort_pdf_blocks_reading_order(raw_blocks: Any, *, page_width: float) -> lis
     for b in items:
         x0, y0, x1, _y1 = b.get("bbox", (0.0, 0.0, 0.0, 0.0))
         bw = float(x1) - float(x0)
-        if bw >= page_width * 0.58:
+        if bw >= page_width * 0.56:
             if not left_col and not right_col and float(y0) < 220.0:
                 top_span.append(b)
             else:
@@ -563,12 +911,21 @@ def _classify_pdf_block(
 
 def _classify_vlm_markdown_line(
     text: str,
-) -> ParagraphPayload | HeadingPayload | ListPayload | TablePayload | FormulaPayload:
+) -> ParagraphPayload | HeadingPayload | ListPayload | TablePayload | FormulaPayload | CodePayload:
     hm = _MD_HEADING_RE.match(text)
     if hm:
         return HeadingPayload(text=hm.group(2).strip(), level=min(6, len(hm.group(1))))
     if _DISPLAY_MATH_RE.match(text):
         return FormulaPayload(latex=text, display=True)
+    if text.startswith("```") and text.endswith("```"):
+        code_lines = text.splitlines()
+        lang = code_lines[0].lstrip("`").strip()
+        body = "\n".join(code_lines[1:-1])
+        return CodePayload(code=body, language=lang)
+    if text.startswith("|") and "\n|" in text:
+        headers, rows = parse_gfm_table(text)
+        if headers or rows:
+            return TablePayload(headers=headers, rows=rows)
     if text.startswith("|") and text.endswith("|") and text.count("|") >= 3:
         headers, rows = parse_gfm_table(text)
         if headers or rows:

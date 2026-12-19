@@ -294,6 +294,8 @@ def config_show() -> None:
         payload["api_key"] = "***"
     if payload.get("api_token"):
         payload["api_token"] = "***"
+    if payload.get("vlm_api_key"):
+        payload["vlm_api_key"] = "***"
     typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
 
 

@@ -15,6 +15,7 @@ import shutil
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -154,12 +155,28 @@ class TranslationEngine:
         jid = job_id or f"job_{uuid.uuid4().hex[:12]}"
         blobs = self.blob_store(jid)
         parser_mode = pdf_parser or self._settings.pdf_parser
+        vlm_driver: Any | None = None
+        if parser_mode in {"vlm", "auto"} and (
+            self._settings.vlm_endpoint or self._settings.vlm_model
+        ):
+            from ubt.formats.pdf.vlm_driver import StructuredVlmDriver
+
+            vlm_driver = StructuredVlmDriver(
+                endpoint=self._settings.vlm_endpoint,
+                model=self._settings.vlm_model,
+                api_key=(
+                    self._settings.vlm_api_key.get_secret_value()
+                    if self._settings.vlm_api_key
+                    else None
+                ),
+            )
         doc = parse_document(
             src,
             blobs,
             pdf_parser=parser_mode,
             pages=pages,
             pdf_password=pdf_password,
+            vlm_driver=vlm_driver,
         )
         self._store.create_job(
             job_id=jid,

@@ -65,8 +65,6 @@ def build_typst_source(
         w_mm = round(document.page_geometry.width_mm, 1)
         h_mm = round(document.page_geometry.height_mm, 1)
         page_size = f"width: {w_mm}mm, height: {h_mm}mm"
-        if options.layout == "single" and document.page_geometry.columns == 2:
-            columns = 2
     else:
         page_size = 'paper: "a4"'
 
@@ -87,6 +85,7 @@ def build_typst_source(
         "#set heading(numbering: none)",
         "#show heading: it => block(above: 1.2em, below: 0.6em, sticky: true, it)",
         "#show figure: it => block(above: 0.9em, below: 0.9em, breakable: false, it)",
+        "#show figure.caption: it => text(size: 9pt, fill: luma(60))[#it.body]",
         "",
     ]
 

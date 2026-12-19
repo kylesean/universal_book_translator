@@ -172,12 +172,23 @@ export function NewJobWizard() {
     {
       value: 'auto',
       label: isZh
-        ? '自动路由（auto：文本型 PDF 用 PyMuPDF，扫描/复杂页按配置回退）'
-        : 'Auto routing (PyMuPDF / VLM / Docling)',
+        ? '自动路由（auto：纯文本 PDF 用 PyMuPDF + 矢量裁图，扫描页走 Docling/VLM）'
+        : 'Auto routing (PyMuPDF + figure crop / Docling / VLM)',
     },
-    { value: 'pymupdf', label: isZh ? 'PyMuPDF 快速文本解析（推荐 Born-Digital PDF）' : 'PyMuPDF fast semantic extraction' },
-    { value: 'vlm', label: isZh ? '多模态 VLM 视觉结构化解析（复杂双栏/公式/扫描页）' : 'Multimodal VLM structured page parser' },
-    { value: 'docling', label: isZh ? 'Docling 本地离线 OCR 解析（需安装 [scan] 扩展）' : 'Docling offline OCR (requires [scan] extra)' },
+    {
+      value: 'vlm',
+      label: isZh
+        ? 'VLM 视觉解析 + 200 DPI 原图裁剪（学术论文 / 公式 / 表格强烈推荐）'
+        : 'VLM vision parser + 200 DPI figure crops (recommended for academic PDFs)',
+    },
+    {
+      value: 'pymupdf',
+      label: isZh ? 'PyMuPDF 快速解析 + 矢量图裁剪（无 VLM 依赖）' : 'PyMuPDF + vector figure cropper',
+    },
+    {
+      value: 'docling',
+      label: isZh ? 'Docling 本地离线版面解析（需安装 [scan] 扩展）' : 'Docling offline layout parser (requires [scan] extra)',
+    },
   ]
 
   const providerOptions = [

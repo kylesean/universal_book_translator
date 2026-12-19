@@ -74,7 +74,8 @@ def build_cacheable_system_prefix(
         "1. Preserve every inline math expression ($...$), display math ($$...$$), inline code (`...`), citation ([1]), and footnote reference ([^1]) verbatim.",
         "2. Preserve Markdown pipe-table row and column counts exactly.",
         '3. Return ONLY valid JSON matching the schema {"translations": [{"block_id": "...", "text": "..."}]}.',
-        "4. Translate every provided block_id completely with no omissions or commentary.",
+        "4. Translate ONLY items in `blocks` 1-to-1 by exact `block_id` — NEVER translate `preceding_context` (read-only reference) and NEVER shift or copy another block's text into a different `block_id`.",
+        "5. Escape backslashes properly inside JSON strings (e.g. `\\\\text{...}`, `\\\\omega`, `\\\\beta`).",
     ]
     if glossary:
         lines.append("Mandatory glossary (always use exact target term when source term appears):")

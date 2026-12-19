@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import uuid
 from pathlib import Path
+from typing import Any
 
 from ubt.core.exceptions import UnsupportedDocumentFormatError
 from ubt.formats.docx import DocxCodec
@@ -37,11 +38,12 @@ def resolve_format(
     source_path: Path,
     *,
     pdf_parser: PdfParserMode = "auto",
+    vlm_driver: Any | None = None,
 ) -> FormatCodec:
     """Resolve the canonical :class:`FormatCodec` for ``source_path``."""
     suffix = Path(source_path).suffix.lower()
     if suffix == ".pdf":
-        return PdfCodec(parser=pdf_parser)
+        return PdfCodec(parser=pdf_parser, vlm_driver=vlm_driver)
     if suffix == ".epub":
         return EpubCodec()
     if suffix == ".docx":
@@ -78,9 +80,10 @@ def parse_document(
     pdf_parser: PdfParserMode = "auto",
     pages: set[int] | None = None,
     pdf_password: str | None = None,
+    vlm_driver: Any | None = None,
 ) -> Document:
-    """Parse any supported document into the immutable UBT v2 :class:`Document`."""
-    codec = resolve_format(source_path, pdf_parser=pdf_parser)
+    """Parse any supported document into the immutable UBT :class:`Document`."""
+    codec = resolve_format(source_path, pdf_parser=pdf_parser, vlm_driver=vlm_driver)
     return codec.parse(source_path, blob_store, pages=pages, pdf_password=pdf_password)
 
 

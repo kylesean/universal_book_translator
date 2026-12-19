@@ -19,7 +19,7 @@ from ubt.core.text_decode import decode_markup
 from ubt.core.xml_safety import assert_no_doctype, strip_doctype_declarations
 from ubt.engine import Settings, TranslationEngine
 from ubt.formats import DocxCodec, EpubCodec, ExportOptions, export_document, parse_document
-from ubt.formats.pdf.vlm_driver import _parse_lines_payload
+from ubt.formats.pdf.vlm_driver import parse_vlm_markdown_blocks
 from ubt.gates.invariants import (
     check_artifact_integrity,
     check_completeness_and_language,
@@ -241,7 +241,7 @@ def test_b12_b14_b15_typst_fence_probe_blob_svg_two_col_pdf_and_pages_dos(tmp_pa
 
     # B14: Malformed VLM JSON raises ValueError instead of passing raw JSON as prose
     with pytest.raises(ValueError, match="malformed JSON"):
-        _parse_lines_payload("{broken json")
+        parse_vlm_markdown_blocks("{broken json")
 
     # B14: Two-column PDF reading order (left col top->bottom before right col)
     pdf_path = tmp_path / "two_col.pdf"

@@ -15,6 +15,8 @@ _TYPST_SPECIAL_RE = re.compile(r'([\\#*_$@<>`\[\]="\/])')
 _SAFE_LANG_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$")
 _INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$")
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_MD_BOLD_RE = re.compile(r"\*\*([^\n*](?:[^\n]*?[^\n*])?)\*\*")
+_MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^\n*\s](?:[^\n*]*?[^\n*\s])?)\*(?!\*)")
 
 _LANG_MAP: dict[str, str] = {
     "zh": ', lang: "zh", region: "CN"',
@@ -67,8 +69,36 @@ def extract_inline_math_candidates(text: str) -> list[str]:
     return candidates
 
 
+def _render_plain_markdown_segment(text: str) -> str:
+    """Escape Typst metacharacters while preserving Markdown **bold** and *italic*."""
+    out: list[str] = []
+    pos = 0
+    # Handle **bold** first, then *italic* on remaining plain spans
+    for bm in _MD_BOLD_RE.finditer(text):
+        if bm.start() > pos:
+            out.append(_render_italic_segment(text[pos : bm.start()]))
+        out.append(f"#strong[{escape_typst(bm.group(1))}]")
+        pos = bm.end()
+    if pos < len(text):
+        out.append(_render_italic_segment(text[pos:]))
+    return "".join(out)
+
+
+def _render_italic_segment(text: str) -> str:
+    out: list[str] = []
+    pos = 0
+    for im in _MD_ITALIC_RE.finditer(text):
+        if im.start() > pos:
+            out.append(escape_typst(text[pos : im.start()]))
+        out.append(f"#emph[{escape_typst(im.group(1))}]")
+        pos = im.end()
+    if pos < len(text):
+        out.append(escape_typst(text[pos:]))
+    return "".join(out)
+
+
 def render_typst_prose(text: str, *, math_probe: TypstMathProbe | None = None) -> str:
-    """Render prose containing inline ``$...$`` math and inline `` `...` `` code to Typst."""
+    """Render prose containing inline ``$...$`` math, `` `...` `` code, and Markdown emphasis."""
     tokens: list[tuple[int, int, str, str]] = []
     for m in _INLINE_CODE_RE.finditer(text):
         tokens.append((m.start(), m.end(), "code", m.group(1)))
@@ -82,7 +112,7 @@ def render_typst_prose(text: str, *, math_probe: TypstMathProbe | None = None) -
     pos = 0
     for start, end, kind, body in tokens:
         if start > pos:
-            out.append(escape_typst(text[pos:start]))
+            out.append(_render_plain_markdown_segment(text[pos:start]))
         if kind == "code":
             safe = body.replace("`", "'")
             out.append(f"`{safe}`")
@@ -98,7 +128,7 @@ def render_typst_prose(text: str, *, math_probe: TypstMathProbe | None = None) -
             )
         pos = end
     if pos < len(text):
-        out.append(escape_typst(text[pos:]))
+        out.append(_render_plain_markdown_segment(text[pos:]))
     return "".join(out)
 
 
@@ -112,12 +142,13 @@ def render_typst_table(markdown_table: str, *, math_probe: TypstMathProbe | None
     if cols == 0:
         return ""
 
-    # Compute content-proportional column weights (clamped to avoid crushed narrow columns)
-    col_lens = [1] * cols
+    # Compute content-proportional column weights with safe minimum so headers never overlap
+    min_w = 8 if cols >= 6 else 3
+    col_lens = [min_w] * cols
     for row in all_rows:
         for i, cell in enumerate(row):
-            col_lens[i] = max(col_lens[i], min(40, len(cell.strip())))
-    col_spec = ", ".join(f"{max(1, w)}fr" for w in col_lens)
+            col_lens[i] = max(col_lens[i], min(28, len(cell.strip())))
+    col_spec = ", ".join(f"{w}fr" for w in col_lens)
 
     cells_markup: list[str] = []
     if headers:
@@ -135,10 +166,12 @@ def render_typst_table(markdown_table: str, *, math_probe: TypstMathProbe | None
         )
 
     body = "\n".join(cells_markup)
+    font_pt = 7.2 if cols >= 7 else (8.0 if cols >= 5 else 9.0)
+    inset_pt = "3.5pt" if cols >= 7 else "5pt"
     return (
         "#block(breakable: true, above: 0.8em, below: 0.8em)[\n"
-        f"  #set text(size: {9.0 if cols <= 5 else 8.0}pt)\n"
-        f"  #table(columns: ({col_spec}), inset: 5pt, stroke: 0.5pt + luma(190),\n"
+        f"  #set text(size: {font_pt}pt)\n"
+        f"  #table(columns: ({col_spec}), inset: {inset_pt}, stroke: 0.5pt + luma(190),\n"
         f"{body}\n"
         "  )\n"
         "]"
