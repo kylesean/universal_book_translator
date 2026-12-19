@@ -1,0 +1,117 @@
+"""Pure Typst markup lowering helpers for UBT v2 (zero v1 IR dependencies)."""
+
+from __future__ import annotations
+
+import re
+
+from ubt.ir import parse_gfm_table
+from ubt.render.typst.math_transpiler import clean_math_fallback_text, typstify_math
+
+_TYPST_SPECIAL_RE = re.compile(r"([\\#*_$@<>`\[\]])")
+_INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$")
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+
+_LANG_MAP: dict[str, str] = {
+    "zh": ', lang: "zh", region: "CN"',
+    "zh-cn": ', lang: "zh", region: "CN"',
+    "zh-tw": ', lang: "zh", region: "TW"',
+    "ja": ', lang: "ja"',
+    "ko": ', lang: "ko"',
+    "en": ', lang: "en"',
+    "de": ', lang: "de"',
+    "fr": ', lang: "fr"',
+    "es": ', lang: "es"',
+    "ru": ', lang: "ru"',
+    "ar": ', lang: "ar"',
+}
+
+
+def escape_typst(text: str) -> str:
+    """Escape Typst markup metacharacters safely."""
+    return _TYPST_SPECIAL_RE.sub(r"\\\1", text)
+
+
+def typst_lang_arguments(target_lang: str) -> str:
+    """Return leading-comma Typst ``#set text(...)`` language arguments."""
+    key = target_lang.strip().lower().replace("_", "-")
+    if key in _LANG_MAP:
+        return _LANG_MAP[key]
+    base = key.split("-")[0]
+    if base in _LANG_MAP:
+        return _LANG_MAP[base]
+    return f', lang: "{escape_typst(base or "en")}"'
+
+
+def render_typst_prose(text: str) -> str:
+    """Render prose containing inline ``$...$`` math and inline `` `...` `` code to Typst."""
+    tokens: list[tuple[int, int, str, str]] = []
+    for m in _INLINE_CODE_RE.finditer(text):
+        tokens.append((m.start(), m.end(), "code", m.group(1)))
+    for m in _INLINE_MATH_RE.finditer(text):
+        if any(s <= m.start() < e for s, e, _, _ in tokens):
+            continue
+        tokens.append((m.start(), m.end(), "math", m.group(1)))
+    tokens.sort(key=lambda t: t[0])
+
+    out: list[str] = []
+    pos = 0
+    for start, end, kind, body in tokens:
+        if start > pos:
+            out.append(escape_typst(text[pos:start]))
+        if kind == "code":
+            safe = body.replace("`", "'")
+            out.append(f"`{safe}`")
+        else:
+            transpiled = typstify_math(body.strip())
+            out.append(
+                f"${transpiled}$" if transpiled else escape_typst(clean_math_fallback_text(body))
+            )
+        pos = end
+    if pos < len(text):
+        out.append(escape_typst(text[pos:]))
+    return "".join(out)
+
+
+def render_typst_table(markdown_table: str) -> str:
+    """Render a GFM pipe table into a clean publication-grade Typst ``#table``."""
+    headers, rows = parse_gfm_table(markdown_table)
+    all_rows = ([headers] if headers else []) + list(rows)
+    if not all_rows:
+        return ""
+    cols = max(len(r) for r in all_rows)
+    if cols == 0:
+        return ""
+
+    # Compute content-proportional column weights (clamped to avoid crushed narrow columns)
+    col_lens = [1] * cols
+    for row in all_rows:
+        for i, cell in enumerate(row):
+            col_lens[i] = max(col_lens[i], min(40, len(cell.strip())))
+    col_spec = ", ".join(f"{max(1, w)}fr" for w in col_lens)
+
+    cells_markup: list[str] = []
+    if headers:
+        padded = list(headers) + [""] * (cols - len(headers))
+        header_cells = ", ".join(f"[*{render_typst_prose(c)}*]" for c in padded)
+        cells_markup.append(f"  table.header({header_cells}),")
+    for row in rows:
+        padded = list(row) + [""] * (cols - len(row))
+        cells_markup.append("  " + ", ".join(f"[{render_typst_prose(c)}]" for c in padded) + ",")
+
+    body = "\n".join(cells_markup)
+    return (
+        "#block(breakable: true, above: 0.8em, below: 0.8em)[\n"
+        f"  #set text(size: {9.0 if cols <= 5 else 8.0}pt)\n"
+        f"  #table(columns: ({col_spec}), inset: 5pt, stroke: 0.5pt + luma(190),\n"
+        f"{body}\n"
+        "  )\n"
+        "]"
+    )
+
+
+__all__ = [
+    "escape_typst",
+    "render_typst_prose",
+    "render_typst_table",
+    "typst_lang_arguments",
+]

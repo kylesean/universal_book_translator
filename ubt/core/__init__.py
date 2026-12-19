@@ -1,21 +1,15 @@
-"""UBT Core Domain Package."""
+"""Pure leaf utility modules for UBT v2 (zero domain or framework dependencies)."""
 
 from ubt.core.exceptions import (
     DocumentParseError,
-    IntegrityViolationError,
-    JobInterruptedError,
-    LedgerError,
-    ModelProviderError,
-    MTQEEvaluationError,
+    OptionalDependencyError,
     UBTError,
+    UnsupportedDocumentFormatError,
 )
 
 __all__ = [
     "DocumentParseError",
-    "IntegrityViolationError",
-    "JobInterruptedError",
-    "LedgerError",
-    "ModelProviderError",
-    "MTQEEvaluationError",
+    "OptionalDependencyError",
     "UBTError",
+    "UnsupportedDocumentFormatError",
 ]

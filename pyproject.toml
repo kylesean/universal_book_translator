@@ -51,8 +51,8 @@ exclude = [
 
 [project]
 name = "universal-book-translator"
-version = "0.1.0"
-description = "Pre-1.0 self-hosted book translation engine: single IR, ledger-backed multi-stage LLM pipeline, in-place PDF re-typesetting."
+version = "2.0.0"
+description = "UBT v2: Book & long-form document translation compiler — immutable AST, unified WorkUnit protocol (LLM + MCP), hard-invariant gates, Typst publication typesetting."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }
@@ -65,44 +65,16 @@ dependencies = [
     "rich>=13.7.0",
     "fastapi>=0.111.0",
     "uvicorn>=0.30.0",
-    # Unified fast PDF rasterizer + text/geometry extractor (replaces pdf-oxide
-    # and eliminates per-page PDFIUM_LOCK contention in native layout rendering).
+    # Single unified PDF rasterizer + text/geometry extractor (PyMuPDF).
+    # Typst owns all PDF publication typesetting, OpenType shaping, BiDi, and
+    # font subsetting.
     "pymupdf>=1.25.0",
-    "pypdfium2>=4.30.0",
-    "pyahocorasick>=2.1.0",
-    "rapidfuzz>=3.9.0",
     "python-docx>=1.1.0",
     "pillow>=12.3.0",
-    "pikepdf>=10.13.0.post1",
-    "fonttools>=4.50.0",
-    "uharfbuzz>=0.45.0",
-    "python-bidi>=0.6.0",
-    "onnxruntime>=1.20.0",
-    "rapid-layout>=1.2.0",
-    "numpy>=1.26.0",
     "lxml>=5.0.0",
-    "markdown-it-py>=3.0.0",
     "pylatexenc>=2.10",
-    # ``ubt/cli/commands/doctor_deep.py`` imports it at module scope (process
-    # memory/CPU sampling for the deep doctor report), so it is a runtime
-    # dependency and not just a test helper. It was previously reaching the
-    # environment through an unrelated extra, which made `ubt doctor --deep`
-    # and the fast test tier fail on a clean ``uv sync --extra dev``.
-    "psutil>=5.9",
-    # Last-resort charset detection for source files with neither a BOM nor a
-    # declared encoding (GBK/Shift-JIS Markdown, .txt). See
-    # ubt/core/text_decode.py decode_markup; without it those bytes decode to
-    # U+FFFD before any sniffer can look at them.
     "charset-normalizer>=3.3.0",
-    "jieba>=0.42.1",
-    # Hardened XML parsing for every untrusted document we read (TMX imports,
-    # EPUB/DOCX/XLIFF): stdlib ``xml.etree`` on CPython 3.12 already refuses
-    # external entities and caps entity amplification, but that is a *default*
-    # we do not control — defusedxml makes the refusal explicit and survives a
-    # future interpreter or a caller passing its own parser. Pure Python, zero
-    # transitive deps, PSF/BSD.
     "defusedxml>=0.7.1",
-    "tomlkit>=0.13.0",
     "python-multipart>=0.0.32",
     "sqlite-vec>=0.1.9",
 ]
@@ -242,11 +214,14 @@ warn_no_return = true
 warn_return_any = true
 
 [[tool.mypy.overrides]]
-# pypdfium2 ships no py.typed marker.
+# PyMuPDF ships incomplete/untyped method stubs for Document/Rect/Matrix.
 module = [
-    "pypdfium2.*",
-    "pypdfium2_raw.*",
+    "pymupdf",
+    "pymupdf.*",
+    "fitz",
+    "fitz.*",
 ]
+follow_imports = "skip"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]

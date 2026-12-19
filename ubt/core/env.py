@@ -51,16 +51,3 @@ def subprocess_env() -> dict[str, str]:
     variables to do the work the parent already authorized.
     """
     return {name: value for name, value in os.environ.items() if not _is_secret_env_name(name)}
-
-
-def has_accelerator() -> bool:
-    """Check if a PyTorch CUDA or Apple MPS accelerator is available."""
-    try:
-        import torch
-
-        return bool(
-            torch.cuda.is_available()
-            or (hasattr(torch.backends, "mps") and torch.backends.mps.is_available())
-        )
-    except Exception:
-        return False

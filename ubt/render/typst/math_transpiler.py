@@ -961,17 +961,6 @@ _LATEX_TO_UNICODE_FALLBACK: dict[str, str] = {
 }
 
 
-def unicode_math_macro(name: str) -> str | None:
-    """The readable Unicode spelling of one LaTeX command name, or ``None``.
-
-    ``None`` means "not a math command this pipeline knows": the caller must
-    leave the text alone. That distinction is the whole contract — a renderer
-    that rewrote every ``\\word`` into a placeholder would corrupt a Windows
-    path (``C:\\Users\\kyle``) or a literal ``\\n`` escape in prose.
-    """
-    return _LATEX_TO_UNICODE_FALLBACK.get(name)
-
-
 def _convert_fractions_to_slash(text: str) -> str:
     """Convert LaTeX \\frac{num}{den} to (num)/(den) with balanced brace support."""
     out: list[str] = []

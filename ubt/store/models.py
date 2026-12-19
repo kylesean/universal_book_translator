@@ -1,0 +1,162 @@
+"""Immutable record models for the UBT v2 JobStore."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+JobStatus = Literal[
+    "created",
+    "planned",
+    "running",
+    "paused",
+    "verifying",
+    "completed",
+    "failed",
+    "cancelled",
+]
+BlockState = Literal["pending", "translated", "verified", "needs_review", "skipped"]
+WorkUnitState = Literal["pending", "claimed", "submitted", "verified", "failed"]
+GateSeverity = Literal["info", "major", "critical"]
+
+
+class JobRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    job_id: str
+    status: JobStatus
+    title: str
+    source_path: str
+    source_sha256: str
+    source_format: str
+    source_lang: str | None = None
+    target_lang: str
+    profile: str = "general"
+    config: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+    updated_at: str
+
+
+class BlockRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    job_id: str
+    block_id: str
+    seq: int
+    section_id: str
+    block_type: str
+    translatable: bool
+    source_text: str
+    translated_text: str | None = None
+    status: BlockState = "pending"
+    revision: int = 0
+    updated_at: str
+
+
+class WorkUnitRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    work_unit_id: str
+    job_id: str
+    seq: int
+    section_id: str
+    block_ids: tuple[str, ...]
+    status: WorkUnitState = "pending"
+    worker_id: str | None = None
+    claim_token_hash: str | None = None
+    lease_expires_at: str | None = None
+    attempt: int = 0
+
+
+class GateResultRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: int = 0
+    job_id: str
+    block_id: str | None = None
+    revision: int = 0
+    gate: str
+    severity: GateSeverity
+    passed: bool
+    message: str
+    evidence: dict[str, Any] = Field(default_factory=dict)
+
+
+class GlossaryTerm(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: int = 0
+    scope: str = "global"
+    source_term: str
+    target_term: str
+    strict: bool = True
+    notes: str = ""
+
+
+class TmEntry(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    id: int = 0
+    source_lang: str
+    target_lang: str
+    source_hash: str
+    source_text: str
+    target_text: str
+    updated_at: str
+
+
+class EventRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    seq: int
+    job_id: str
+    kind: str
+    payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: str
+
+
+class ArtifactRecord(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    artifact_id: str
+    job_id: str
+    format: str
+    layout_variant: str
+    path: str
+    sha256: str
+    size_bytes: int
+    created_at: str
+
+
+class JobSummary(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    job: JobRecord
+    total_blocks: int
+    translatable_blocks: int
+    verified_blocks: int
+    needs_review_blocks: int
+    pending_blocks: int
+    total_work_units: int
+    completed_work_units: int
+    open_critical_issues: int
+    open_major_issues: int
+    artifacts: tuple[ArtifactRecord, ...] = ()
+
+
+__all__ = [
+    "ArtifactRecord",
+    "BlockRecord",
+    "BlockState",
+    "EventRecord",
+    "GateResultRecord",
+    "GateSeverity",
+    "GlossaryTerm",
+    "JobRecord",
+    "JobStatus",
+    "JobSummary",
+    "TmEntry",
+    "WorkUnitRecord",
+    "WorkUnitState",
+]

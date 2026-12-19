@@ -90,7 +90,7 @@ The Web Console frontend is located in `web/` (React 19 + TypeScript + Vite + Ta
 ```bash
 cd web
 pnpm install
-pnpm dev         # Starts Vite dev server with HMR on http://localhost:5173
+pnpm dev         # Starts Vite dev server with HMR on http://localhost:3000
 ```
 
 When building for production (from the repository root):

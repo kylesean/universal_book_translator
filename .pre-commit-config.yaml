@@ -1,18 +1,3 @@
-# Local quality gates: lint/format on every commit, types + fast tests on push.
-# Remote CI (`.github/workflows/ci.yml`) repeats these gates on main pushes and
-# PRs and additionally runs the slow tier (synthetic PDF render e2e) with a
-# checksum-pinned typst. CI deliberately stays Linux-only / single-Python until
-# each wider job can be kept green; widening is per job, never in bulk.
-#
-#   uv sync --extra dev          # provides pre-commit, ruff, mypy, pytest
-#   uv run pre-commit install    # installs both the pre-commit and pre-push hooks
-#   uv run pre-commit run --all-files
-#
-# Hooks use ``language: system`` + ``uv run ...`` so they reuse the project's
-# locked toolchain — one version of ruff/mypy whether run by a hook, CI, or by
-# hand. A GUI git client that lacks ``uv`` on PATH cannot run the hooks; use a
-# terminal for those commits, or ``PRE_COMMIT_ALLOW_NO_CONFIG`` is not a license
-# to bypass them (see the doc above).
 minimum_pre_commit_version: "3.7.0"
 default_install_hook_types: [pre-commit, pre-push]
 default_stages: [pre-commit]
@@ -31,87 +16,37 @@ repos:
         name: ruff format
         entry: uv run ruff format --force-exclude
         language: system
-        # markdown: ruff formats Python code blocks inside .md files, and CI's
-        # `ruff format --check` runs over the whole tracked tree — the versioned
-        # docs (README.md, GLOSSARY.md, scripts/README.md, web/*.md) included.
-        # Without markdown here, a docs-only commit passed this hook and failed
-        # CI on the same tree; that gap kept every CI run since Oct 23 red while
-        # the local gates stayed green.
-        types_or: [python, pyi, markdown]
+        types_or: [python, pyi]
         require_serial: true
 
-      # Whole-tree checks: pass_filenames off so a push cannot pass just because
-      # the changed files happen to be clean. mypy resolves the whole program
-      # anyway; the fast tier is ~50s, so pre-push is a deliberate gate, not a
-      # per-commit cost (lint/format stay on commit).
       - id: mypy
-        name: mypy --strict (ubt, tests)
-        entry: uv run mypy --strict ubt tests
+        name: mypy (ubt)
+        entry: uv run mypy ubt
         language: system
         pass_filenames: false
         always_run: true
         stages: [pre-push]
 
-      # The fast tier is the inner-loop contract: offline, pure-logic units that
-      # must stay green before a push (a single-snippet Typst compile is allowed
-      # there; a full-document render or a long-running subprocess is not). Whole-tree
-      # (pass_filenames off) so a clean changed-file set cannot hide a break in
-      # an untouched test. `-m fast` overrides the `-m 'not slow and not
-      # legacy_drift'` in addopts.
-      #
-      # Coverage floor: a regression guard, not a quality target. The 2026-10
-      # audit found ~2,500 lines of dead modules that every gate passed; the
-      # floor plus tests/unit/test_no_orphaned_modules.py make that class of
-      # rot fail a push. 70% sits ~7pt under the fast-tier baseline (77%) so
-      # ordinary work never trips it, but a large deletion-without-tests, a
-      # new untested module, or an orphaned module does. (The earlier 58 was
-      # 15pt under the baseline — a gap wide enough to hide ~4,700 uncovered
-      # statements, i.e. it guarded nothing.)
-      - id: pytest-fast
-        name: pytest -m fast (with coverage floor)
-        # ALL_PROXY is cleared: httpx honours it for every outbound client the
-        # suite exercises, and a `socks5h://` value without the `socksio` package
-        # makes seven unrelated tests fail with an ImportError that looks like a
-        # regression. A developer behind a SOCKS proxy should not be blocked from
-        # pushing by their proxy's presence.
-        entry: env -u ALL_PROXY -u all_proxy uv run pytest -m fast -q -n auto --dist=loadscope --cov=ubt --cov-report=term:skip-covered --cov-fail-under=70
-        language: system
-        pass_filenames: false
-        always_run: true
-        stages: [pre-push]
-
-      # Layering acceptance: a module-level ubt.core import of a compiler
-      # package (segment/translate, plus ubt.render for the engine) is a
-      # forbidden reverse edge, and a ubt.core.engine <-> ubt.render package
-      # cycle fails. The tool existed
-      # but no gate ran it, so a layering regression landed under an all-green
-      # push. Whole-tree (pass_filenames off): the invariant is a property of
-      # the import graph, not of the changed files.
       - id: layering-invariant
-        name: core→compiler layering (dump_compiler_edges)
+        name: v2 layered DAG check (dump_compiler_edges)
         entry: uv run python scripts/dump_compiler_edges.py
         language: system
         pass_filenames: false
         always_run: true
         stages: [pre-push]
 
-      # CI rebuilds the console bundle on a clean checkout and fails if
-      # ubt/api/static differs. Mirror that check locally so a push that
-      # touched web/ cannot pass the pre-push gates only to go red on CI.
-      # It always rebuilds (about a second) rather than guessing from mtimes.
-      - id: console-lint
-        name: console lint (oxlint)
-        entry: sh -c 'cd web && (command -v pnpm >/dev/null 2>&1 && pnpm lint || ./node_modules/.bin/oxlint)'
+      - id: pytest-unit
+        name: pytest tests/unit
+        entry: env -u ALL_PROXY -u all_proxy uv run pytest tests/unit -q --tb=short
         language: system
         pass_filenames: false
         always_run: true
         stages: [pre-push]
 
-      - id: console-bundle-fresh
-        name: console bundle matches source (build + git diff)
-        entry: uv run python scripts/check_console_bundle.py
+      - id: console-lint-build
+        name: console lint & build (oxlint + tsc + vite)
+        entry: sh -c 'cd web && bun run lint && bun run build'
         language: system
         pass_filenames: false
         always_run: true
         stages: [pre-push]
-

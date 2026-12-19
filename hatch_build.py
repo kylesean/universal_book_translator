@@ -1,10 +1,8 @@
-"""Hatch build hook: include the fetched font set when the checkout has it.
+"""Hatch build hook: package optional fonts/ and build-time web/dist/ into the wheel.
 
-`fonts/` is fetched by ``scripts/fetch_fonts.py`` and is deliberately not
-committed. A static ``force-include`` made every wheel build fail on a clean
-checkout (Hatch raises "Forced include not found"), including the Docker build
-whose context has no fonts. Add the mapping only when the directory exists;
-without it the wheel falls back to system fonts exactly as before.
+Neither ``fonts/`` nor ``ubt/api/static/`` is committed to Git. When present at
+wheel-build time (CI, release, or Docker build), this hook maps them cleanly
+into ``ubt/fonts`` and ``ubt/api/static``.
 """
 
 from __future__ import annotations
@@ -14,15 +12,21 @@ from pathlib import Path
 from hatchling.builders.hooks.plugin.interface import BuildHookInterface
 
 
-class FontBuildHook(BuildHookInterface):
-    """Map ``fonts/`` into ``ubt/fonts`` only when it was fetched."""
+class AssetBuildHook(BuildHookInterface):
+    """Include build-time ``fonts/`` and compiled ``web/dist/`` inside the wheel."""
 
     PLUGIN_NAME = "custom"
 
     def initialize(self, version: str, build_data: dict[str, object]) -> None:
         del version
-        fonts = Path(self.root) / "fonts"
+        root = Path(self.root)
+        force_include = build_data.setdefault("force_include", {})
+        assert isinstance(force_include, dict)
+
+        fonts = root / "fonts"
         if fonts.is_dir() and any(fonts.iterdir()):
-            force_include = build_data.setdefault("force_include", {})
-            assert isinstance(force_include, dict)
             force_include[str(fonts)] = "ubt/fonts"
+
+        web_dist = root / "web" / "dist"
+        if web_dist.is_dir() and (web_dist / "index.html").is_file():
+            force_include[str(web_dist)] = "ubt/api/static"

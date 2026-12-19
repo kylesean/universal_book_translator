@@ -108,7 +108,7 @@ def test_a_bare_number_is_not_math() -> None:
 
 @pytest.mark.parametrize("latex", SWITCH_TRANSFORMER_FORMULAS)
 def test_the_output_actually_compiles(latex: str, tmp_path: Path) -> None:
-    from ubt.adapters.pdf.typst_compile import resolve_typst_binary
+    from ubt.render.typst.typst_compile import resolve_typst_binary
 
     binary = resolve_typst_binary(os.environ.get("UBT_TYPST_BINARY", "typst"))
     if binary is None:

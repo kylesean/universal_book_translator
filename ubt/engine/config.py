@@ -1,0 +1,62 @@
+"""Application settings for Universal Book Translator."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from ubt.formats.protocol import PdfParserMode
+
+
+class Settings(BaseSettings):
+    """Single source of truth for UBT runtime configuration."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="UBT_",
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    data_dir: Path = Field(default_factory=lambda: Path.home() / ".ubt")
+    model: str = "gpt-4o-mini"
+    api_base: str = "https://api.openai.com/v1"
+    api_key: SecretStr | None = None
+    max_concurrency: int = Field(default=4, ge=1, le=32)
+    work_unit_max_chars: int = Field(default=3500, ge=200, le=20000)
+    max_repair_rounds: int = Field(default=2, ge=0, le=5)
+    pdf_parser: PdfParserMode = "auto"
+    request_timeout_s: float = Field(default=120.0, ge=5.0, le=600.0)
+
+    # API server security defaults (loopback-only unless explicit token is configured)
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, ge=1, le=65535)
+    api_token: SecretStr | None = None
+    allowed_dirs: str = ""
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "ubt.sqlite"
+
+    def job_dir(self, job_id: str) -> Path:
+        return self.data_dir / "jobs" / job_id
+
+    def blobs_dir(self, job_id: str) -> Path:
+        return self.job_dir(job_id) / "blobs"
+
+    def artifacts_dir(self, job_id: str) -> Path:
+        return self.job_dir(job_id) / "artifacts"
+
+    def parsed_allowed_dirs(self) -> list[Path]:
+        if not self.allowed_dirs.strip():
+            return []
+        return [
+            Path(p.strip()).expanduser().resolve()
+            for p in self.allowed_dirs.split(",")
+            if p.strip()
+        ]
+
+
+__all__ = ["Settings"]

@@ -1,0 +1,200 @@
+"""Structured-Outputs LLM client with Prefix Prompt Caching for UBT v2.
+
+Eliminates legacy regex chunk-delimiter encoding/decoding. Every translation
+batch uses strict JSON Schema mapping ``block_id -> translated_text`` with a
+stable cacheable system prompt prefix (book brief + style profile + glossary).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Sequence
+from typing import Any, Protocol
+
+import httpx
+from pydantic import BaseModel, ConfigDict
+
+from ubt.store.models import GlossaryTerm
+
+logger = logging.getLogger(__name__)
+
+
+class BlockTranslationItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    block_id: str
+    text: str
+
+
+class StructuredTranslationBatch(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    translations: list[BlockTranslationItem]
+
+
+_TRANSLATION_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "translations": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "block_id": {"type": "string"},
+                    "text": {"type": "string"},
+                },
+                "required": ["block_id", "text"],
+                "additionalProperties": False,
+            },
+        }
+    },
+    "required": ["translations"],
+    "additionalProperties": False,
+}
+
+
+def build_cacheable_system_prefix(
+    *,
+    title: str,
+    target_lang: str,
+    profile: str,
+    glossary: Sequence[GlossaryTerm],
+) -> str:
+    """Build a deterministic, stable system prompt prefix optimized for Prompt Caching."""
+    lines = [
+        f"You are an expert book translator translating into {target_lang}.",
+        f"Book title: {title}",
+        f"Style profile: {profile}",
+        "Rules:",
+        "1. Preserve every inline math expression ($...$), display math ($$...$$), inline code (`...`), citation ([1]), and footnote reference ([^1]) verbatim.",
+        "2. Preserve Markdown pipe-table row and column counts exactly.",
+        '3. Return ONLY valid JSON matching the schema {"translations": [{"block_id": "...", "text": "..."}]}.',
+        "4. Translate every provided block_id completely with no omissions or commentary.",
+    ]
+    if glossary:
+        lines.append("Mandatory glossary (always use exact target term when source term appears):")
+        for term in sorted(glossary, key=lambda t: t.source_term.lower()):
+            tag = "STRICT" if term.strict else "PREFER"
+            lines.append(f"- [{tag}] {term.source_term} -> {term.target_term}")
+    return "\n".join(lines)
+
+
+class LlmClient(Protocol):
+    """Protocol for structured batch translation backends."""
+
+    async def translate_batch(
+        self,
+        *,
+        system_prefix: str,
+        blocks: Sequence[tuple[str, str]],
+        context_before: Sequence[str] = (),
+        repair_feedback: dict[str, list[str]] | None = None,
+    ) -> dict[str, str]: ...
+
+
+class MockLlmClient:
+    """Deterministic zero-network mock LLM for dry-runs and unit tests."""
+
+    def __init__(self, target_lang: str = "zh") -> None:
+        self._target_lang = target_lang
+
+    async def translate_batch(
+        self,
+        *,
+        system_prefix: str,
+        blocks: Sequence[tuple[str, str]],
+        context_before: Sequence[str] = (),
+        repair_feedback: dict[str, list[str]] | None = None,
+    ) -> dict[str, str]:
+        del system_prefix, context_before, repair_feedback
+        prefix = (
+            "译文：" if self._target_lang.lower().startswith("zh") else f"[{self._target_lang}] "
+        )
+        out: dict[str, str] = {}
+        for bid, text in blocks:
+            if text.lstrip().startswith("|"):
+                out[bid] = text
+            else:
+                out[bid] = f"{prefix}{text}"
+        return out
+
+
+class OpenAICompatibleClient:
+    """Async OpenAI-compatible structured-outputs client with automatic fallback."""
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        api_base: str = "https://api.openai.com/v1",
+        api_key: str = "",
+        timeout_s: float = 120.0,
+    ) -> None:
+        self._model = model
+        self._api_base = api_base.rstrip("/")
+        self._api_key = api_key
+        self._timeout_s = timeout_s
+
+    async def translate_batch(
+        self,
+        *,
+        system_prefix: str,
+        blocks: Sequence[tuple[str, str]],
+        context_before: Sequence[str] = (),
+        repair_feedback: dict[str, list[str]] | None = None,
+    ) -> dict[str, str]:
+        user_payload: dict[str, Any] = {
+            "blocks": [{"block_id": bid, "source": src} for bid, src in blocks],
+        }
+        if context_before:
+            user_payload["preceding_context"] = list(context_before)
+        if repair_feedback:
+            user_payload["repair_errors_to_fix"] = repair_feedback
+
+        body: dict[str, Any] = {
+            "model": self._model,
+            "temperature": 0.2,
+            "messages": [
+                {"role": "system", "content": system_prefix},
+                {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "ubt_translations",
+                    "strict": True,
+                    "schema": _TRANSLATION_JSON_SCHEMA,
+                },
+            },
+        }
+        headers = {"Content-Type": "application/json"}
+        if self._api_key:
+            headers["Authorization"] = f"Bearer {self._api_key}"
+
+        async with httpx.AsyncClient(timeout=self._timeout_s) as client:
+            resp = await client.post(
+                f"{self._api_base}/chat/completions", headers=headers, json=body
+            )
+            if resp.status_code == 400:
+                # Fallback for OpenAI-compatible servers supporting json_object but not strict json_schema
+                body["response_format"] = {"type": "json_object"}
+                resp = await client.post(
+                    f"{self._api_base}/chat/completions", headers=headers, json=body
+                )
+            resp.raise_for_status()
+            data = resp.json()
+
+        content = str(data["choices"][0]["message"]["content"] or "").strip()
+        parsed = StructuredTranslationBatch.model_validate_json(content)
+        return {item.block_id: item.text for item in parsed.translations}
+
+
+__all__ = [
+    "BlockTranslationItem",
+    "LlmClient",
+    "MockLlmClient",
+    "OpenAICompatibleClient",
+    "StructuredTranslationBatch",
+    "build_cacheable_system_prefix",
+]

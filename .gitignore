@@ -34,6 +34,7 @@ scripts/mathjax/node_modules/
 web/node_modules/
 node_modules/
 web/dist/
+ubt/api/static/
 
 # Scratch notes and transient working files inside docs
 /docs/scratch/

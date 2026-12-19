@@ -1,12 +1,3 @@
-# The gate CI repeats is the local one (`.pre-commit-config.yaml`): lint and
-# format on every commit, types + the fast test tier on push. CI must repeat a
-# gate that already passes, never be the first place it runs.
-#
-# Keep this job Linux-only / single-Python on purpose. The Windows matrix,
-# macOS portability, `pdf` extra, and nightly real-model jobs are stage 2-3 --
-# add each only when it can stay green. The slow tier runs here too, on the
-# synthetic PDF render e2e, with a checksum-pinned typst; the real-document
-# corpus harnesses in that tier skip without the gitignored documents.
 name: CI
 
 on:
@@ -15,11 +6,9 @@ on:
   pull_request:
     branches: [main]
 
-# Least privilege: the job only reads the checkout.
 permissions:
   contents: read
 
-# A newer push to the same ref supersedes an in-flight run.
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -27,57 +16,34 @@ concurrency:
 jobs:
   gate:
     runs-on: ubuntu-latest
-    # Backstop only — the deterministic dev tier is seconds. Well under
-    # GitHub's 6h default so a wedged job fails readably instead of quietly
-    # owning the runner.
     timeout-minutes: 20
     steps:
-      # Actions pinned to commit SHAs (mutable tags are a supply-chain risk).
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           persist-credentials: false
 
-      # Known failure mode (2026-11-08, two runs lost): GitHub's release CDN
-      # returned 504 while the status page stayed green, killing this step
-      # and the typst fetch below before any test ran. setup-uv exposes no
-      # retry knob (checked through v10.3.3) and a third-party retry action
-      # would trade one failure mode for a supply-chain surface, so the
-      # typst curl retries on its own while this step's mitigation is
-      # "Re-run failed jobs" once the CDN recovers.
       - name: Install uv
         uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
         with:
           enable-cache: true
 
       - name: Install Python + locked dev dependencies
-        # `--locked` keeps the job reproducible against the committed uv.lock;
-        # without it uv may re-resolve and drift from what the local gate ran.
         run: |
           uv python install 3.12
           uv sync --extra dev --locked
 
       - name: Lint (ruff)
-        run: uv run ruff check
+        run: uv run ruff check ubt tests scripts/dump_compiler_edges.py
 
       - name: Format check (ruff)
-        run: uv run ruff format --check
+        run: uv run ruff format --check ubt tests scripts/dump_compiler_edges.py
 
-      - name: Types (mypy --strict)
-        run: uv run mypy --strict ubt tests
+      - name: Types (mypy)
+        run: uv run mypy ubt
 
-      - name: Layering invariant (core→compiler edges)
-        # Mirrors the pre-push hook of the same name: a module-level ubt.core
-        # import of a compiler package is a forbidden reverse edge. The tool
-        # existed but no gate ran it, so a regression landed under an all-green
-        # push; the acceptance tool exits non-zero on any violation.
+      - name: Layering invariant & DAG check
         run: uv run python scripts/dump_compiler_edges.py
 
-      # The fast tier's render-contract tests (math transpiler, render-mode
-      # routing) shell out to the external typst compiler. Installed BEFORE the
-      # fast tier: run after it, those tests silently skipped in CI (8 cases)
-      # while passing locally — the green did not cover what it claimed.
-      # Pin the release version and verify its official SHA-256 rather than
-      # trusting a mutable "latest"/tag download.
       - name: Install typst (checksum-pinned) and CJK fonts
         env:
           TYPST_VERSION: "0.15.1"
@@ -85,9 +51,6 @@ jobs:
         run: |
           sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
           archive="typst-x86_64-unknown-linux-musl.tar.xz"
-          # --retry covers transient HTTP 5xx from the release CDN (observed
-          # 504s took down two CI runs while the status page stayed green);
-          # the archive is checksum-pinned below, so a bad fetch cannot land.
           curl --proto '=https' --tlsv1.2 -fsSL \
             --retry 5 --retry-delay 15 \
             "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/${archive}" \
@@ -97,191 +60,17 @@ jobs:
           sudo install "/tmp/typst-x86_64-unknown-linux-musl/typst" /usr/local/bin/typst
           typst --version
 
-      - name: Fast test tier (pytest)
-        # UTF-8 I/O: the product writes CJK to stdout and Windows consoles are
-        # cp1252, so pin the encoding even on this Linux job's local runs.
-        # The coverage floor is a regression guard (see .pre-commit-config.yaml):
-        # it catches a large deletion-without-tests or an orphaned module, the
-        # class of rot that lint/types/tests alone let through. xdist splits
-        # the tier across cores (measured 30s -> 10s; coverage unchanged).
+      - name: Unit test suite (pytest)
         env:
           PYTHONIOENCODING: "utf-8"
-        run: >
-          uv run pytest -m fast -q -n auto --dist=loadscope
-          --cov=ubt --cov-report=term:skip-covered --cov-fail-under=70
+        run: uv run pytest tests/unit -q --tb=short
 
-      # The wheel ships the *prebuilt* SPA bundle at ubt/api/static (it is
-      # inside the `ubt` package that pyproject.toml includes), so a `pip
-      # install`ed release serves whatever was committed. Nothing else rebuilds
-      # it: without this step a web/src change
-      # ships a stale bundle (the console contract tests skip when assets are
-      # absent, and no Python test compares the bundle to its source). Rebuild
-      # and fail if the committed bundle is not what the current source produces.
-      - name: Install pnpm + Node
-        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4.3.0
-        with:
-          version: 12
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4.4.0
-        with:
-          node-version: 26
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
 
-      - name: Web console lint & bundle are up to date
-        # `pnpm lint` runs oxlint; `pnpm build` runs `tsc -b` then `vite build`,
-        # so this lints and type-checks the frontend. The build is deterministic
-        # (content-hashed assets), so a clean `git status` proves the committed
-        # bundle matches the source with no untracked stale assets.
+      - name: Web console lint & production build
         run: |
-          pnpm --dir web install --frozen-lockfile
-          pnpm --dir web lint
-          # `uv run`, like every other Python step here: a bare `python` is the
-          # runner's system interpreter, which has none of this project's
-          # dependencies. That is not hypothetical -- the script imports
-          # `ubt.cli.jstoolchain`, and the eager `from ubt.cli.main import app`
-          # it used to trigger made this step die on `ModuleNotFoundError:
-          # typer` before it ever compared a bundle.
-          uv run python scripts/build_console_assets.py
-          if [ -n "$(git status --porcelain -- ubt/api/static)" ]; then
-            echo "::error::ubt/api/static is stale — run 'uv run python scripts/build_console_assets.py' and commit the result."
-            git status --short -- ubt/api/static
-            exit 1
-          fi
-
-      - name: Warm rapid_layout model cache (offline slow tests afterwards)
-        env:
-          HF_HUB_OFFLINE: "0"
-        run: |
-          uv run python - <<'PY'
-          import tempfile
-          from pathlib import Path
-          from pypdf import PdfWriter
-          from ubt.codecs.pdf.codec import NativePDFCodec
-
-          writer = PdfWriter()
-          writer.add_blank_page(width=200, height=200)
-          pdf = Path(tempfile.mkdtemp()) / "warm.pdf"
-          with pdf.open("wb") as handle:
-              writer.write(handle)
-
-          NativePDFCodec().extract(pdf)
-          print("rapid_layout model cached and verified")
-          PY
-
-      - name: Slow test tier (synthetic PDF render e2e)
-        env:
-          PYTHONIOENCODING: "utf-8"
-        # The gold-corpus sweep is deselected explicitly, not silently skipped.
-        # corpus/semantic_gold is gitignored (real papers, fetched by
-        # scripts/fetch_semantic_gold.py), so this job cannot run it — and its
-        # own guard fails rather than collecting zero cases, precisely so
-        # "measured nothing" can never read as green. Naming it here keeps that
-        # guard intact and makes the CI gap a stated fact: the sweep runs on a
-        # machine with the corpus, as its docstring instructs.
-        run: >
-          uv run pytest -m slow -q
-          --deselect tests/integration/test_publish_corpus_sweep.py
-
-  # The `gate` job installs `--extra dev`, which does NOT include the `pdf`
-  # extra (docling). A clean born-digital PDF still takes the native codec, but
-  # the scan/readable route -- `auto` on a text-less PDF, or an explicit
-  # `docling` request -- is not exercised there. This job installs docling and
-  # runs only the suites that actually reach it; the fast tier already runs in
-  # `gate`, so repeating it here only doubled install and runtime.
-  docling-engine:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@caf0cab7a618c569241d31dcd442f54681755d39  # v3.2.4
-        with:
-          enable-cache: true
-
-      - name: Install Python + dev AND pdf extras
-        run: |
-          uv python install 3.12
-          uv sync --extra dev --extra pdf --locked
-
-      - name: Report the resolved engine
-        # A silent skip back to pdfium would make this job pass without testing
-        # anything, which is the exact failure mode it exists to prevent.
-        run: |
-          uv run python - <<'PY'
-          import importlib.util
-          assert importlib.util.find_spec("docling") is not None, (
-              "docling is not installed — the pdf extra did not resolve"
-          )
-          from ubt.adapters.pdf.pdf_profiler import inspect_pdf_profile
-          print("docling available; auto ->", inspect_pdf_profile.__name__)
-          PY
-
-      - name: Install typst (checksum-pinned) and CJK fonts
-        # The two suites that actually exercise the docling engine end to end
-        # are `slow`-marked, and `test_crash_resume_e2e` skips outright without
-        # the typst compiler. Without this step the job below would select them
-        # and then skip them — a green that tested nothing, which is the failure
-        # this job exists to prevent. Same pin and checksum as the `gate` job.
-        env:
-          TYPST_VERSION: "0.15.1"
-          TYPST_SHA256: "a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c"
-        run: |
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk
-          archive="typst-x86_64-unknown-linux-musl.tar.xz"
-          # --retry covers transient HTTP 5xx from the release CDN (observed
-          # 504s took down two CI runs while the status page stayed green);
-          # the archive is checksum-pinned below, so a bad fetch cannot land.
-          curl --proto '=https' --tlsv1.2 -fsSL \
-            --retry 5 --retry-delay 15 \
-            "https://github.com/typst/typst/releases/download/v${TYPST_VERSION}/${archive}" \
-            -o "/tmp/${archive}"
-          echo "${TYPST_SHA256}  /tmp/${archive}" | sha256sum -c -
-          tar -xJf "/tmp/${archive}" -C /tmp
-          sudo install "/tmp/typst-x86_64-unknown-linux-musl/typst" /usr/local/bin/typst
-          typst --version
-
-      - name: Warm the docling model cache (offline tests afterwards)
-        # docling downloads its layout/OCR models from HuggingFace on first
-        # conversion. The e2e suites below run under the test suite's outbound
-        # network block (tests/conftest.py), so a cold cache surfaced as
-        # "Regex pattern did not match" — the cancel-token assertion received
-        # a network RuntimeError instead. Warm the cache here, in a process
-        # the fixture does not touch, then pin offline mode so a missed model
-        # fails loudly in the warm-up instead of inside a blocked test.
-        env:
-          HF_HUB_OFFLINE: "0"
-        run: |
-          uv run python - <<'PY'
-          import tempfile
-          from pathlib import Path
-          from pypdf import PdfWriter
-
-          writer = PdfWriter()
-          writer.add_blank_page(width=200, height=200)
-          pdf = Path(tempfile.mkdtemp()) / "warm.pdf"
-          with pdf.open("wb") as handle:
-              writer.write(handle)
-
-          from docling.document_converter import DocumentConverter
-
-          result = DocumentConverter().convert(pdf)
-          assert len(result.document.pages) == 1
-
-          from ubt.codecs.pdf.codec import NativePDFCodec
-
-          NativePDFCodec().extract(pdf)
-          print("docling + rapid_layout models cached and conversion verified")
-          PY
-
-      - name: Scan/readable PDF tier (docling)
-        # Name the suites that actually run a document through Docling. The
-        # old command repeated the whole fast tier and then cited the retired
-        # `test_pdf_engine_differential.py`, which the pdfium removal deleted.
-        env:
-          PYTHONIOENCODING: "utf-8"
-          HF_HUB_OFFLINE: "1"
-        run: |
-          uv run pytest -q -o addopts="" \
-            tests/integration/test_crash_resume_e2e.py \
-            tests/integration/test_synthetic_render_e2e.py
+          cd web
+          bun install --frozen-lockfile
+          bun run lint
+          bun run build

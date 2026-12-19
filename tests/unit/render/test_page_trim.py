@@ -33,13 +33,12 @@ _MIN_CHARS, _MAX_CHARS = 25.0, 40.0
 
 
 def _pdf(path: Path, sizes: list[tuple[float, float]]) -> Path:
-    import pikepdf
+    import pymupdf
 
-    pdf = pikepdf.Pdf.new()
-    for width, height in sizes:
-        pdf.add_blank_page(page_size=(width, height))
-    pdf.save(path)
-    pdf.close()
+    with pymupdf.open() as pdf:
+        for width, height in sizes:
+            pdf.new_page(width=width, height=height)
+        pdf.save(str(path))
     return path
 
 
@@ -78,14 +77,13 @@ def test_a_missing_file_reports_no_trim(tmp_path: Path) -> None:
 
 
 def test_rotation_is_applied_so_the_reader_gets_an_upright_page(tmp_path: Path) -> None:
-    import pikepdf
+    import pymupdf
 
     path = tmp_path / "rotated.pdf"
-    pdf = pikepdf.Pdf.new()
-    page = pdf.add_blank_page(page_size=(A4_WIDTH_MM / MM_PER_PT, A4_HEIGHT_MM / MM_PER_PT))
-    page.Rotate = 90
-    pdf.save(path)
-    pdf.close()
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=A4_WIDTH_MM / MM_PER_PT, height=A4_HEIGHT_MM / MM_PER_PT)
+        page.set_rotation(90)
+        pdf.save(str(path))
 
     trim = measure_trim(path)
 

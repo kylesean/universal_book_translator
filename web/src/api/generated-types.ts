@@ -4,15 +4,15 @@
  */
 
 export interface paths {
-    "/health": {
+    "/api/system/health": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Health */
-        get: operations["health_health_get"];
+        /** System Health */
+        get: operations["system_health_api_system_health_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -21,7 +21,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/system/session": {
+    "/api/system/doctor": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** System Doctor */
+        get: operations["system_doctor_api_system_doctor_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Jobs */
+        get: operations["list_jobs_api_jobs_get"];
+        put?: never;
+        /** Create Job */
+        post: operations["create_job_api_jobs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/upload": {
         parameters: {
             query?: never;
             header?: never;
@@ -30,291 +65,33 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Create Session
-         * @description Exchange the API key for a same-origin session cookie.
-         *
-         *     The console's ``EventSource`` stream, page-preview ``<img>`` elements
-         *     and download links cannot attach an ``X-API-Key`` header, so on a keyed
-         *     server the UI would 401 on every one of them even though its fetches
-         *     pass. The cookie carries a digest keyed over the per-install session
-         *     secret (never the key itself — see
-         *     :func:`ubt.api.security.session_cookie_value`), is HttpOnly +
-         *     SameSite=Lax so it rides only same-origin browser requests, carries a
-         *     one-week ``Max-Age`` so a signed-in browser stops authenticating after
-         *     a week, and is ``Secure`` whenever the request arrived over https (or
-         *     the deployment says production). Re-minted on every login. An open
-         *     (keyless) server has nothing to exchange and returns
-         *     ``authenticated: true`` without setting a cookie.
-         */
-        post: operations["create_session_system_session_post"];
-        /**
-         * Delete Session
-         * @description Log the console out (clears the session cookie).
-         */
-        delete: operations["delete_session_system_session_delete"];
+        /** Upload Job */
+        post: operations["upload_job_api_jobs_upload_post"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/system/runtime-config": {
+    "/api/jobs/{job_id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /**
-         * System Runtime Config
-         * @description Model/provider configuration actually in force (read-only).
-         *
-         *     The console used to render ``/model-profiles`` here, which was the old
-         *     capability *preset* table — fourteen hard-coded name patterns, none of
-         *     which was a configured model. That table is gone. This endpoint reports
-         *     what the engine will really call, the capability declared by the
-         *     provider block, and the declared providers with credentials filtered
-         *     out.
-         */
-        get: operations["system_runtime_config_system_runtime_config_get"];
+        /** Get Job */
+        get: operations["get_job_api_jobs__job_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete Job */
+        delete: operations["delete_job_api_jobs__job_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/system/boundary": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get System Boundary
-         * @description The forbidden-path list actually in force, for the console's panel.
-         *
-         *     The panel used to hardcode Unix paths, which on Windows described a
-         *     deny list this server does not have. This returns the same resolved
-         *     prefix tuple the request guard compares against, so what the panel
-         *     shows is what the server refuses — per platform, not per folklore.
-         */
-        get: operations["get_system_boundary_system_boundary_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/system/qe-config": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * System Qe Config
-         * @description The quality-estimation gate actually in force.
-         *
-         *     ``qe_engine`` and ``qe_judge_enabled`` are two switches, and only the
-         *     second one scores anything — ``qe_engine = "tiered"`` on its own is a
-         *     no-op the pipeline merely warns about. Reporting them separately is what
-         *     lets the console say which one is off instead of a bare "QE not measured".
-         */
-        get: operations["system_qe_config_system_qe_config_get"];
-        /**
-         * Put Qe Config
-         * @description Write the QE gate into ``ubt.toml [defaults]``.
-         *
-         *     The engine re-reads the file per job, so the change applies to the next
-         *     submitted job without a restart — which is the only useful behaviour here,
-         *     since a finished job is never rescored.
-         *
-         *     **The pair is written together by the console.** Selecting "tiered" sends
-         *     both ``qe_engine = "tiered"`` and ``qe_judge_enabled = true``; selecting
-         *     "heuristic" sends both back. Exposing the keys independently would let an
-         *     operator save the documented-but-useless ``tiered`` + judge-off state.
-         *
-         *     An explicit gate check even though the middleware already ran: this route
-         *     writes a file the engine then trusts, so it must not inherit a future
-         *     relaxation of the global filter (same rule as ``put_provider``).
-         */
-        put: operations["put_qe_config_system_qe_config_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/system/egress-config": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Egress Config
-         * @description The page-egress gate in force right now.
-         *
-         *     Read from ``live_config()``, not the boot snapshot: a console toggle
-         *     must be visible the moment it lands, or the card lies exactly the way
-         *     the QE panel once did.
-         */
-        get: operations["get_egress_config_system_egress_config_get"];
-        /**
-         * Put Egress Config
-         * @description Flip the page-egress gate for this server process.
-         *
-         *     The gate is fail-closed by design — the rendered pages of an
-         *     unpublished manuscript are the sensitive half of the payload — so a
-         *     console toggle must stay an explicit, confirmed act, and its reach must
-         *     be stated honestly. ``ubt.toml`` has no key for this field (the file
-         *     schema is ``[defaults]``/``[providers]`` only), so the write is a
-         *     runtime override on the config source: in force for every job this
-         *     process submits, gone at restart. Permanent opt-in stays where the
-         *     config module documents it: the ``UBT_ALLOW_PAGE_UPLOAD`` environment
-         *     variable.
-         */
-        put: operations["put_egress_config_system_egress_config_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/system/providers/{name}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Provider
-         * @description One provider block, with the credential reduced to a mask.
-         */
-        get: operations["get_provider_system_providers__name__get"];
-        /**
-         * Put Provider
-         * @description Create or update a ``[providers.<name>]`` block.
-         *
-         *     Writes ``ubt.toml``, which the engine re-reads per job, so the change
-         *     applies to the next submitted job without restarting the server.
-         *
-         *     **A credential is accepted only on a local, non-strict deployment.** See
-         *     :func:`ubt.api.provider_editor.credential_write_allowed` for the reasoning:
-         *     on loopback the caller could already read the file, so refusing the write
-         *     protected nothing while leaving a fresh install with no way to configure a
-         *     model. On a non-loopback bind or under strict auth the request is refused
-         *     and the message says where the secret belongs instead.
-         */
-        put: operations["put_provider_system_providers__name__put"];
-        post?: never;
-        /**
-         * Delete Provider Route
-         * @description Remove one declared ``[providers.<name>]`` block.
-         *
-         *     Same posture as ``PUT``: the middleware gate runs twice on purpose, and
-         *     a block still named by ``[defaults]`` is refused with the referencing
-         *     field so the UI can tell the operator what to clear first.
-         */
-        delete: operations["delete_provider_route_system_providers__name__delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/system/providers/{name}/default": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Set Default Provider Route
-         * @description Make ``name`` the provider a run uses when nothing more explicit does.
-         *
-         *     Writes ``[defaults] provider``. Creating a block without this left a fresh
-         *     install unable to run: the block existed, the console listed it, and
-         *     ``can_translate`` stayed false because nothing named it.
-         *
-         *     A *selection*, not an edit — the request carries no body, so it works for a
-         *     block the operator did not otherwise change.
-         */
-        put: operations["set_default_provider_route_system_providers__name__default_put"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/system/doctor": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * System Doctor
-         * @description Engine Doctor self-check (the ``ubt doctor`` checklist as JSON).
-         *
-         *     Reuses the CLI's ``collect_checks`` so the console and the command line
-         *     report the same verdicts. ``probe=true`` additionally contacts the
-         *     provider endpoint (a live network call), so it is off by default.
-         *
-         *     Reads the **live** config, not the boot snapshot. ``app_config`` is built
-         *     once at startup, so a provider saved from the console an instant earlier
-         *     was invisible here: the form said "saved", the panel below it reported the
-         *     new provider as active, and this checklist still said ``API key FAIL`` and
-         *     ``no draft model configured`` — two contradictory statements on one screen.
-         */
-        get: operations["system_doctor_system_doctor_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/system/info": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * System Info
-         * @description Report the live security posture this request arrived under.
-         *
-         *     The host that accepted the connection (loopback vs exposed), whether the
-         *     API-key gate is on, and the filesystem roots ``resolve_secure_path``
-         *     actually enforces — so the console's boundary panel shows the policy in
-         *     force, not a hardcoded sample.
-         */
-        get: operations["system_info_system_info_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/assess": {
+    "/api/jobs/{job_id}/cancel": {
         parameters: {
             query?: never;
             header?: never;
@@ -323,15 +100,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Assess a document quote, risks and route without spend */
-        post: operations["assess_job_jobs_assess_post"];
+        /** Cancel Job */
+        post: operations["cancel_job_api_jobs__job_id__cancel_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/jobs/upload": {
+    "/api/jobs/{job_id}/run": {
         parameters: {
             query?: never;
             header?: never;
@@ -340,52 +117,23 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Stage a source document server-side; returns the input_path to submit */
-        post: operations["upload_source_document_jobs_upload_post"];
+        /** Run Job */
+        post: operations["run_job_api_jobs__job_id__run_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/jobs/submit": {
+    "/api/jobs/{job_id}/events": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
-        put?: never;
-        /** Submit Job */
-        post: operations["submit_job_jobs_submit_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Jobs
-         * @description The job queue: every ledger in ``db_dir``, newest first.
-         *
-         *     Reads the durable store (one ``{job_id}.sqlite`` per job) so a restarted
-         *     console still lists finished jobs, and overlays live jobs with the
-         *     manager's in-memory progress (fresher than the ``job_meta`` row a run
-         *     only finalizes at the end).
-         *
-         *     ``GET /jobs`` is also the console's Mission Control URL, so a browser
-         *     navigation (``Accept: text/html``) is answered with the SPA shell and
-         *     the client router resolves the screen; API clients get the JSON queue.
-         */
-        get: operations["list_jobs_jobs_get"];
+        /** Stream Job Events */
+        get: operations["stream_job_events_api_jobs__job_id__events_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -394,92 +142,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/jobs/{job_id}/cancel": {
+    "/api/jobs/{job_id}/blocks": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List Blocks */
+        get: operations["list_blocks_api_jobs__job_id__blocks_get"];
         put?: never;
-        /**
-         * Cancel Job
-         * @description Cancel an in-flight job (idempotent: terminal jobs return as-is).
-         */
-        post: operations["cancel_job_jobs__job_id__cancel_post"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/jobs/{job_id}/resume": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Resume Job
-         * @description Re-run a failed/cancelled job from its ledger checkpoints.
-         *
-         *     The pipeline resumes from the blocks still pending in the ledger, so no
-         *     finished segment is re-translated. The request is recovered from the
-         *     ledger when this process no longer has an in-memory record (the normal
-         *     case after a restart). New ledgers store the exact accepted request;
-         *     older ledgers are reconstructed from the run metadata they do carry.
-         */
-        post: operations["resume_job_jobs__job_id__resume_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/reparse": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Reparse Job
-         * @description Throw away a finished job's parse and rebuild it from the source file.
-         *
-         *     The one thing neither resume nor re-export can do. ``resume`` explicitly
-         *     refuses to re-fresh (it would discard the checkpoints it exists to keep),
-         *     and ``re-export`` only re-runs the export stage over the text already in
-         *     the ledger — so a fix to how the *source document* is parsed (block
-         *     splitting, table reconstruction, formula and figure crops) never reaches
-         *     a job that has finished. The delivered file keeps the old artefacts no
-         *     matter how many times it is re-rendered, because the ledger still names
-         *     the PNGs the old code cut.
-         *
-         *     This is expensive and destructive, and the API says so by requiring an
-         *     explicit call: every block is discarded and the whole book is
-         *     re-translated, incurring the provider cost of a first run. Human
-         *     revisions in the ledger are lost with it.
-         *
-         *     Only an in-session, terminal job can be re-parsed. Rebuilding the
-         *     request from the ledger alone would silently drop the model, preset and
-         *     output choices the run was made with — the same trap ``resume``
-         *     documents — so a job whose record is gone must be resubmitted.
-         */
-        post: operations["reparse_job_jobs__job_id__reparse_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}": {
+    "/api/jobs/{job_id}/blocks/{block_id}": {
         parameters: {
             query?: never;
             header?: never;
@@ -489,31 +169,22 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /**
-         * Remove a finished job's ledger and deliverables from the console
-         * @description Delete one job's history: the db_dir ledger plus its deliverable dir.
-         *
-         *     A running job must reach a terminal status first — deletion is history
-         *     management, not a stop button. A non-terminal queue-mode record is
-         *     likewise refused: the durable queue owns its rows (``prune_terminal``
-         *     is their lifecycle) and removing the ledger underneath a worker would
-         *     desynchronize its view.
-         */
-        delete: operations["delete_job_jobs__job_id__delete"];
+        delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /** Edit Block */
+        patch: operations["edit_block_api_jobs__job_id__blocks__block_id__patch"];
         trace?: never;
     };
-    "/jobs/{job_id}/status": {
+    "/api/jobs/{job_id}/issues": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get Status */
-        get: operations["get_status_jobs__job_id__status_get"];
+        /** List Issues */
+        get: operations["list_issues_api_jobs__job_id__issues_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -522,222 +193,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/jobs/{job_id}/stream": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Stream Progress
-         * @description SSE: ``event: progress`` snapshots until one ``event: <status>`` terminal frame.
-         *
-         *     Both deployment modes emit that one contract (see ``progress_frame`` /
-         *     ``terminal_frame``); the payload never depends on how the server was
-         *     started. Every frame carries an ``id:`` cursor, so a client reconnecting
-         *     with ``Last-Event-ID`` (header or ``?last_event_id=``) receives the
-         *     frames it missed before the live stream resumes — the replay contract
-         *     implemented by :class:`~ubt.api.sse_replay.SseReplayBuffer`.
-         */
-        get: operations["stream_progress_jobs__job_id__stream_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/report": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Report */
-        get: operations["get_report_jobs__job_id__report_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/artifact-report": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Artifact Report */
-        get: operations["get_artifact_report_jobs__job_id__artifact_report_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/delivery-contract": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Fetch the artifact delivery contract (11-point QA and layout invariants) */
-        get: operations["get_delivery_contract_jobs__job_id__delivery_contract_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/page-geometry": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Fetch native layout fitting and font compaction telemetry per page */
-        get: operations["get_page_geometry_jobs__job_id__page_geometry_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/download": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Download File */
-        get: operations["download_file_jobs__job_id__download_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/deliverables": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Deliverables
-         * @description List the deliverables a finished job actually left on disk.
-         *
-         *     A run may emit a complementary dual/mono render, an EPUB and the JSON
-         *     sidecars depending on its flags; the UI must render only what exists
-         *     rather than offer four fixed buttons. Keys match
-         *     :data:`DELIVERABLE_LABELS`.
-         */
-        get: operations["list_deliverables_jobs__job_id__deliverables_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/download/{key}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Download Deliverable
-         * @description Serve one deliverable by key (see :data:`DELIVERABLE_LABELS`).
-         *
-         *     ``?inline=1`` renders the file in place (the console's preview pane)
-         *     instead of attaching it: no ``Content-Disposition: attachment``, and a
-         *     media type the browser can actually display. The response is served
-         *     under a CSP ``sandbox`` directive either way — the HTML deliverable is
-         *     generated from *book* content, which is untrusted input, so even a
-         *     fetched-directly preview runs scriptless in an opaque origin rather
-         *     than in the console's origin.
-         *
-         *     ``?force=1`` takes a delivery the quality gate blocked. It exists for
-         *     the operator who has read the report and decided the partial book is
-         *     still worth shipping; without it a ``blocked`` verdict refuses the
-         *     reader-facing deliverables (see the check below).
-         */
-        get: operations["download_deliverable_jobs__job_id__download__key__get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/segments": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Segments
-         * @description A page of a job's finalized blocks for the workbench grid.
-         *
-         *     ``status=issues`` returns everything the fault ribbon counts plus the
-         *     PE-queue members; a concrete ``BlockStatus`` value filters by lifecycle
-         *     status. ``sort=uncertainty`` surfaces blocks with the lowest calibrated
-         *     decision confidence first for uncertainty-prioritized HITL review.
-         */
-        get: operations["list_segments_jobs__job_id__segments_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/issues": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Issues
-         * @description Fault-ribbon counts by issue kind, plus terminology drift detail.
-         */
-        get: operations["list_issues_jobs__job_id__issues_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/segments/{block_id}": {
+    "/api/jobs/{job_id}/work/claim": {
         parameters: {
             query?: never;
             header?: never;
@@ -746,18 +202,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Edit Segment
-         * @description Apply one human revision (ledger + shared TM), the L3 feedback path.
-         */
-        post: operations["edit_segment_jobs__job_id__segments__block_id__post"];
+        /** Claim Work */
+        post: operations["claim_work_api_jobs__job_id__work_claim_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/jobs/{job_id}/re-export": {
+    "/api/jobs/{job_id}/work/submit": {
         parameters: {
             query?: never;
             header?: never;
@@ -766,42 +219,40 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /**
-         * Re Export
-         * @description Re-render a finished job's deliverable from its current ledger text.
-         *
-         *     A human edit lands in the ledger, but the delivered file was rendered
-         *     before it — the reviewer saw the fix in the preview while the download
-         *     stayed stale. This re-runs the export stage over the current text and
-         *     overwrites the deliverable in place, optionally overriding ``delivery``
-         *     (``auto``, ``readable``, ``faithful``). No token is spent: every block is
-         *     already terminal, so only render + reports run.
-         */
-        post: operations["re_export_jobs__job_id__re_export_post"];
+        /** Submit Work */
+        post: operations["submit_work_api_jobs__job_id__work_submit_post"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/jobs/{job_id}/segments/{block_id}/terms": {
+    "/api/jobs/{job_id}/export": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /**
-         * Segment Terms
-         * @description Terminology findings for one block, with the cascade size each implies.
-         *
-         *     Each finding carries the offending ``surface``, the ``expected``
-         *     rendering, and how many *other* blocks in the job carry the same
-         *     error — ``cascade_all`` for the whole book, ``cascade_subsequent`` for
-         *     blocks at or after this one. This is what the "fix all N" checkbox
-         *     counts.
-         */
-        get: operations["segment_terms_jobs__job_id__segments__block_id__terms_get"];
+        get?: never;
+        put?: never;
+        /** Export Job */
+        post: operations["export_job_api_jobs__job_id__export_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}/artifacts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Artifacts */
+        get: operations["list_artifacts_api_jobs__job_id__artifacts_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -810,46 +261,15 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/jobs/{job_id}/term-propagation": {
+    "/api/jobs/{job_id}/artifacts/{artifact_id}": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        get?: never;
-        put?: never;
-        /**
-         * Propagate Term
-         * @description Replace one offending term surface across the job.
-         *
-         *     Rewrites the selected block and, per ``scope``, every matching block;
-         *     each rewritten block is promoted to a human revision and its pair fed
-         *     back to the shared TM, exactly like a manual edit.
-         */
-        post: operations["propagate_term_jobs__job_id__term_propagation_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/jobs/{job_id}/pages/{page}/preview": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Preview Page
-         * @description Re-compose one source page with the current ledger text, as PNG.
-         *
-         *     Reuses the delivery renderer for a single page,
-         *     so a human edit can be previewed without re-rendering the book. 503 when
-         *     the page has nothing to compose or the rasterizer is unavailable.
-         */
-        get: operations["preview_page_jobs__job_id__pages__page__preview_get"];
+        /** Download Artifact */
+        get: operations["download_artifact_api_jobs__job_id__artifacts__artifact_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -858,235 +278,36 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/jobs/{job_id}/pages/{page}/source": {
+    "/api/glossaries": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /**
-         * Source Page
-         * @description Rasterize the *source* PDF's page ``page`` as PNG.
-         *
-         *     The "before" half of the L3 pixel-witness view; pairs with
-         *     ``/pages/{page}/preview`` (the composed "after"). 503 when the source is
-         *     missing or the rasterizer is unavailable.
-         */
-        get: operations["source_page_jobs__job_id__pages__page__source_get"];
+        /** List Glossaries */
+        get: operations["list_glossaries_api_glossaries_get"];
+        put?: never;
+        /** Upsert Glossary */
+        post: operations["upsert_glossary_api_glossaries_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/glossaries/{term_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/model-profiles": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Model Profiles
-         * @description List all currently registered model capability profiles.
-         */
-        get: operations["list_model_profiles_api_v1_model_profiles_get"];
-        put?: never;
-        /**
-         * Register Model Profile
-         * @description Register a custom model capability profile (built-in profiles cannot be overridden).
-         */
-        post: operations["register_model_profile_api_v1_model_profiles_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/assets/glossary": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Glossary */
-        get: operations["get_glossary_assets_glossary_get"];
-        put?: never;
-        /** Upsert Glossary Term */
-        post: operations["upsert_glossary_term_assets_glossary_post"];
-        /** Delete Glossary Term */
-        delete: operations["delete_glossary_term_assets_glossary_delete"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/assets/glossary/enable": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Enable Glossary
-         * @description Enable the shared glossary without requiring a hand-edited config.
-         */
-        post: operations["enable_glossary_assets_glossary_enable_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/assets/glossary/conflicts": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Glossary Conflicts
-         * @description Sources configured with more than one target rendering.
-         */
-        get: operations["get_glossary_conflicts_assets_glossary_conflicts_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/assets/glossary/import": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Import Glossary
-         * @description Bulk-import CSV/TSV/JSON pairs into the configured glossary file.
-         *
-         *     Mirrors the TM import: parsing is strict, so a malformed payload is a
-         *     422 rather than a silent partial import, and the file's existing format
-         *     is preserved row-for-row. Pairs with an empty side are skipped.
-         */
-        post: operations["import_glossary_assets_glossary_import_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/assets/glossary/upload": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Upload Glossary File
-         * @description Stage a per-book glossary; returns the path a job submit accepts.
-         *
-         *     The console cannot send a filesystem path (browsers do not expose one),
-         *     and asking the operator to type a server-side path was a CLI reflex
-         *     wearing a web form. This stages the bytes the same way ``/jobs/upload``
-         *     stages source documents — timestamped, collision-free, inside the
-         *     managed uploads dir — and the returned ``path`` goes into the job's
-         *     ``glossary`` field untouched.
-         */
-        post: operations["upload_glossary_file_assets_glossary_upload_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/assets/tm": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Get Translation Memory */
-        get: operations["get_translation_memory_assets_tm_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/assets/tm/evict": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Evict Translation Memory */
-        post: operations["evict_translation_memory_assets_tm_evict_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/assets/tm/evict-matching": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Evict Matching Translation Memory */
-        post: operations["evict_matching_translation_memory_assets_tm_evict_matching_post"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/assets/tm/import": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Import Translation Memory
-         * @description Import TMX/JSON pairs into the shared TM (machine provenance by default).
-         *
-         *     An import is unverified, so the default ``machine`` provenance cannot
-         *     downgrade an existing ``human_pe`` row (the store's writeback enforces
-         *     that). Parsing is strict: a malformed payload is a 422, not a silent
-         *     empty import.
-         */
-        post: operations["import_translation_memory_assets_tm_import_post"];
-        delete?: never;
+        /** Delete Glossary */
+        delete: operations["delete_glossary_api_glossaries__term_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1096,345 +317,332 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ArtifactRecord */
+        ArtifactRecord: {
+            /** Artifact Id */
+            artifact_id: string;
+            /** Job Id */
+            job_id: string;
+            /** Format */
+            format: string;
+            /** Layout Variant */
+            layout_variant: string;
+            /** Path */
+            path: string;
+            /** Sha256 */
+            sha256: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Created At */
+            created_at: string;
+        };
+        /** BlockEditResult */
+        BlockEditResult: {
+            block: components["schemas"]["BlockRecord"];
+            gate_report: components["schemas"]["BlockGateReport"];
+        };
         /**
-         * ArtifactFindingResponse
-         * @description One deterministic artifact-gate finding.
+         * BlockGateReport
+         * @description Aggregated deterministic gate outcome for one translated block.
          */
-        ArtifactFindingResponse: {
+        BlockGateReport: {
+            /** Block Id */
+            block_id: string;
+            /** Passed */
+            passed: boolean;
+            /**
+             * Findings
+             * @default []
+             */
+            findings: components["schemas"]["GateFinding"][];
+        };
+        /** BlockRecord */
+        BlockRecord: {
+            /** Job Id */
+            job_id: string;
+            /** Block Id */
+            block_id: string;
+            /** Seq */
+            seq: number;
+            /** Section Id */
+            section_id: string;
+            /** Block Type */
+            block_type: string;
+            /** Translatable */
+            translatable: boolean;
+            /** Source Text */
+            source_text: string;
+            /** Translated Text */
+            translated_text?: string | null;
+            /**
+             * Status
+             * @default pending
+             * @enum {string}
+             */
+            status: "pending" | "translated" | "verified" | "needs_review" | "skipped";
+            /**
+             * Revision
+             * @default 0
+             */
+            revision: number;
+            /** Updated At */
+            updated_at: string;
+        };
+        /** Body_upload_job_api_jobs_upload_post */
+        Body_upload_job_api_jobs_upload_post: {
+            /** File */
+            file: string;
+            /**
+             * Target Lang
+             * @default zh
+             */
+            target_lang: string;
+            /**
+             * Profile
+             * @default general
+             */
+            profile: string;
+            /**
+             * Pdf Parser
+             * @default auto
+             * @enum {string}
+             */
+            pdf_parser: "auto" | "pymupdf" | "vlm" | "docling";
+            /**
+             * Run Llm
+             * @default false
+             */
+            run_llm: boolean;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+        };
+        /** ClaimWorkRequest */
+        ClaimWorkRequest: {
+            /**
+             * Worker Id
+             * @default api-worker
+             */
+            worker_id: string;
+            /**
+             * Limit
+             * @default 1
+             */
+            limit: number;
+            /**
+             * Lease Seconds
+             * @default 600
+             */
+            lease_seconds: number;
+        };
+        /** ClaimWorkResponse */
+        ClaimWorkResponse: {
+            /** Job Id */
+            job_id: string;
+            /** Packages */
+            packages: components["schemas"]["ClaimedWorkPackage"][];
+        };
+        /** ClaimedWorkPackage */
+        ClaimedWorkPackage: {
+            /** Job Id */
+            job_id: string;
+            /** Work Unit Id */
+            work_unit_id: string;
+            /** Claim Token */
+            claim_token: string;
+            /** Section Id */
+            section_id: string;
+            /** Target Lang */
+            target_lang: string;
+            /** System Prefix */
+            system_prefix: string;
+            /**
+             * Context Before
+             * @default []
+             */
+            context_before: string[];
+            /**
+             * Blocks
+             * @default []
+             */
+            blocks: components["schemas"]["WorkBlockItem"][];
+            /**
+             * Glossary
+             * @default []
+             */
+            glossary: components["schemas"]["GlossaryTerm"][];
+        };
+        /** CreateJobRequest */
+        CreateJobRequest: {
+            /** Source Path */
+            source_path: string;
+            /**
+             * Target Lang
+             * @default zh
+             */
+            target_lang: string;
+            /**
+             * Profile
+             * @default general
+             */
+            profile: string;
+            /**
+             * Pdf Parser
+             * @default auto
+             * @enum {string}
+             */
+            pdf_parser: "auto" | "pymupdf" | "vlm" | "docling";
+            /**
+             * Run Llm
+             * @default false
+             */
+            run_llm: boolean;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+        };
+        /** DoctorCheckItem */
+        DoctorCheckItem: {
+            /** Name */
+            name: string;
+            /** Ok */
+            ok: boolean;
+            /** Detail */
+            detail: string;
+        };
+        /** DoctorReport */
+        DoctorReport: {
+            /** Version */
+            version: string;
+            /** Ok */
+            ok: boolean;
+            /** Checks */
+            checks: components["schemas"]["DoctorCheckItem"][];
+        };
+        /** EditBlockRequest */
+        EditBlockRequest: {
+            /** Translated Text */
+            translated_text: string;
+        };
+        /** ExportJobRequest */
+        ExportJobRequest: {
+            /**
+             * Export Format
+             * @default pdf
+             * @enum {string}
+             */
+            export_format: "pdf" | "epub" | "html" | "markdown" | "docx";
+            /**
+             * Layout
+             * @default single
+             * @enum {string}
+             */
+            layout: "single" | "two-col" | "bilingual";
+            /**
+             * Allow Issues
+             * @default false
+             */
+            allow_issues: boolean;
+            /** Font Family */
+            font_family?: string | null;
+        };
+        /** ExportResult */
+        ExportResult: {
+            /** Job Id */
+            job_id: string;
+            artifact: components["schemas"]["ArtifactRecord"];
+            job_gate: components["schemas"]["JobGateReport"];
+            /**
+             * Artifact Findings
+             * @default []
+             */
+            artifact_findings: components["schemas"]["GateFinding"][];
+        };
+        /**
+         * GateFinding
+         * @description Single deterministic verification check outcome.
+         */
+        GateFinding: {
+            /** Gate */
+            gate: string;
             /**
              * Severity
              * @enum {string}
              */
             severity: "info" | "major" | "critical";
-            /** Code */
-            code: string;
-            /** Message */
-            message: string;
-            /** Page */
-            page?: number | null;
-            /** Block Id */
-            block_id?: string | null;
-        };
-        /**
-         * ArtifactReportResponse
-         * @description The on-disk ``artifact_report.json``, as the REST surface publishes it.
-         */
-        ArtifactReportResponse: {
             /** Passed */
             passed: boolean;
-            /** Skipped Reason */
-            skipped_reason?: string | null;
-            /** Stats */
-            stats?: {
-                [key: string]: string | number;
-            };
-            /** Sampled Pages */
-            sampled_pages?: number[];
-            /** Findings */
-            findings?: components["schemas"]["ArtifactFindingResponse"][];
-            /** Parse Noise */
-            parse_noise?: {
-                [key: string]: unknown;
-            } | null;
-        };
-        /**
-         * AssessCost
-         * @description The cost quote, split by component so the UI can show the drivers.
-         */
-        AssessCost: {
-            /** Draft Model */
-            draft_model: string;
-            /** Repair Model */
-            repair_model: string;
-            /** Prefix Tokens Per Call */
-            prefix_tokens_per_call?: number | null;
-            /** Billable Blocks */
-            billable_blocks: number;
-            /** Billable Blocks Is Exact */
-            billable_blocks_is_exact: boolean;
-            /** Prompt Tokens */
-            prompt_tokens: number;
-            /** Completion Tokens */
-            completion_tokens: number;
-            /** Draft Cost Usd Cached */
-            draft_cost_usd_cached?: number | null;
-            /** Draft Cost Usd Uncached */
-            draft_cost_usd_uncached?: number | null;
-            /** Repair Blocks */
-            repair_blocks: number;
-            /** Repair Cost Usd */
-            repair_cost_usd?: number | null;
-            /** Qe Calls */
-            qe_calls: number;
-            /** Qe Cost Usd */
-            qe_cost_usd?: number | null;
-            /** Ocr Page Calls */
-            ocr_page_calls: number;
-            /** Vision Cost Usd */
-            vision_cost_usd?: number | null;
-            /** Rollup Calls */
-            rollup_calls: number;
-            /** Total Cost Usd */
-            total_cost_usd?: number | null;
-        };
-        /**
-         * AssessDocumentFacts
-         * @description Structural facts about the source document.
-         */
-        AssessDocumentFacts: {
-            /** File Name */
-            file_name: string;
-            /** File Size Bytes */
-            file_size_bytes: number;
-            /** Format Ext */
-            format_ext: string;
-            /** Pages */
-            pages: number;
-            /** Chapters */
-            chapters: number;
-            /** Source Chars */
-            source_chars: number;
-            /** Estimated Tokens */
-            estimated_tokens: number;
-            /** Category */
-            category: string;
-            /** Detected Domain */
-            detected_domain: string;
-            /** Domain Confidence */
-            domain_confidence: number;
-            /** Math Density */
-            math_density: string;
-            /** Is Scanned */
-            is_scanned: boolean;
-            /** Primary Engine */
-            primary_engine?: string | null;
-            /** Has Vector Diagrams */
-            has_vector_diagrams?: boolean | null;
-            /** Has Multicolumn */
-            has_multicolumn?: boolean | null;
-            /** Has Formulas */
-            has_formulas?: boolean | null;
-            /** Text Layer Coverage */
-            text_layer_coverage?: number | null;
-            /** Scan Page Share */
-            scan_page_share?: number | null;
-            /** Selected Pages */
-            selected_pages?: number | null;
-        };
-        /**
-         * AssessRoute
-         * @description The engine's recommended routing for this document.
-         */
-        AssessRoute: {
-            /** Mode */
-            mode: string;
-            /** Reason */
-            reason: string;
-            /** Recommended Preset */
-            recommended_preset: string;
-            /** Recommended Dual Mode */
-            recommended_dual_mode: string;
-            /** Recommended Profile */
-            recommended_profile: string;
-            /** Confidence */
-            confidence: number;
-            /** Confidence Basis */
-            confidence_basis: string;
-        };
-        /**
-         * AssessRuntime
-         * @description A heuristic wall-clock estimate (no per-stage history is persisted).
-         */
-        AssessRuntime: {
-            /** Heuristic */
-            heuristic: boolean;
-            /** Est Seconds Low */
-            est_seconds_low: number;
-            /** Est Seconds High */
-            est_seconds_high: number;
-            /** Basis */
-            basis: string;
-        };
-        /**
-         * AssessWarning
-         * @description One degraded probe: a stable machine code plus Chinese human copy.
-         *
-         *     ``params`` carries the values interpolated into ``detail_zh`` so a
-         *     non-Chinese console can render the warning from its own catalogue; it falls
-         *     back to ``detail_zh`` for a code it does not know.
-         */
-        AssessWarning: {
-            /** Code */
-            code: string;
-            /** Level */
-            level: string;
-            /** Detail Zh */
-            detail_zh: string;
-            /** Params */
-            params?: {
+            /** Message */
+            message: string;
+            /** Block Id */
+            block_id?: string | null;
+            /** Evidence */
+            evidence?: {
                 [key: string]: unknown;
             };
         };
-        /** Body_upload_glossary_file_assets_glossary_upload_post */
-        Body_upload_glossary_file_assets_glossary_upload_post: {
-            /** File */
-            file: string;
-        };
-        /** Body_upload_source_document_jobs_upload_post */
-        Body_upload_source_document_jobs_upload_post: {
-            /** File */
-            file: string;
-        };
-        /**
-         * DeliverableItem
-         * @description One file a finished job actually left on disk.
-         */
-        DeliverableItem: {
-            /** Key */
-            key: string;
-            /** Label */
-            label: string;
-            /** Filename */
-            filename: string;
-            /** Size Bytes */
-            size_bytes: number;
-            /** Media Type */
-            media_type: string;
-        };
-        /**
-         * DeliverableListResponse
-         * @description The deliverables endpoint's payload.
-         */
-        DeliverableListResponse: {
+        /** GateResultRecord */
+        GateResultRecord: {
+            /**
+             * Id
+             * @default 0
+             */
+            id: number;
             /** Job Id */
             job_id: string;
-            /** Deliverables */
-            deliverables: components["schemas"]["DeliverableItem"][];
+            /** Block Id */
+            block_id?: string | null;
             /**
-             * Stale
-             * @default false
+             * Revision
+             * @default 0
              */
-            stale: boolean;
-            /** Delivery Verdict */
-            delivery_verdict?: string | null;
-            /** Companion Artifacts */
-            companion_artifacts?: {
-                [key: string]: unknown;
-            }[] | null;
-            /** Delivery Mode */
-            delivery_mode?: string | null;
-            /** Requested Delivery Mode */
-            requested_delivery_mode?: string | null;
-            /** Planned Delivery Mode */
-            planned_delivery_mode?: string | null;
+            revision: number;
+            /** Gate */
+            gate: string;
             /**
-             * Degraded
-             * @default false
+             * Severity
+             * @enum {string}
              */
-            degraded: boolean;
-            /** Degrade Reason */
-            degrade_reason?: string | null;
-            /** Degrade Reason Codes */
-            degrade_reason_codes?: string[];
-            /** Degrade Reason Params */
-            degrade_reason_params?: {
+            severity: "info" | "major" | "critical";
+            /** Passed */
+            passed: boolean;
+            /** Message */
+            message: string;
+            /** Evidence */
+            evidence?: {
                 [key: string]: unknown;
             };
         };
-        /**
-         * EgressConfigRequest
-         * @description Flip the page-egress gate for this server process.
-         */
-        EgressConfigRequest: {
+        /** GlossaryTerm */
+        GlossaryTerm: {
             /**
-             * Allow Page Upload
-             * @description Master gate for shipping rendered page images to model endpoints (render QC, cloud/VLM OCR, visual repair). Text prompts are unaffected.
+             * Id
+             * @default 0
              */
-            allow_page_upload: boolean;
-        };
-        /**
-         * EgressConfigResponse
-         * @description The page-egress gate in force (``UBTConfig.allow_page_upload``).
-         */
-        EgressConfigResponse: {
-            /** Allow Page Upload */
-            allow_page_upload: boolean;
-        };
-        /**
-         * ExtractionStrategy
-         * @description Output extraction strategy.
-         * @enum {string}
-         */
-        ExtractionStrategy: "xml_tag" | "raw" | "cp" | "auto";
-        /**
-         * GlossaryConflictsResponse
-         * @description Sources with more than one configured target rendering.
-         */
-        GlossaryConflictsResponse: {
-            /** Conflicts */
-            conflicts: {
-                [key: string]: unknown;
-            }[];
-        };
-        /**
-         * GlossaryDeleteResponse
-         * @description A delete also reports whether the source was present.
-         */
-        GlossaryDeleteResponse: {
-            /** Path */
-            path: string;
-            /** Terms */
-            terms: {
-                [key: string]: string;
-            }[];
-            /** Removed */
-            removed: boolean;
-        };
-        /**
-         * GlossaryImportRequest
-         * @description Bulk glossary import payload, mirroring the TM import's strictness.
-         */
-        GlossaryImportRequest: {
+            id: number;
             /**
-             * Format
-             * @description Payload format
-             * @enum {string}
+             * Scope
+             * @default global
              */
-            format: "csv" | "tsv" | "json";
+            scope: string;
+            /** Source Term */
+            source_term: string;
+            /** Target Term */
+            target_term: string;
             /**
-             * Content
-             * @description Raw CSV/TSV text or JSON glossary
+             * Strict
+             * @default true
              */
-            content: string;
-        };
-        /**
-         * GlossaryResponse
-         * @description The shared glossary's current contents.
-         */
-        GlossaryResponse: {
-            /** Path */
-            path: string;
-            /** Terms */
-            terms: {
-                [key: string]: string;
-            }[];
-        };
-        /**
-         * GlossaryTermRequest
-         * @description One glossary term to add to (or remove from) the configured glossary file.
-         */
-        GlossaryTermRequest: {
+            strict: boolean;
             /**
-             * Source
-             * @description Source term
-             */
-            source: string;
-            /**
-             * Target
-             * @description Target translation (required when adding)
+             * Notes
              * @default
              */
-            target: string;
+            notes: string;
         };
         /** HTTPValidationError */
         HTTPValidationError: {
@@ -1442,1544 +650,136 @@ export interface components {
             detail?: components["schemas"]["ValidationError"][];
         };
         /**
-         * IssueCountsResponse
-         * @description The fault ribbon: counts by issue kind and by blocking status.
+         * JobGateReport
+         * @description Whole-job deterministic verification verdict.
          */
-        IssueCountsResponse: {
+        JobGateReport: {
             /** Job Id */
             job_id: string;
-            /** Counts */
-            counts: {
-                [key: string]: number;
-            };
-            /** Status */
-            status: {
-                [key: string]: number;
-            };
-            /** Total Issues */
-            total_issues: number;
-            /** Term Drift */
-            term_drift?: {
-                [key: string]: unknown;
-            }[];
+            /** Passed */
+            passed: boolean;
+            /** Critical Count */
+            critical_count: number;
+            /** Major Count */
+            major_count: number;
+            /**
+             * Findings
+             * @default []
+             */
+            findings: components["schemas"]["GateFinding"][];
         };
-        /**
-         * JobAssessRequest
-         * @description Payload to assess a cold document without translating.
-         */
-        JobAssessRequest: {
-            /**
-             * Input Path
-             * @description Path to source document file
-             */
-            input_path: string;
-            /**
-             * Deep
-             * @description Run deep real adapter ingest for exact counts
-             * @default false
-             */
-            deep: boolean;
-            /**
-             * Target Lang
-             * @description Target ISO language code
-             * @default zh
-             */
-            target_lang: string;
-            /**
-             * Source Lang
-             * @description Source ISO language code
-             * @default en
-             */
-            source_lang: string;
-            /** @description Quality preset (high_fidelity, standard, vector_math, preview, fast) */
-            preset?: components["schemas"]["Preset"] | null;
-            /**
-             * Pages
-             * @description Page range filter (e.g. 1-10)
-             */
-            pages?: string | null;
-            /**
-             * Provider
-             * @description Provider block to quote against (must be declared in ubt.toml or be a built-in wire protocol). Endpoint and credentials still come from it.
-             */
-            provider?: string | null;
-            /**
-             * Repair Provider
-             * @description Provider block for the repair tier to quote against (defaults to the primary provider). A name, validated like `provider`.
-             */
-            repair_provider?: string | null;
-            /**
-             * Ocr Mode
-             * @description OCR engine the job will use (affects the vision line)
-             */
-            ocr_mode?: ("off" | "auto" | "local" | "cloud") | null;
-            /**
-             * Max Concurrency
-             * @description Concurrent LLM requests (drives the runtime estimate)
-             */
-            max_concurrency?: number | null;
-            /**
-             * Delivery Mode
-             * @description Requested PDF delivery contract (auto, readable, faithful)
-             */
-            delivery_mode?: ("auto" | "readable" | "faithful") | null;
-            /**
-             * Document Mode
-             * @description Document archetype override (auto, paper, book)
-             */
-            document_mode?: ("auto" | "paper" | "book") | null;
-            /**
-             * Allow Degrade
-             * @description Permit graceful degrade from faithful to readable when page-lock is infeasible
-             */
-            allow_degrade?: boolean | null;
-            /**
-             * Pdf Engine
-             * @description PDF ingestion/render engine selection (auto, docling, native, pdfium)
-             */
-            pdf_engine?: string | null;
-        };
-        /**
-         * JobAssessResponse
-         * @description The full pre-flight assessment report.
-         */
-        JobAssessResponse: {
-            /** Schema Version */
-            schema_version: number;
-            /** Status */
-            status: string;
-            /** Path */
-            path: string;
-            /** Deep */
-            deep: boolean;
-            document: components["schemas"]["AssessDocumentFacts"];
-            route: components["schemas"]["AssessRoute"];
-            cost: components["schemas"]["AssessCost"];
-            runtime: components["schemas"]["AssessRuntime"];
-            /** Quality Signals */
-            quality_signals: string[];
-            /** Warnings */
-            warnings: components["schemas"]["AssessWarning"][];
-            /** Next Step Command */
-            next_step_command: string;
-            /** Meta */
-            meta: {
-                [key: string]: unknown;
-            };
-        };
-        /**
-         * JobDeleteResponse
-         * @description Result of removing a finished job's history from the console.
-         */
-        JobDeleteResponse: {
+        /** JobRecord */
+        JobRecord: {
             /** Job Id */
             job_id: string;
             /**
-             * Removed Ledger
-             * @description The db_dir ledger file(s) were deleted
-             */
-            removed_ledger: boolean;
-            /**
-             * Removed Outputs
-             * @description The per-job deliverable directory was deleted
-             */
-            removed_outputs: boolean;
-        };
-        /**
-         * JobListResponse
-         * @description The job queue, newest first.
-         */
-        JobListResponse: {
-            /** Jobs */
-            jobs: components["schemas"]["JobSummary"][];
-        };
-        /**
-         * JobSpec
-         * @description Single submission model shared by CLI, REST API and MCP.
-         *
-         *     ``input_path`` is the public API field; ``source_path`` is accepted as a
-         *     validation alias for the codec service and for callers that speak in file
-         *     paths. The delivery contract (``delivery_mode``) and the codec layout
-         *     (``layout_mode``/``dual_mode``) are deliberately distinct.
-         */
-        JobSpec: {
-            /**
-             * Input Path
-             * @description Path to source document file
-             */
-            input_path: string;
-            /**
-             * Output Path
-             * @description Optional target path for bilingual file
-             */
-            output_path?: string | null;
-            /**
-             * Target Lang
-             * @description Target ISO language code
-             * @default zh
-             */
-            target_lang: string;
-            /**
-             * Source Lang
-             * @description Source ISO language code
-             * @default en
-             */
-            source_lang: string;
-            /**
-             * Profile
-             * @description Domain profile (auto, general, textbook, paper, etc.)
-             * @default auto
-             */
-            profile: string;
-            /**
-             * Provider
-             * @description Provider block to run this job against (must be declared in ubt.toml or be a built-in wire protocol). Endpoint and credentials still come from that block.
-             */
-            provider?: string | null;
-            /**
-             * Repair Provider
-             * @description Provider block for the repair tier (defaults to the primary provider). A name, validated like `provider`: the named block supplies the repair endpoint and credential.
-             */
-            repair_provider?: string | null;
-            /**
-             * Export Allow Needs Human
-             * @description Allow export to ship NEEDS_HUMAN blocks unverified (default: refuse)
-             */
-            export_allow_needs_human?: boolean | null;
-            /**
-             * Draft Model
-             * @description Override draft model tier
-             */
-            draft_model?: string | null;
-            /**
-             * Repair Model
-             * @description Override repair model tier
-             */
-            repair_model?: string | null;
-            /** @description Quality preset (high_fidelity, standard, vector_math, preview, fast) */
-            preset?: components["schemas"]["Preset"] | null;
-            /**
-             * Pdf Engine
-             * @description PDF extraction/parser engine (native, docling, auto)
-             */
-            pdf_engine?: string | null;
-            /**
-             * Dual Mode
-             * @description What the reader receives (dual, mono, auto)
-             */
-            dual_mode?: ("mono" | "dual" | "auto") | null;
-            /**
-             * Delivery Mode
-             * @description PDF delivery contract: auto, readable or faithful
-             */
-            delivery_mode?: ("auto" | "readable" | "faithful") | null;
-            /**
-             * Allow Degrade
-             * @description When a new faithful request is ineligible, re-route to readable instead of refusing the run (legacy modes are grandfathered)
-             */
-            allow_degrade?: boolean | null;
-            /**
-             * Pages
-             * @description Page range filter (e.g. 1-10)
-             */
-            pages?: string | null;
-            /**
-             * Allow Overflow Compaction
-             * @description Let the codec compact overflowing units once
-             * @default true
-             */
-            allow_overflow_compaction: boolean;
-            /**
-             * Max Overflow Compaction Units
-             * @description Upper bound on compaction units per run
-             * @default 32
-             */
-            max_overflow_compaction_units: number;
-            /**
-             * Glossary
-             * @description Path to an external glossary file to enforce (CLI/MCP parity)
-             */
-            glossary?: string | null;
-            /**
-             * Budget Usd
-             * @description Hard USD cap for this job across every resume; the run fails once priced cost exceeds it
-             */
-            budget_usd?: number | null;
-            /**
-             * Max Concurrency
-             * @description Concurrent LLM requests for this job
-             */
-            max_concurrency?: number | null;
-            /**
-             * Batch Limit
-             * @description Blocks per draft batch
-             */
-            batch_limit?: number | null;
-            /**
-             * Macro Chunk Size
-             * @description Consecutive micro-blocks packed into one draft request (1 = single block)
-             */
-            macro_chunk_size?: number | null;
-            /**
-             * Short Max Pages
-             * @description Page ceiling for the short execution chain
-             */
-            short_max_pages?: number | null;
-            /**
-             * Enable Rolling Summary
-             * @description Carry a rolling chapter summary across draft batches
-             */
-            enable_rolling_summary?: boolean | null;
-            /**
-             * Chapter Streaming Enabled
-             * @description Translate chapter-by-chapter as discovery lands
-             */
-            chapter_streaming_enabled?: boolean | null;
-            /**
-             * Translate Chrome
-             * @description Translate running heads, footers and page chrome
-             */
-            translate_chrome?: boolean | null;
-            /**
-             * Emit Both
-             * @description Emit both the primary and complementary dual_mode deliverables (e.g. mono and bilingual)
-             */
-            emit_both?: boolean | null;
-            /**
-             * Ocr Mode
-             * @description OCR engine (auto, local, cloud, off)
-             */
-            ocr_mode?: ("off" | "auto" | "local" | "cloud") | null;
-            /**
-             * Domain
-             * @description Domain descriptor used for glossary and chrome hints
-             */
-            domain?: string | null;
-            /**
-             * Job Id
-             * @description Optional stable job id (idempotency key)
-             */
-            job_id?: string | null;
-            /**
-             * Priority
-             * @description Queue priority (higher = sooner)
-             * @default 0
-             */
-            priority: number;
-            /**
-             * Dry Run
-             * @description Zero-token rehearsal run (echo provider)
-             * @default false
-             */
-            dry_run: boolean;
-            /**
-             * Rehearsal Auto
-             * @description True when the server (not the client) forced dry_run; resume then runs for real
-             * @default false
-             */
-            rehearsal_auto: boolean;
-            /**
-             * Fresh
-             * @description Discard prior ledger state instead of resuming (unset follows UBT_FRESH)
-             */
-            fresh?: boolean | null;
-            /**
-             * Start Chapter
-             * @description First chapter of the window (run-only key)
-             */
-            start_chapter?: number | null;
-            /**
-             * Max Chapters
-             * @description Chapter-window length (run-only key)
-             */
-            max_chapters?: number | null;
-            /**
-             * Layout Columns
-             * @description Physical column count for a reflowed PDF (1 single, 2 dual). Unset aligns to the source layout; --profile never forces a column count.
-             */
-            layout_columns?: number | null;
-            /**
-             * Layout Mode
-             * @description Codec layout override
-             */
-            layout_mode?: string | null;
-            /**
-             * Enable Dynamic Routing
-             * @description Enable difficulty-aware cascade routing between budget and flagship models
-             */
-            enable_dynamic_routing?: boolean | null;
-            /**
-             * Dynamic Routing Policy
-             * @description Cascade routing policy (pareto, quality_first, cost_first)
-             */
-            dynamic_routing_policy?: ("pareto" | "quality_first" | "cost_first") | null;
-            /**
-             * Ocr Fallback
-             * @description Per-page OCR/VLM fallback aggressiveness (off, missing, weak, all)
-             */
-            ocr_fallback?: ("off" | "missing" | "weak" | "all") | null;
-            /**
-             * Spill Policy
-             * @description Layout overflow handling policy (error, warn, appendix, source_kept_warn)
-             */
-            spill_policy?: ("error" | "warn" | "appendix" | "source_kept_warn") | null;
-        };
-        /**
-         * JobStatusResponse
-         * @description Real-time job status and metric counters.
-         *
-         *     The telemetry fields are the shared :class:`ProgressSnapshot` -- one
-         *     definition for the queue row, the in-memory record and this response.
-         */
-        JobStatusResponse: {
-            /**
-             * Total Blocks
-             * @default 0
-             */
-            total_blocks: number;
-            /**
-             * Drafted Blocks
-             * @default 0
-             */
-            drafted_blocks: number;
-            /**
-             * Repair Pending Blocks
-             * @default 0
-             */
-            repair_pending_blocks: number;
-            /**
-             * Skipped Blocks
-             * @default 0
-             */
-            skipped_blocks: number;
-            /**
-             * Completed Blocks
-             * @default 0
-             */
-            completed_blocks: number;
-            /**
-             * Repaired Blocks
-             * @default 0
-             */
-            repaired_blocks: number;
-            /**
-             * Failed Blocks
-             * @default 0
-             */
-            failed_blocks: number;
-            /**
-             * Needs Human Blocks
-             * @default 0
-             */
-            needs_human_blocks: number;
-            /**
-             * Blocked Human Blocks
-             * @default 0
-             */
-            blocked_human_blocks: number;
-            /**
-             * Processed Blocks
-             * @default 0
-             */
-            processed_blocks: number;
-            /**
-             * Progress Percent
-             * @default 0
-             */
-            progress_percent: number;
-            /**
-             * Current Avg Qe
-             * @default 0
-             */
-            current_avg_qe: number;
-            /**
-             * Bottom 15 Avg Qe
-             * @default 0
-             */
-            bottom_15_avg_qe: number;
-            /**
-             * Qe Measured
-             * @default false
-             */
-            qe_measured: boolean;
-            /** Estimated Cost Usd */
-            estimated_cost_usd?: number | null;
-            /** Stage */
-            stage?: ("extract" | "segment" | "tm" | "translate" | "qe" | "repair" | "render" | "verify" | "package") | null;
-            /** Message */
-            message?: string | null;
-            /** Event Type */
-            event_type?: string | null;
-            /** Output File */
-            output_file?: string | null;
-            /** Report File */
-            report_file?: string | null;
-            /** Artifact Report File */
-            artifact_report_file?: string | null;
-            /** Job Id */
-            job_id: string;
-            /** Status */
-            status: string;
-            /**
-             * Created At
-             * Format: date-time
-             */
-            created_at: string;
-            /** Error */
-            error?: string | null;
-            /** Queue Position */
-            queue_position?: number | null;
-            /**
-             * Rehearsal
-             * @default false
-             */
-            rehearsal: boolean;
-            /** Page Scope */
-            page_scope?: string | null;
-            /** Agent State */
-            agent_state?: string | null;
-            /** Next Action */
-            next_action?: string | null;
-        };
-        /**
-         * JobSubmitResponse
-         * @description Response returned upon successful job enqueueing.
-         */
-        JobSubmitResponse: {
-            /** Job Id */
-            job_id: string;
-            /** Status */
-            status: string;
-            /** Stream Url */
-            stream_url: string;
-            /** Status Url */
-            status_url: string;
-            /**
-             * Rehearsal
-             * @default false
-             */
-            rehearsal: boolean;
-            /**
-             * Reused
-             * @default false
-             */
-            reused: boolean;
-        };
-        /**
-         * JobSummary
-         * @description One row of the operator console's job queue.
-         */
-        JobSummary: {
-            /** Job Id */
-            job_id: string;
-            /** File Name */
-            file_name: string;
-            /** Target Lang */
-            target_lang: string;
-            /** Status */
-            status: string;
-            /** Total Blocks */
-            total_blocks: number;
-            /**
-             * Drafted Blocks
-             * @default 0
-             */
-            drafted_blocks: number;
-            /**
-             * Repair Pending Blocks
-             * @default 0
-             */
-            repair_pending_blocks: number;
-            /** Completed Blocks */
-            completed_blocks: number;
-            /** Failed Blocks */
-            failed_blocks: number;
-            /** Needs Human Blocks */
-            needs_human_blocks: number;
-            /**
-             * Blocked Human Blocks
-             * @default 0
-             */
-            blocked_human_blocks: number;
-            /** Progress Percent */
-            progress_percent: number;
-            /** Estimated Cost Usd */
-            estimated_cost_usd?: number | null;
-            /** Created At */
-            created_at?: string | null;
-            /** Updated At */
-            updated_at?: string | null;
-            /** Has Output */
-            has_output: boolean;
-            /**
-             * Rehearsal
-             * @default false
-             */
-            rehearsal: boolean;
-            /** Agent State */
-            agent_state?: string | null;
-            /** Next Action */
-            next_action?: string | null;
-            /** Page Scope */
-            page_scope?: string | null;
-            /** Last Error */
-            last_error?: string | null;
-        };
-        /**
-         * JobUploadResponse
-         * @description Result of staging an uploaded source document on the server.
-         */
-        JobUploadResponse: {
-            /**
-             * File Path
-             * @description Server-side path to pass as input_path
-             */
-            file_path: string;
-            /**
-             * File Name
-             * @description Original client-side file name
-             */
-            file_name: string;
-            /**
-             * Size Bytes
-             * @description Stored file size in bytes
-             */
-            size_bytes: number;
-        };
-        /**
-         * ModelProfile
-         * @description Declarative capability profile for one model on one provider.
-         *
-         *     Every field is a statement about the endpoint, so a profile is only ever
-         *     attached to a specific ``[providers.<name>]`` block or to the generic
-         *     fallback — never to a model *name* alone.
-         */
-        ModelProfile: {
-            /**
-             * Model Pattern
-             * @description The model id this profile describes, exactly as it is sent on the wire. Resolution is an exact, case-insensitive match; there is no substring matching.
-             */
-            model_pattern: string;
-            /**
-             * @description Prompt assembly strategy (RICH, MINIMAL, HYBRID).
-             * @default hybrid
-             */
-            prompt_strategy: components["schemas"]["PromptStrategy"];
-            /**
-             * @description Output parsing strategy (XML_TAG, RAW, CONVERSATIONAL_PREFIX, AUTO).
-             * @default auto
-             */
-            extraction_strategy: components["schemas"]["ExtractionStrategy"];
-            /**
-             * Supports Reasoning Effort
-             * @description Whether the endpoint accepts a reasoning-effort control. True also means the output-token cap is left unset, because reasoning tokens bill against it and capping them corrupts the visible answer.
-             * @default false
-             */
-            supports_reasoning_effort: boolean;
-            /**
-             * Supports System Prompt
-             * @description Whether the model supports system turns; if False, merged into user prompt.
-             * @default true
-             */
-            supports_system_prompt: boolean;
-            /**
-             * Supports Temperature
-             * @description Whether the model accepts a temperature. False for the reasoning families that reject it with a 400.
-             * @default true
-             */
-            supports_temperature: boolean;
-            /**
-             * Supports Vision
-             * @description Whether the model natively accepts image inputs (multimodal / VLM).
-             * @default false
-             */
-            supports_vision: boolean;
-            /**
-             * Display Name
-             * @description Human-readable model name for diagnostics and logging.
-             * @default
-             */
-            display_name: string;
-            /**
-             * Deployment Backend
-             * @description Backend identifier if specialized. The self-hosted families ('self_hosted', 'ollama', 'llama.cpp', 'llama-swap', 'vllm', 'lmstudio', ...) enable the local retry when a gateway drops the model; 'ollama' is kept as a legacy alias.
-             * @default
-             */
-            deployment_backend: string;
-        };
-        /**
-         * PageGeometryEntry
-         * @description Per-page font compaction and spatial fit telemetry recorded by the native renderer.
-         */
-        PageGeometryEntry: {
-            /** Page No */
-            page_no: number;
-            /** Page W Pt */
-            page_w_pt?: number | null;
-            /** Page H Pt */
-            page_h_pt?: number | null;
-            /** Measured Size Pt */
-            measured_size_pt?: number | null;
-            /** Measured Leading Pt */
-            measured_leading_pt?: number | null;
-            /** Delivered Size Pt */
-            delivered_size_pt?: number | null;
-            /** Delivered Leading Em */
-            delivered_leading_em?: number | null;
-            /** Tracking Em */
-            tracking_em?: number | null;
-            /** Tier */
-            tier?: string | null;
-            /** Fits */
-            fits?: boolean | null;
-        };
-        /**
-         * PageGeometryResponse
-         * @description Aggregate summary + per-page native layout fitting records for a job.
-         */
-        PageGeometryResponse: {
-            /** Job Id */
-            job_id: string;
-            /**
-             * Measured
-             * @default false
-             */
-            measured: boolean;
-            /**
-             * Total Pages
-             * @default 0
-             */
-            total_pages: number;
-            /**
-             * Scaled Pages
-             * @default 0
-             */
-            scaled_pages: number;
-            /**
-             * Overflow Pages
-             * @default 0
-             */
-            overflow_pages: number;
-            /** Min Delivered Size Pt */
-            min_delivered_size_pt?: number | null;
-            /** Pages */
-            pages?: components["schemas"]["PageGeometryEntry"][];
-        };
-        /**
-         * Preset
-         * @description User-facing quality tiers.
-         * @enum {string}
-         */
-        Preset: "high_fidelity" | "standard" | "vector_math" | "preview" | "fast";
-        /**
-         * PromptStrategy
-         * @description Prompt assembly strategy.
-         * @enum {string}
-         */
-        PromptStrategy: "rich" | "minimal" | "hybrid";
-        /**
-         * ProviderDetailResponse
-         * @description One provider block as the console may see it.
-         *
-         *     ``has_credential`` / ``credential_in_file`` are booleans on purpose: whether a
-         *     key is configured decides whether the block can run at all, and a boolean is
-         *     the most that may be revealed about it.
-         *
-         *     **"Configured" means "resolves", not "is written".** A block may carry
-         *     ``api_key = "${OPENCODE_API_KEY}"`` while that variable is unset; the loader
-         *     then hands the router an empty string and every call fails, so a form that
-         *     reported "credential set" for it promised an authentication the next job could
-         *     not perform. ``credential_issue`` names the two failure shapes by code, and
-         *     ``unresolved_vars`` says which exports are missing — names only, never values.
-         */
-        ProviderDetailResponse: {
-            /** Name */
-            name: string;
-            /**
-             * Declared
-             * @description True when the operator declared it in [providers.*]
-             */
-            declared: boolean;
-            /**
-             * Has Credential
-             * @description Whether this block's own credential resolves to a non-empty value. False for an unset ${VAR}: present in the file, unusable on the wire
-             * @default false
-             */
-            has_credential: boolean;
-            /**
-             * Authenticates
-             * @description Whether a call from this block can authenticate at all, counting UBT_LLM_API_KEY. Distinct from has_credential: a keyless block on a deployment that exports the generic variable does run
-             * @default false
-             */
-            authenticates: boolean;
-            /**
-             * Credential Issue
-             * @description Stable code for why the credential is unusable: 'unresolved_variable' when a ${VAR} reference has no value, 'missing' when nothing supplies one, null when it resolves
-             */
-            credential_issue?: string | null;
-            /**
-             * Unresolved Vars
-             * @description Names of ${VAR} references in the block that resolve to nothing
-             */
-            unresolved_vars?: string[];
-            /**
-             * Credential Shadowed By Env
-             * @description True when this block holds a usable credential that UBT_LLM_API_KEY nevertheless outranks. A save is then inert until that variable is unset, and the form must say so rather than promise the next job
-             * @default false
-             */
-            credential_shadowed_by_env: boolean;
-            /**
-             * Credential Hint
-             * @description A fixed mask when a credential is configured, never the value: the console needs to render 'already set', not to read the secret back
-             */
-            credential_hint?: string | null;
-            /**
-             * Credential In File
-             * @description True when the block itself carries the credential
-             * @default false
-             */
-            credential_in_file: boolean;
-            /** Base Url */
-            base_url?: string | null;
-            /** Api Mode */
-            api_mode?: string | null;
-            /** Draft Model */
-            draft_model?: string | null;
-            /** Repair Model */
-            repair_model?: string | null;
-            /** Draft Reasoning Effort */
-            draft_reasoning_effort?: string | null;
-            /** Repair Reasoning Effort */
-            repair_reasoning_effort?: string | null;
-            /** Reasoning Dialect */
-            reasoning_dialect?: string | null;
-            /** Supports Temperature */
-            supports_temperature?: boolean | null;
-            /** Supports Reasoning Effort */
-            supports_reasoning_effort?: boolean | null;
-            /** Supports System Prompt */
-            supports_system_prompt?: boolean | null;
-            /** Supports Vision */
-            supports_vision?: boolean | null;
-            /** Extraction Strategy */
-            extraction_strategy?: string | null;
-            /** Deployment Backend */
-            deployment_backend?: string | null;
-            /** Is Free */
-            is_free?: boolean | null;
-            /** Api Timeout */
-            api_timeout?: number | null;
-            /** Fallback Models */
-            fallback_models?: string[] | null;
-        };
-        /**
-         * ProviderEditRequest
-         * @description One provider block edit from the console.
-         *
-         *     ``extra="forbid"`` so a client that sends a credential gets a 422 naming the
-         *     field instead of a silently ignored key. Every field is optional: an edit
-         *     submits only what changed, and an omitted field is left untouched in the file.
-         */
-        ProviderEditRequest: {
-            /**
-             * Make Default
-             * @description Also write [defaults] provider = name. The console sends this when creating a block, because a declared block that nothing points at is still a rehearsal — the state a fresh install was stuck in
-             */
-            make_default?: boolean | null;
-            /**
-             * Api Key
-             * @description Credential for this provider block. Accepted only on a loopback, non-strict deployment; elsewhere the request is refused and the message says to use the environment or the file.
-             */
-            api_key?: string | null;
-            /**
-             * Base Url
-             * @description Endpoint base URL (http/https). On deployments that refuse credential writes, re-pointing a block that holds a credential is refused for the same reason: the URL decides where the stored credential is sent.
-             */
-            base_url?: string | null;
-            /**
-             * Api Mode
-             * @description Wire protocol (openai-chat, openai-responses, …)
-             */
-            api_mode?: string | null;
-            /**
-             * Draft Model
-             * @description Model id used for drafting
-             */
-            draft_model?: string | null;
-            /**
-             * Repair Model
-             * @description Model id used for repair
-             */
-            repair_model?: string | null;
-            /**
-             * Draft Reasoning Effort
-             * @description Draft reasoning effort
-             */
-            draft_reasoning_effort?: string | null;
-            /**
-             * Repair Reasoning Effort
-             * @description Repair reasoning effort
-             */
-            repair_reasoning_effort?: string | null;
-            /**
-             * Reasoning Dialect
-             * @description How the responses protocol spells a reasoning effort
-             */
-            reasoning_dialect?: string | null;
-            /**
-             * Supports Temperature
-             * @description Whether the endpoint accepts a temperature
-             */
-            supports_temperature?: boolean | null;
-            /**
-             * Supports Reasoning Effort
-             * @description Whether the endpoint accepts a reasoning effort
-             */
-            supports_reasoning_effort?: boolean | null;
-            /**
-             * Supports System Prompt
-             * @description Whether the endpoint accepts a system turn
-             */
-            supports_system_prompt?: boolean | null;
-            /**
-             * Supports Vision
-             * @description Whether the endpoint accepts image input
-             */
-            supports_vision?: boolean | null;
-            /**
-             * Extraction Strategy
-             * @description How to recover the translation (auto, xml_tag, raw, cp)
-             */
-            extraction_strategy?: string | null;
-            /**
-             * Deployment Backend
-             * @description Self-hosted stack serving this model (ollama, vllm, …)
-             */
-            deployment_backend?: string | null;
-            /**
-             * Is Free
-             * @description Declared free (no billable spend)
-             */
-            is_free?: boolean | null;
-            /**
-             * Api Timeout
-             * @description Per-request timeout (s)
-             */
-            api_timeout?: number | null;
-            /**
-             * Fallback Models
-             * @description Ordered model fallback chain
-             */
-            fallback_models?: string[] | null;
-        };
-        /**
-         * QESettingsRequest
-         * @description One edit of the ``[defaults]`` QE keys.
-         *
-         *     ``extra="forbid"`` so a client sending ``qe_judge_api_key`` gets a 422 naming
-         *     the field rather than a silently ignored key: a judge credential belongs in
-         *     the provider block that owns it, not in this form. Every field is optional; an
-         *     omitted field is left untouched, and an explicit ``null`` removes it.
-         */
-        QESettingsRequest: {
-            /** Qe Engine */
-            qe_engine?: ("heuristic" | "tiered") | null;
-            /** Qe Judge Enabled */
-            qe_judge_enabled?: boolean | null;
-            /** Qe Judge Backend */
-            qe_judge_backend?: ("llm" | "gemini_decision" | "systemone" | "brier_logprob") | null;
-            /** Qe Judge Provider */
-            qe_judge_provider?: string | null;
-            /** Qe Judge Model */
-            qe_judge_model?: string | null;
-            /** Qe Threshold */
-            qe_threshold?: number | null;
-            /** Qe Judge Pass Sample */
-            qe_judge_pass_sample?: number | null;
-            /** Qe Judge Sentences */
-            qe_judge_sentences?: boolean | null;
-        };
-        /**
-         * QESettingsResponse
-         * @description The quality-estimation gate as the engine will run it.
-         *
-         *     ``engine`` and ``judge_enabled`` are reported separately on purpose: the
-         *     pipeline selects the LLM judge on ``judge_enabled`` alone and only warns when
-         *     ``engine`` says ``tiered`` without it, so the two can legitimately disagree in
-         *     a hand-edited file. ``measurable`` is the derived fact the console renders —
-         *     without a judge model, no block is scored and the average-QE fields stay at
-         *     their ``0.0`` sentinel.
-         */
-        QESettingsResponse: {
-            /**
-             * Engine
-             * @description Configured QE engine label (heuristic or tiered)
-             */
-            engine: string;
-            /**
-             * Judge Enabled
-             * @description Whether the LLM judge wrapper is on — the switch that scores anything
-             */
-            judge_enabled: boolean;
-            /**
-             * Judge Backend
-             * @description Scoring backend when judge is enabled: generative LLM ('llm') or zero-output-token calibrated Decision Model API ('gemini_decision' / 'systemone' / 'brier_logprob')
-             * @default llm
+             * Status
              * @enum {string}
              */
-            judge_backend: "llm" | "gemini_decision" | "systemone" | "brier_logprob";
+            status: "created" | "planned" | "running" | "paused" | "verifying" | "completed" | "failed" | "cancelled";
+            /** Title */
+            title: string;
+            /** Source Path */
+            source_path: string;
+            /** Source Sha256 */
+            source_sha256: string;
+            /** Source Format */
+            source_format: string;
+            /** Source Lang */
+            source_lang?: string | null;
+            /** Target Lang */
+            target_lang: string;
             /**
-             * Judge Provider
-             * @description Provider block that answers judge calls, when not the translator
+             * Profile
+             * @default general
              */
-            judge_provider?: string | null;
-            /**
-             * Judge Model
-             * @description Model id the judge will actually call; empty when unset
-             * @default
-             */
-            judge_model: string;
-            /**
-             * Judge Model Explicit
-             * @description The id written in qe_judge_model, without the repair_model or provider-block fallback. The edit form seeds from this: seeding from the resolved id would pin an inherited model on an unrelated save
-             */
-            judge_model_explicit?: string | null;
-            /**
-             * Threshold
-             * @description Pass threshold for the quality gate
-             */
-            threshold: number;
-            /**
-             * Judge Pass Sample
-             * @description Stable fraction of clean passes also sent to the judge
-             * @default 0
-             */
-            judge_pass_sample: number;
-            /**
-             * Judge Sentences
-             * @description Score sentence by sentence instead of per block
-             * @default true
-             */
-            judge_sentences: boolean;
-            /**
-             * Measurable
-             * @description True when a run would produce a measured average QE: the judge is on and it has a model to call
-             */
-            measurable: boolean;
-            /**
-             * Env Overrides
-             * @description Fields whose effective value comes from a UBT_QE_* variable. Editing the file cannot change these, so the form says so instead of reporting a save
-             */
-            env_overrides?: string[];
-            /**
-             * Config Source
-             * @description Where the QE settings live (ubt.toml [defaults] or UBT_QE_*)
-             * @default
-             */
-            config_source: string;
-        };
-        /**
-         * ReExportRequest
-         * @description Optional payload overriding the delivery contract during a zero-token re-export.
-         */
-        ReExportRequest: {
-            /**
-             * Delivery
-             * @description Optional delivery contract override (auto, readable, faithful)
-             */
-            delivery?: ("auto" | "readable" | "faithful") | null;
-        };
-        /**
-         * RuntimeActiveModel
-         * @description The provider and models the engine will actually call, right now.
-         */
-        RuntimeActiveModel: {
-            /**
-             * Provider
-             * @description Selected provider name (UBT_PROVIDER / --provider)
-             */
-            provider: string;
-            /**
-             * Draft Model
-             * @description Model used for drafting; empty when unconfigured
-             */
-            draft_model: string;
-            /**
-             * Repair Model
-             * @description Model used for repair; empty when unconfigured
-             */
-            repair_model: string;
-            /**
-             * Base Url
-             * @description Endpoint the selected provider resolves to
-             */
-            base_url: string;
-            /**
-             * Api Mode
-             * @description Wire protocol (openai-chat, openai-responses, …)
-             */
-            api_mode: string;
-            /**
-             * Matched Pattern
-             * @description Capability profile this model resolved to, or null when it fell through to the generic default
-             */
-            matched_pattern?: string | null;
-            /**
-             * Prompt Strategy
-             * @description Prompt strategy the resolved profile selects
-             */
-            prompt_strategy: string;
-            /**
-             * Display Name
-             * @description Human-readable name of the resolved profile
-             */
-            display_name: string;
-            /**
-             * Declared Capability
-             * @description Capability flags the provider block states outright. Every other flag is the conservative default, not a measurement of the endpoint.
-             */
-            declared_capability?: string[];
-            /**
-             * Supports Temperature
-             * @description Whether a temperature is sent
-             */
-            supports_temperature?: boolean | null;
-            /**
-             * Supports Reasoning Effort
-             * @description Whether a reasoning effort is sent
-             */
-            supports_reasoning_effort?: boolean | null;
-            /**
-             * Supports System Prompt
-             * @description Whether the system turn is sent as its own message
-             */
-            supports_system_prompt?: boolean | null;
-            /**
-             * Supports Vision
-             * @description Whether a page image may be sent to this model
-             */
-            supports_vision?: boolean | null;
-            /**
-             * Extraction Strategy
-             * @description How the translation is recovered from the completion
-             * @default
-             */
-            extraction_strategy: string;
-            /**
-             * Can Translate
-             * @description True when a submit would translate for real. False means the server would downgrade it to a zero-token rehearsal (no model, or no real credential) — the wizard says so before the button is pressed
-             * @default false
-             */
-            can_translate: boolean;
-            /**
-             * Allow Page Upload
-             * @description True when rendered page images may leave this machine. Cloud OCR and VLM formula enrichment both require it; with it false the pipeline skips them cleanly, so the console must say so instead of offering a switch that silently does nothing
-             * @default false
-             */
-            allow_page_upload: boolean;
-        };
-        /**
-         * RuntimeConfigResponse
-         * @description Read-only model/provider configuration actually in force.
-         *
-         *     Credentials are never included: provider blocks are filtered through an
-         *     allow-list before they reach this model.
-         */
-        RuntimeConfigResponse: {
-            active: components["schemas"]["RuntimeActiveModel"];
-            /** Providers */
-            providers: components["schemas"]["RuntimeProvider"][];
-            /**
-             * Provider Config Source
-             * @description Where provider settings live (ubt.toml or the UBT_* environment)
-             */
-            provider_config_source: string;
-            /**
-             * Credential Source
-             * @description Where the credential comes from when the console may not write it
-             * @default
-             */
-            credential_source: string;
-            /**
-             * Can Write Credential
-             * @description True on a loopback, non-strict deployment. False means the console must not offer a credential field at all, and says why
-             * @default false
-             */
-            can_write_credential: boolean;
-            /**
-             * Frozen Fields Changed
-             * @description Deployment-bound fields edited in the file that need a restart. They are decided once at boot, so reporting them is the difference between a control that works and one that silently does nothing
-             */
-            frozen_fields_changed?: string[];
-        };
-        /**
-         * RuntimeProvider
-         * @description One declared provider, with credentials deliberately omitted.
-         */
-        RuntimeProvider: {
-            /** Name */
-            name: string;
-            /**
-             * Active
-             * @description True for the provider currently selected
-             */
-            active: boolean;
-            /**
-             * Is Default
-             * @description True when [defaults] provider names this block. Distinct from ``active``: UBT_PROVIDER / --provider outrank the file, so the panel must be able to show what the file says separately from what runs
-             * @default false
-             */
-            is_default: boolean;
-            /**
-             * Available
-             * @description False when the block could not be loaded
-             */
-            available: boolean;
-            /**
-             * Declared
-             * @description True when the operator declared it in [providers.*]
-             * @default false
-             */
-            declared: boolean;
-            /**
-             * Is Alias
-             * @description True for a bare protocol alias (chat, claude, responses)
-             * @default false
-             */
-            is_alias: boolean;
-            /**
-             * Alias Of
-             * @description The canonical wire protocol an alias stands for (``claude`` -> ``anthropic-messages``), or null for a protocol or a declared block
-             */
-            alias_of?: string | null;
-            /**
-             * Is Protocol
-             * @description True for the four canonical wire protocols (openai-chat, …). They are the names a [providers.*] block should carry; an alias is a shortcut to one of them
-             * @default false
-             */
-            is_protocol: boolean;
-            /** Base Url */
-            base_url?: string | null;
-            /** Api Mode */
-            api_mode?: string | null;
-            /** Draft Model */
-            draft_model?: string | null;
-            /** Repair Model */
-            repair_model?: string | null;
-            /**
-             * Is Free
-             * @description Declared free (no billable spend)
-             * @default false
-             */
-            is_free: boolean;
-            /**
-             * Credential Issue
-             * @description Why this provider cannot authenticate, as a stable code ('unresolved_variable' or 'missing'), or null when it can. The variable name is not included: it belongs on the single-provider endpoint the operator opens to fix it
-             */
-            credential_issue?: string | null;
-            /** Supports Temperature */
-            supports_temperature?: boolean | null;
-            /** Supports Reasoning Effort */
-            supports_reasoning_effort?: boolean | null;
-            /** Supports System Prompt */
-            supports_system_prompt?: boolean | null;
-            /** Supports Vision */
-            supports_vision?: boolean | null;
-            /** Extraction Strategy */
-            extraction_strategy?: string | null;
-            /** Deployment Backend */
-            deployment_backend?: string | null;
-        };
-        /**
-         * SegmentEditRequest
-         * @description A human post-edit of one block's target text (L3 workbench).
-         */
-        SegmentEditRequest: {
-            /** Target Text */
-            target_text: string;
-        };
-        /**
-         * SegmentItem
-         * @description One finalized block as the workbench grid shows it.
-         *
-         *     Mirrors :func:`ubt.api.review.serialize_segment`; that function is the
-         *     runtime owner, this is the published shape.
-         */
-        SegmentItem: {
-            /** Block Id */
-            block_id: string;
-            /** Spine Index */
-            spine_index: number;
-            /** Page */
-            page?: number | null;
-            /** Block Type */
-            block_type: string;
-            /** Status */
-            status: string;
-            /**
-             * Skip Translate
-             * @default false
-             */
-            skip_translate: boolean;
-            /** Policy Reason */
-            policy_reason?: string | null;
-            /** Source Text */
-            source_text: string;
-            /** Target Text */
-            target_text: string;
-            /**
-             * Delivered Text
-             * @default
-             */
-            delivered_text: string;
-            /**
-             * Repair Failed
-             * @default false
-             */
-            repair_failed: boolean;
-            /** Repair Error */
-            repair_error?: string | null;
-            /**
-             * Quarantined
-             * @default false
-             */
-            quarantined: boolean;
-            /** Mtqe Score */
-            mtqe_score?: number | null;
-            /** Mtqe Score Source */
-            mtqe_score_source?: string | null;
-            /** Decision Confidence */
-            decision_confidence?: number | null;
-            /** Route Tier */
-            route_tier?: string | null;
-            /** Error Flags */
-            error_flags?: string[];
-            /** Issues */
-            issues?: string[];
-            /**
-             * Human Verified
-             * @default false
-             */
-            human_verified: boolean;
-            /**
-             * Tm Hit
-             * @default false
-             */
-            tm_hit: boolean;
-            /**
-             * Repair Rounds
-             * @default 0
-             */
-            repair_rounds: number;
-            /** Glossary Hits */
-            glossary_hits?: string[];
-            /** Mqm Severity */
-            mqm_severity?: string | null;
-            /** Mqm Spans */
-            mqm_spans?: {
-                [key: string]: unknown;
-            }[];
-            /** Provenance */
-            provenance?: {
+            profile: string;
+            /** Config */
+            config?: {
                 [key: string]: unknown;
             };
-        };
-        /**
-         * SegmentListResponse
-         * @description A page of segments plus the filtered total.
-         */
-        SegmentListResponse: {
-            /** Job Id */
-            job_id: string;
-            /** Total */
-            total: number;
-            /** Segments */
-            segments: components["schemas"]["SegmentItem"][];
-        };
-        /**
-         * SystemInfoResponse
-         * @description The console's security-boundary panel: where this server is reachable and
-         *     what it is allowed to touch.
-         */
-        SystemInfoResponse: {
-            /** Version */
-            version: string;
-            /**
-             * Host
-             * @description Host this request reached (client-visible)
-             */
-            host: string;
-            /**
-             * Port
-             * @description Port this request reached (client-visible)
-             */
-            port?: number | null;
-            /**
-             * Is Loopback
-             * @description True when the request arrived on a loopback host
-             */
-            is_loopback: boolean;
-            /**
-             * Auth Enabled
-             * @description True when an API key gate is configured
-             */
-            auth_enabled: boolean;
-            /**
-             * Allowed Bases
-             * @description Filesystem roots the server will read/write
-             */
-            allowed_bases: string[];
-            /** Db Dir */
-            db_dir: string;
-            /**
-             * Job Mode
-             * @description embedded (in-process) or queue (worker-drained)
-             */
-            job_mode: string;
-            /**
-             * Disk Free Gb
-             * @description Free disk space in GB on the db_dir volume
-             */
-            disk_free_gb?: number | null;
-            /**
-             * Wal Status
-             * @description Journal mode the ledger runs with (not a live probe)
-             */
-            wal_status?: string | null;
-        };
-        /**
-         * TMBulkEvictRequest
-         * @description Delete the exact filtered scope shown in the confirmation dialog.
-         */
-        TMBulkEvictRequest: {
-            /** Expected Total */
-            expected_total: number;
-            /** Src Lang */
-            src_lang?: string | null;
-            /** Tgt Lang */
-            tgt_lang?: string | null;
-            /** Query */
-            query?: string | null;
-            /** Provenance */
-            provenance?: ("machine" | "human_pe") | null;
-            /** Usage */
-            usage?: ("never" | "used") | null;
-        };
-        /**
-         * TMEntryItem
-         * @description One translation-memory row as the console lists it.
-         */
-        TMEntryItem: {
-            /** Id */
-            id: number;
-            /** Src Lang */
-            src_lang: string;
-            /** Tgt Lang */
-            tgt_lang: string;
-            /** Source Text */
-            source_text: string;
-            /** Target Text */
-            target_text: string;
-            /** Provenance */
-            provenance: string;
-            /** Domain */
-            domain: string;
-            /** Use Count */
-            use_count: number;
             /** Created At */
             created_at: string;
             /** Updated At */
             updated_at: string;
         };
-        /**
-         * TMImportRequest
-         * @description Import translation-memory pairs from a TMX or JSON payload (L4 assets).
-         */
-        TMImportRequest: {
+        /** JobSummary */
+        JobSummary: {
+            job: components["schemas"]["JobRecord"];
+            /** Total Blocks */
+            total_blocks: number;
+            /** Translatable Blocks */
+            translatable_blocks: number;
+            /** Verified Blocks */
+            verified_blocks: number;
+            /** Needs Review Blocks */
+            needs_review_blocks: number;
+            /** Pending Blocks */
+            pending_blocks: number;
+            /** Total Work Units */
+            total_work_units: number;
+            /** Completed Work Units */
+            completed_work_units: number;
+            /** Open Critical Issues */
+            open_critical_issues: number;
+            /** Open Major Issues */
+            open_major_issues: number;
             /**
-             * Format
-             * @description Payload format
-             * @enum {string}
+             * Artifacts
+             * @default []
              */
-            format: "tmx" | "json";
-            /**
-             * Content
-             * @description Raw TMX XML or JSON text
-             */
-            content: string;
-            /**
-             * Src Lang
-             * @description Fallback source language for rows without one
-             */
-            src_lang: string;
-            /**
-             * Tgt Lang
-             * @description Fallback target language for rows without one
-             */
-            tgt_lang: string;
-            /**
-             * Provenance
-             * @description machine = unverified import (cannot downgrade existing human rows)
-             * @default machine
-             * @enum {string}
-             */
-            provenance: "machine" | "human_pe";
+            artifacts: components["schemas"]["ArtifactRecord"][];
         };
-        /**
-         * TMListResponse
-         * @description A page of the shared translation memory.
-         */
-        TMListResponse: {
-            /** Total */
-            total: number;
-            /** Offset */
-            offset: number;
-            /** Limit */
-            limit: number;
-            /** Machine Count */
-            machine_count: number;
-            /** Human Count */
-            human_count: number;
-            /** Never Used Count */
-            never_used_count: number;
-            /** Entries */
-            entries: components["schemas"]["TMEntryItem"][];
+        /** SubmitWorkRequest */
+        SubmitWorkRequest: {
+            /** Work Unit Id */
+            work_unit_id: string;
+            /** Claim Token */
+            claim_token: string;
+            /** Translations */
+            translations: {
+                [key: string]: string;
+            };
         };
-        /**
-         * TMevictRequest
-         * @description Translation-memory rows to evict, by id.
-         */
-        TMevictRequest: {
-            /** Ids */
-            ids: number[];
+        /** SubmitWorkResult */
+        SubmitWorkResult: {
+            /** Job Id */
+            job_id: string;
+            /** Work Unit Id */
+            work_unit_id: string;
+            /**
+             * Accepted Blocks
+             * @default []
+             */
+            accepted_blocks: string[];
+            /** Failed Blocks */
+            failed_blocks?: {
+                [key: string]: components["schemas"]["GateFinding"][];
+            };
+            /** Work Unit Status */
+            work_unit_status: string;
         };
-        /**
-         * TermPropagationRequest
-         * @description Replace one offending term surface with its canonical rendering (L3).
-         */
-        TermPropagationRequest: {
-            /**
-             * Block Id
-             * @description Block the action was invoked from
-             */
-            block_id: string;
-            /**
-             * Surface
-             * @description Offending surface to replace
-             */
-            surface: string;
-            /**
-             * Expected
-             * @description Canonical rendering to write
-             */
-            expected: string;
+        /** UpsertGlossaryRequest */
+        UpsertGlossaryRequest: {
             /**
              * Scope
-             * @description block = only this block, subsequent = this and later blocks, all = whole book
-             * @default all
-             * @enum {string}
+             * @default global
              */
-            scope: "block" | "subsequent" | "all";
+            scope: string;
+            /** Source Term */
+            source_term: string;
+            /** Target Term */
+            target_term: string;
+            /**
+             * Strict
+             * @default true
+             */
+            strict: boolean;
+            /**
+             * Notes
+             * @default
+             */
+            notes: string;
         };
         /** ValidationError */
         ValidationError: {
@@ -2994,6 +794,17 @@ export interface components {
             /** Context */
             ctx?: Record<string, never>;
         };
+        /** WorkBlockItem */
+        WorkBlockItem: {
+            /** Block Id */
+            block_id: string;
+            /** Section Id */
+            section_id: string;
+            /** Block Type */
+            block_type: string;
+            /** Source Text */
+            source_text: string;
+        };
     };
     responses: never;
     parameters: never;
@@ -3003,16 +814,12 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
-    health_health_get: {
+    system_health_api_system_health_get: {
         parameters: {
             query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
+            header?: never;
             path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -3027,27 +834,14 @@ export interface operations {
                     };
                 };
             };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
         };
     };
-    create_session_system_session_post: {
+    system_doctor_api_system_doctor_get: {
         parameters: {
             query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
+            header?: never;
             path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -3057,423 +851,19 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: boolean;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["DoctorReport"];
                 };
             };
         };
     };
-    delete_session_system_session_delete: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: boolean;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    system_runtime_config_system_runtime_config_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["RuntimeConfigResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_system_boundary_system_boundary_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    system_qe_config_system_qe_config_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QESettingsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    put_qe_config_system_qe_config_put: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["QESettingsRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["QESettingsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_egress_config_system_egress_config_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EgressConfigResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    put_egress_config_system_egress_config_put: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["EgressConfigRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["EgressConfigResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_provider_system_providers__name__get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path: {
-                name: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProviderDetailResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    put_provider_system_providers__name__put: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path: {
-                name: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ProviderEditRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProviderDetailResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_provider_route_system_providers__name__delete: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path: {
-                name: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    set_default_provider_route_system_providers__name__default_put: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path: {
-                name: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    system_doctor_system_doctor_get: {
+    list_jobs_api_jobs_get: {
         parameters: {
             query?: {
-                probe?: boolean;
+                limit?: number;
             };
-            header?: {
-                "x-api-key"?: string | null;
-            };
+            header?: never;
             path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -3483,7 +873,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["JobRecord"][];
                 };
             };
             /** @description Validation Error */
@@ -3497,90 +887,16 @@ export interface operations {
             };
         };
     };
-    system_info_system_info_get: {
+    create_job_api_jobs_post: {
         parameters: {
             query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
+            header?: never;
             path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SystemInfoResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    assess_job_jobs_assess_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["JobAssessRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobAssessResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    upload_source_document_jobs_upload_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "multipart/form-data": components["schemas"]["Body_upload_source_document_jobs_upload_post"];
+                "application/json": components["schemas"]["CreateJobRequest"];
             };
         };
         responses: {
@@ -3590,7 +906,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JobUploadResponse"];
+                    "application/json": components["schemas"]["JobSummary"];
                 };
             };
             /** @description Validation Error */
@@ -3604,31 +920,26 @@ export interface operations {
             };
         };
     };
-    submit_job_jobs_submit_post: {
+    upload_job_api_jobs_upload_post: {
         parameters: {
             query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
+            header?: never;
             path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["JobSpec"];
+                "multipart/form-data": components["schemas"]["Body_upload_job_api_jobs_upload_post"];
             };
         };
         responses: {
             /** @description Successful Response */
-            202: {
+            201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JobSubmitResponse"];
+                    "application/json": components["schemas"]["JobSummary"];
                 };
             };
             /** @description Validation Error */
@@ -3642,19 +953,14 @@ export interface operations {
             };
         };
     };
-    list_jobs_jobs_get: {
+    get_job_api_jobs__job_id__get: {
         parameters: {
-            query?: {
-                limit?: number;
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
             };
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -3664,7 +970,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["JobListResponse"];
+                    "application/json": components["schemas"]["JobSummary"];
                 };
             };
             /** @description Validation Error */
@@ -3678,19 +984,47 @@ export interface operations {
             };
         };
     };
-    cancel_job_jobs__job_id__cancel_post: {
+    delete_job_api_jobs__job_id__delete: {
         parameters: {
             query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
+            header?: never;
             path: {
                 job_id: string;
             };
-            cookie?: {
-                ubt_session?: string | null;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
+                };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_job_api_jobs__job_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -3716,343 +1050,51 @@ export interface operations {
             };
         };
     };
-    resume_job_jobs__job_id__resume_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    reparse_job_jobs__job_id__reparse_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_job_jobs__job_id__delete: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobDeleteResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_status_jobs__job_id__status_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["JobStatusResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    stream_progress_jobs__job_id__stream_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_report_jobs__job_id__report_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_artifact_report_jobs__job_id__artifact_report_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ArtifactReportResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_delivery_contract_jobs__job_id__delivery_contract_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_page_geometry_jobs__job_id__page_geometry_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["PageGeometryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    download_file_jobs__job_id__download_get: {
+    run_job_api_jobs__job_id__run_post: {
         parameters: {
             query?: {
-                force?: boolean;
+                dry_run?: boolean;
             };
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
+            header?: never;
             path: {
                 job_id: string;
             };
-            cookie?: {
-                ubt_session?: string | null;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    stream_job_events_api_jobs__job_id__events_get: {
+        parameters: {
+            query?: {
+                after_seq?: number;
+            };
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -4076,59 +1118,16 @@ export interface operations {
             };
         };
     };
-    list_deliverables_jobs__job_id__deliverables_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["DeliverableListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    download_deliverable_jobs__job_id__download__key__get: {
+    list_blocks_api_jobs__job_id__blocks_get: {
         parameters: {
             query?: {
-                inline?: boolean;
-                force?: boolean;
+                status_filter?: string | null;
             };
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
+            header?: never;
             path: {
                 job_id: string;
-                key: string;
             };
-            cookie?: {
-                ubt_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -4138,7 +1137,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["BlockRecord"][];
                 };
             };
             /** @description Validation Error */
@@ -4152,102 +1151,19 @@ export interface operations {
             };
         };
     };
-    list_segments_jobs__job_id__segments_get: {
-        parameters: {
-            query?: {
-                status?: string | null;
-                block_type?: string | null;
-                sort?: "spine" | "uncertainty" | "lowest_score";
-                limit?: number;
-                offset?: number;
-            };
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["SegmentListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_issues_jobs__job_id__issues_get: {
+    edit_block_api_jobs__job_id__blocks__block_id__patch: {
         parameters: {
             query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["IssueCountsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    edit_segment_jobs__job_id__segments__block_id__post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
+            header?: never;
             path: {
                 job_id: string;
                 block_id: string;
             };
-            cookie?: {
-                ubt_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SegmentEditRequest"];
+                "application/json": components["schemas"]["EditBlockRequest"];
             };
         };
         responses: {
@@ -4257,7 +1173,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["BlockEditResult"];
                 };
             };
             /** @description Validation Error */
@@ -4271,23 +1187,49 @@ export interface operations {
             };
         };
     };
-    re_export_jobs__job_id__re_export_post: {
+    list_issues_api_jobs__job_id__issues_get: {
         parameters: {
             query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
+            header?: never;
             path: {
                 job_id: string;
             };
-            cookie?: {
-                ubt_session?: string | null;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GateResultRecord"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
-        requestBody?: {
+    };
+    claim_work_api_jobs__job_id__work_claim_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
             content: {
-                "application/json": components["schemas"]["ReExportRequest"] | null;
+                "application/json": components["schemas"]["ClaimWorkRequest"];
             };
         };
         responses: {
@@ -4297,7 +1239,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["ClaimWorkResponse"];
                 };
             };
             /** @description Validation Error */
@@ -4311,20 +1253,116 @@ export interface operations {
             };
         };
     };
-    segment_terms_jobs__job_id__segments__block_id__terms_get: {
+    submit_work_api_jobs__job_id__work_submit_post: {
         parameters: {
             query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
+            header?: never;
             path: {
                 job_id: string;
-                block_id: string;
             };
-            cookie?: {
-                ubt_session?: string | null;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmitWorkRequest"];
             };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubmitWorkResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    export_job_api_jobs__job_id__export_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExportJobRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExportResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_artifacts_api_jobs__job_id__artifacts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ArtifactRecord"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    download_artifact_api_jobs__job_id__artifacts__artifact_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                artifact_id: string;
+            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -4348,63 +1386,78 @@ export interface operations {
             };
         };
     };
-    propagate_term_jobs__job_id__term_propagation_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TermPropagationRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    preview_page_jobs__job_id__pages__page__preview_get: {
+    list_glossaries_api_glossaries_get: {
         parameters: {
             query?: {
-                dpi?: number;
-                bilingual?: boolean;
+                scope?: string | null;
             };
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryTerm"][];
+                };
             };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upsert_glossary_api_glossaries_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertGlossaryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryTerm"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_glossary_api_glossaries__term_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
             path: {
-                job_id: string;
-                page: number;
+                term_id: number;
             };
-            cookie?: {
-                ubt_session?: string | null;
-            };
+            cookie?: never;
         };
         requestBody?: never;
         responses: {
@@ -4414,514 +1467,9 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    source_page_jobs__job_id__pages__page__source_get: {
-        parameters: {
-            query?: {
-                dpi?: number;
-            };
-            header?: {
-                "x-ubt-tenant"?: string | null;
-                "x-api-key"?: string | null;
-            };
-            path: {
-                job_id: string;
-                page: number;
-            };
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    list_model_profiles_api_v1_model_profiles_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ModelProfile"][];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    register_model_profile_api_v1_model_profiles_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ModelProfile"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ModelProfile"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_glossary_assets_glossary_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GlossaryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    upsert_glossary_term_assets_glossary_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["GlossaryTermRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GlossaryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    delete_glossary_term_assets_glossary_delete: {
-        parameters: {
-            query: {
-                source: string;
-            };
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GlossaryDeleteResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    enable_glossary_assets_glossary_enable_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GlossaryResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_glossary_conflicts_assets_glossary_conflicts_get: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["GlossaryConflictsResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    import_glossary_assets_glossary_import_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["GlossaryImportRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    upload_glossary_file_assets_glossary_upload_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "multipart/form-data": components["schemas"]["Body_upload_glossary_file_assets_glossary_upload_post"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    get_translation_memory_assets_tm_get: {
-        parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-                src_lang?: string | null;
-                tgt_lang?: string | null;
-                query?: string | null;
-                provenance?: string | null;
-                usage?: string | null;
-                sort?: string;
-            };
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TMListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    evict_translation_memory_assets_tm_evict_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TMevictRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    evict_matching_translation_memory_assets_tm_evict_matching_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TMBulkEvictRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
-    import_translation_memory_assets_tm_import_post: {
-        parameters: {
-            query?: never;
-            header?: {
-                "x-api-key"?: string | null;
-            };
-            path?: never;
-            cookie?: {
-                ubt_session?: string | null;
-            };
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TMImportRequest"];
-            };
-        };
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": unknown;
+                    "application/json": {
+                        [key: string]: boolean;
+                    };
                 };
             };
             /** @description Validation Error */

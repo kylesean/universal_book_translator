@@ -7,12 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from ubt.adapters.pdf.typst_compile import resolve_typst_binary
 from ubt.render.typst.math_ast_transpiler import (
     has_latex_environments,
     transpile_latex_ast,
 )
 from ubt.render.typst.math_transpiler import typstify_math, typstify_math_span
+from ubt.render.typst.typst_compile import resolve_typst_binary
 
 pytestmark = pytest.mark.fast
 

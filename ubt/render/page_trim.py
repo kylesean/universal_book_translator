@@ -159,22 +159,22 @@ def measure_trim(source_path: Path | str | None) -> TrimSize | None:
     if not path.exists() or path.suffix.lower() != ".pdf":
         return None
     try:
-        import pikepdf
-
-        from ubt.adapters.pdf.pdf_struct import page_rotation, page_size
+        import pymupdf
     except Exception as exc:  # pragma: no cover - import failure
         logger.debug("Trim measurement unavailable: %s", exc)
         return None
 
     sizes: Counter[tuple[float, float]] = Counter()
     try:
-        with pikepdf.open(path) as pdf:
-            total = len(pdf.pages)
+        with pymupdf.open(str(path)) as pdf:
+            total = len(pdf)
             if total == 0:
                 return None
-            for page in pdf.pages:
-                w_pt, h_pt = page_size(page)
-                if page_rotation(page) % 180 == 90:
+            for page in pdf:
+                mb = page.mediabox
+                w_pt = abs(float(mb.x1) - float(mb.x0))
+                h_pt = abs(float(mb.y1) - float(mb.y0))
+                if int(page.rotation) % 180 == 90:
                     w_pt, h_pt = h_pt, w_pt
                 w_mm = w_pt * MM_PER_PT
                 h_mm = h_pt * MM_PER_PT

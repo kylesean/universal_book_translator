@@ -1,6 +1,4 @@
-"""``python -m ubt.mcp`` — same clean-exit path as the ``ubt-mcp`` script."""
-
-from __future__ import annotations
+"""Allow ``python -m ubt.mcp`` invocation."""
 
 from ubt.mcp._entrypoint import main
 

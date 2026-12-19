@@ -175,3 +175,18 @@ local one.
   capable **repair model** has to notice the same loss and write it back — a 4B
   translation model cannot, which is why `repair_model` is separate from
   `draft_model` in the first place.
+
+## v2 Decision Model Plane (`DecisionQERunner`)
+
+Alongside the generative `LLMJudgeQERunner`, UBT v2 provides a zero-output-token
+calibrated probability judge (`ubt/core/qe/decision_judge.py`, `DecisionQERunner`)
+backed by `DecisionProvider` (`gemini_decision`, `systemone`, or `brier_logprob`):
+
+* Enable via `--decision-enabled --decision-backend <gemini_decision|systemone|brier_logprob>`
+  (or `UBT_DECISION_ENABLED=1` / `UBT_DECISION_BACKEND=...`).
+* Unlike the generative judge, `DecisionQERunner.is_calibrated()` returns `True`:
+  its calibrated confidence (`qe_confidence`) is persisted to the v2000 ledger to
+  drive Uncertainty-First sorting in the Review Workbench.
+* On transport or missing-answer failures, `DecisionQERunner` returns the shared
+  `_JUDGE_NO_OPINION` (`-1.0`) sentinel so `TieredQERunner` preserves the heuristic
+  score and increments `judge_errors` rather than dragging clean blocks downward.

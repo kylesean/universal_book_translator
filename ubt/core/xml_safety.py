@@ -53,14 +53,14 @@ _DOCTYPE_TOKEN = "<!DOCTYPE"
 _STYLESHEET_PI_TOKEN = "<?xml-stylesheet"
 
 
-def _find_doctype_start(text: str) -> int:
-    """Index of the first DOCTYPE declaration in ``text``, or ``-1``."""
-    return text.find(_DOCTYPE_TOKEN)
+def _find_doctype_start(text: str, pos: int = 0) -> int:
+    """Index of the first DOCTYPE declaration in ``text`` at/after ``pos``, or ``-1``."""
+    return text.find(_DOCTYPE_TOKEN, pos)
 
 
-def _find_stylesheet_pi_start(text: str) -> int:
-    """Index of the first xml-stylesheet processing instruction, or ``-1``."""
-    return text.find(_STYLESHEET_PI_TOKEN)
+def _find_stylesheet_pi_start(text: str, pos: int = 0) -> int:
+    """Index of the first xml-stylesheet processing instruction at/after ``pos``, or ``-1``."""
+    return text.find(_STYLESHEET_PI_TOKEN, pos)
 
 
 def strip_doctype_declarations(text: str) -> str:
@@ -77,10 +77,22 @@ def strip_doctype_declarations(text: str) -> str:
     anyway, and there is nothing before the declaration worth keeping less
     than what follows it.
     """
+    current = text
+    # Iterate to fixed point so nested smuggling like ``<!DO<!DOCTYPE x>CTYPE ...>``
+    # cannot reconstitute a DOCTYPE after a single pass.
+    for _ in range(16):
+        stripped = _strip_doctype_once(current)
+        if stripped == current:
+            return stripped
+        current = stripped
+    return current
+
+
+def _strip_doctype_once(text: str) -> str:
     out: list[str] = []
     pos = 0
     while True:
-        doctype = text.find(_DOCTYPE_TOKEN, pos)
+        doctype = _find_doctype_start(text, pos)
         stylesheet = text.find(_STYLESHEET_PI_TOKEN, pos)
         if doctype == -1 and stylesheet == -1:
             out.append(text[pos:])
@@ -124,6 +136,26 @@ def strip_doctype_declarations(text: str) -> str:
     return "".join(out)
 
 
+def _decode_xml_bytes_for_scan(data: bytes) -> str:
+    """Decode raw XML bytes honoring UTF-16/UTF-32 BOMs and null-byte patterns."""
+    if data.startswith((b"\xff\xfe\x00\x00", b"\x00\x00\xfe\xff")):
+        return data.decode("utf-32", errors="replace")
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return data.decode("utf-16", errors="replace")
+    if data.startswith(b"\xef\xbb\xbf"):
+        return data[3:].decode("utf-8", errors="replace")
+    head = data[:64]
+    if b"\x00\x00\x00<" in head or b"\x00\x00\x00!" in head:
+        return data.decode("utf-32-be", errors="replace")
+    if b"<\x00\x00\x00" in head or b"!\x00\x00\x00" in head:
+        return data.decode("utf-32-le", errors="replace")
+    if b"\x00<" in head or b"\x00!" in head:
+        return data.decode("utf-16-be", errors="replace")
+    if b"<\x00" in head or b"!\x00" in head:
+        return data.decode("utf-16-le", errors="replace")
+    return data.decode("utf-8", errors="replace")
+
+
 def assert_no_doctype(data: str | bytes, *, context: str) -> None:
     """Fail closed when raw markup carries a DOCTYPE or an xml-stylesheet PI.
 
@@ -132,7 +164,7 @@ def assert_no_doctype(data: str | bytes, *, context: str) -> None:
     refuses the *document*, not just the declaration: there is no harmless
     subset of a DTD inside an OOXML part.
     """
-    text = data.decode("utf-8", errors="replace") if isinstance(data, bytes) else data
+    text = _decode_xml_bytes_for_scan(data) if isinstance(data, bytes) else data
     for finder, what in (
         (_find_doctype_start, "a DOCTYPE declaration"),
         (_find_stylesheet_pi_start, "an xml-stylesheet processing instruction"),
