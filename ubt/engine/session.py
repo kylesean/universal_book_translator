@@ -454,6 +454,7 @@ class TranslationEngine:
                 )
 
                 # Targeted repair rounds for blocks that tripped hard-invariant gates
+                src_by_id = {b.block_id: b.source_text for b in pkg.blocks}
                 current_failed = result.failed_blocks
                 for _round in range(repair_cap):
                     if not current_failed:
@@ -475,6 +476,15 @@ class TranslationEngine:
                     next_failed: dict[str, list[GateFinding]] = {}
                     for bid, orig_findings in current_failed.items():
                         new_text = repaired.get(bid)
+                        if new_text is None and bid in src_by_id:
+                            # Single-block fallback prevents batch ID-shift drops
+                            single = await llm_client.translate_batch(
+                                system_prefix=pkg.system_prefix,
+                                blocks=[(bid, src_by_id[bid])],
+                                context_before=pkg.context_before,
+                                repair_feedback={bid: [f.message for f in orig_findings]},
+                            )
+                            new_text = single.get(bid)
                         if new_text is None:
                             next_failed[bid] = list(orig_findings)
                             continue
@@ -484,8 +494,99 @@ class TranslationEngine:
                     current_failed = next_failed
 
         await asyncio.gather(*(_worker_loop(i) for i in range(workers)))
+
+        # Rescue any remaining pending translatable blocks (e.g. dropped during a prior batch
+        # or when re-running a verifying job whose work units are already submitted)
+        job = await self._store.run(self._store.get_job, job_id)
+        if job is not None and job.status != "cancelled":
+            pending_blocks = [
+                b
+                for b in await self._store.run(self._store.list_blocks, job_id, status="pending")
+                if b.translatable
+            ]
+            if pending_blocks:
+                glossary = await self._store.run(self._store.list_glossary_terms, scope=job_id)
+                prefix = build_cacheable_system_prefix(
+                    title=job.title,
+                    target_lang=job.target_lang,
+                    profile=job.profile,
+                    glossary=glossary,
+                )
+                for blk in pending_blocks:
+                    current_job = await self._store.run(self._store.get_job, job_id)
+                    if current_job is None or current_job.status == "cancelled":
+                        break
+                    single = await llm_client.translate_batch(
+                        system_prefix=prefix,
+                        blocks=[(blk.block_id, blk.source_text)],
+                    )
+                    new_text = single.get(blk.block_id)
+                    if new_text is not None:
+                        await self._store.run(self.edit_block, job_id, blk.block_id, new_text)
+
         await self._store.run(self._sync_job_readiness, job_id)
         summary = await self._store.run(self._store.get_job_summary, job_id)
+        assert summary is not None
+        return summary
+
+    def reverify_job(self, job_id: str) -> JobSummary:
+        """Re-evaluate all translatable blocks against current hard-invariant gates."""
+        job = self._store.get_job(job_id)
+        doc = self._store.get_document(job_id)
+        if job is None or doc is None:
+            raise KeyError(f"Job not found: {job_id}")
+        glossary = self._store.list_glossary_terms(scope=job_id)
+        tmap = self._store.get_translations_map(job_id)
+        for blk in doc.blocks:
+            if not blk.translatable:
+                continue
+            trg = tmap.get(blk.block_id)
+            if trg is None:
+                missing_finding = GateFinding(
+                    gate="completeness_and_language",
+                    severity="critical",
+                    passed=False,
+                    message="Translation missing from submission",
+                    block_id=blk.block_id,
+                )
+                self._store.replace_block_gate_results(
+                    job_id,
+                    blk.block_id,
+                    [
+                        GateResultRecord(
+                            job_id=job_id,
+                            block_id=blk.block_id,
+                            revision=0,
+                            gate=missing_finding.gate,
+                            severity=missing_finding.severity,
+                            passed=False,
+                            message=missing_finding.message,
+                        )
+                    ],
+                )
+                continue
+            rep = verify_block(blk, trg, target_lang=job.target_lang, glossary=glossary)
+            new_status: BlockState = "verified" if rep.passed else "needs_review"
+            rec = self._store.update_block_translation(job_id, blk.block_id, trg, status=new_status)
+            self._store.replace_block_gate_results(
+                job_id,
+                blk.block_id,
+                [
+                    GateResultRecord(
+                        job_id=job_id,
+                        block_id=blk.block_id,
+                        revision=rec.revision,
+                        gate=f.gate,
+                        severity=f.severity,
+                        passed=f.passed,
+                        message=f.message,
+                        evidence=f.evidence,
+                    )
+                    for f in rep.findings
+                ],
+            )
+        self._sync_job_readiness(job_id)
+        summary = self._store.get_job_summary(job_id)
         assert summary is not None
         return summary
 

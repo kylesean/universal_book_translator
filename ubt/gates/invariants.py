@@ -41,7 +41,108 @@ _INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$")
 _CURRENCY_DOLLAR_RE = re.compile(r"(?<!\\)\$\s?\d[\d,]*(?:\.\d+)?(?:\s?[KkMmBbTt]\b|%|\+)?")
 _UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)\$")
 _REPETITION_RE = re.compile(r"(.{12,}?)\1{3,}")
-_NUMERIC_TOKEN_RE = re.compile(r"(?<!\w)\d+(?:[.,]\d+)?(?:\s?[%KkMmBb])?(?!\w)")
+_NUMERIC_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:[.,]\d+)?(?:\s?[%KkMmBb])?(?![A-Za-z0-9_])")
+_SPLIT_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])(\d+(?:[.,]\d+)?)\s+(\d+)(?![A-Za-z0-9_])")
+_BIB_MARKER_RE = re.compile(
+    r"(?i)\b(?:arxiv|preprint|proceedings\s+of|international\s+conference|transactions\s+on|"
+    r"journal\s+of|annual\s+meeting|workshop\s+on|symposium\s+on|advances\s+in\s+neural|"
+    r"hugging\s+face\s+dataset|zenodo|et[\s\xa0]+al\.?|url\s+https?://|doi:|neurips|icml|iclr|"
+    r"aaai|cvpr|emnlp|naacl|acl\b)\b|\(eds?\.\)|https?://"
+)
+_AUTHOR_PREFIX_RE = re.compile(
+    r"^(?:[A-Z][A-Za-z'\u2019.-]*(?:[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*){1,3}"
+    r"(?:,[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*(?:[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*){1,3})*"
+    r"|[A-Z][A-Za-z'\u2019.-]+(?:,[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*(?:[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*){1,3})+)"
+    r",?[\s\xa0]+and[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*(?:[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*){1,3}[.,]"
+)
+_MATH_SYMBOL_RE = re.compile(r"[=≥≤∈∑≈→≠∞∇∂∀∃×±λωθαβσ]")
+_PROSE_FUNCTION_WORDS = frozenset(
+    {
+        "the",
+        "is",
+        "are",
+        "was",
+        "were",
+        "have",
+        "has",
+        "had",
+        "that",
+        "this",
+        "these",
+        "those",
+        "which",
+        "with",
+        "from",
+        "into",
+        "their",
+        "they",
+        "we",
+        "our",
+        "can",
+        "will",
+        "would",
+        "should",
+        "could",
+        "because",
+        "however",
+        "therefore",
+        "while",
+        "where",
+        "when",
+        "between",
+        "through",
+        "using",
+        "shows",
+        "show",
+        "propose",
+        "method",
+        "results",
+        "been",
+        "being",
+        "does",
+        "not",
+        "for",
+        "but",
+    }
+)
+
+
+def _is_non_prose_or_reference(src: str) -> bool:
+    """Return True for academic bibliography, author lists, metric rows, or raw formula lines."""
+    text = src.strip()
+    if not text:
+        return True
+    if _BIB_MARKER_RE.search(text) or _AUTHOR_PREFIX_RE.match(text):
+        return True
+
+    # Strip math/code/URLs before inspecting natural-language prose density
+    cleaned = _INLINE_CODE_RE.sub(" ", _INLINE_MATH_RE.sub(" ", _DISPLAY_MATH_RE.sub(" ", text)))
+    words = re.findall(r"[A-Za-z][A-Za-z_'\u2019-]*", cleaned)
+    if not words:
+        return True
+
+    lower_words = [w.lower() for w in words]
+    prose_func_count = sum(1 for w in lower_words if w in _PROSE_FUNCTION_WORDS)
+    long_lower_words = sum(1 for w in words if w.islower() and "_" not in w and len(w) >= 4)
+
+    # Raw equation / formula lines extracted as plain text by PyMuPDF
+    if _MATH_SYMBOL_RE.search(text) and long_lower_words <= 4 and prose_func_count <= 1:
+        return True
+
+    # High numeric/symbol density tabular metric rows (e.g. "ARC-C 37.97 38.74 +0.77 ...")
+    non_ws = re.sub(r"\s+", "", text)
+    digit_or_sym = sum(1 for c in non_ws if c.isdigit() or c in "+-./%=@|")
+    if non_ws and (digit_or_sym / len(non_ws)) >= 0.30 and prose_func_count <= 1:
+        return True
+
+    # Pure TitleCase / model-identifier / author-name lists without natural prose
+    title_or_upper = sum(1 for w in words if w[0].isupper())
+    return (
+        len(words) >= 2
+        and (title_or_upper / len(words)) >= 0.70
+        and prose_func_count == 0
+        and long_lower_words <= 1
+    )
 
 
 def _target_script_ratio(text: str, target_lang: str) -> float:
@@ -131,47 +232,53 @@ def check_completeness_and_language(
             )
         )
 
-    # Enforce target-script presence & minimum ratio on prose long enough to carry words
+    # Enforce target-script presence & minimum ratio on natural prose (exempt refs/tables/formulas)
     alpha_chars = sum(1 for c in src if c.isalpha())
-    if alpha_chars >= 20 and not _has_target_script(trg, target_lang):
-        findings.append(
-            GateFinding(
-                gate="completeness_and_language",
-                severity="major",
-                passed=False,
-                message=f"Target script for {target_lang!r} absent in translated prose",
-                block_id=block.block_id,
-                evidence={"target_lang": target_lang, "sample": trg[:80]},
-            )
-        )
-    elif alpha_chars >= 60:
-        prose_only = _INLINE_CODE_RE.sub("", _INLINE_MATH_RE.sub("", _DISPLAY_MATH_RE.sub("", trg)))
-        ratio = _target_script_ratio(prose_only, target_lang)
-        if ratio < 0.15:
+    if not _is_non_prose_or_reference(src):
+        if alpha_chars >= 20 and not _has_target_script(trg, target_lang):
             findings.append(
                 GateFinding(
                     gate="completeness_and_language",
                     severity="major",
                     passed=False,
-                    message=f"Target script ratio too low ({ratio:.0%}) for {target_lang!r}",
+                    message=f"Target script for {target_lang!r} absent in translated prose",
                     block_id=block.block_id,
-                    evidence={"target_lang": target_lang, "script_ratio": round(ratio, 3)},
+                    evidence={"target_lang": target_lang, "sample": trg[:80]},
                 )
             )
+        elif alpha_chars >= 60:
+            prose_only = _INLINE_CODE_RE.sub(
+                "", _INLINE_MATH_RE.sub("", _DISPLAY_MATH_RE.sub("", trg))
+            )
+            ratio = _target_script_ratio(prose_only, target_lang)
+            if ratio < 0.15:
+                findings.append(
+                    GateFinding(
+                        gate="completeness_and_language",
+                        severity="major",
+                        passed=False,
+                        message=f"Target script ratio too low ({ratio:.0%}) for {target_lang!r}",
+                        block_id=block.block_id,
+                        evidence={"target_lang": target_lang, "script_ratio": round(ratio, 3)},
+                    )
+                )
 
-    # Detect runaway consecutive phrase repetition hallucinations
+    # Detect runaway consecutive phrase repetition hallucinations (skip if already repeated in source)
     rep_match = _REPETITION_RE.search(trg)
     if rep_match:
-        findings.append(
-            GateFinding(
-                gate="completeness_and_language",
-                severity="major",
-                passed=False,
-                message="Consecutive repetition hallucination detected in translation",
-                block_id=block.block_id,
-                evidence={"repeated_phrase": rep_match.group(1)[:40]},
+        norm_src = re.sub(r"\s+", " ", src)
+        norm_rep = re.sub(r"\s+", " ", rep_match.group(0))
+        if rep_match.group(0) not in src and norm_rep not in norm_src:
+            findings.append(
+                GateFinding(
+                    gate="completeness_and_language",
+                    severity="major",
+                    passed=False,
+                    message="Consecutive repetition hallucination detected in translation",
+                    block_id=block.block_id,
+                    evidence={"repeated_phrase": rep_match.group(1)[:40]},
+                )
             )
-        )
 
     # Length sanity guard: catches severe truncation or runaway repetition
     if len(src) >= 60:
@@ -334,9 +441,10 @@ def check_reference_conservation(block: Block, translated_text: str) -> list[Gat
             )
         )
 
-    # Numeric + unit conservation (e.g. 65M, 100K, 3.14%, 2025) outside math/code spans
-    src_plain = _INLINE_CODE_RE.sub("", _INLINE_MATH_RE.sub("", _DISPLAY_MATH_RE.sub("", src)))
-    trg_plain = _INLINE_CODE_RE.sub("", _INLINE_MATH_RE.sub("", _DISPLAY_MATH_RE.sub("", trg)))
+    # Numeric + unit conservation (e.g. 65M, 100K, 3.14%, 2025) outside inline code.
+    # Keep `$...$` math intact so plain-text PDF numbers wrapped in LaTeX math remain conserved.
+    src_plain = _INLINE_CODE_RE.sub("", src)
+    trg_plain = _INLINE_CODE_RE.sub("", trg)
     src_nums = Counter(
         tok.replace(",", "").replace(" ", "").upper()
         for tok in _NUMERIC_TOKEN_RE.findall(src_plain)
@@ -347,7 +455,21 @@ def check_reference_conservation(block: Block, translated_text: str) -> list[Gat
         for tok in _NUMERIC_TOKEN_RE.findall(trg_plain)
         if len(tok) >= 2 or any(u in tok for u in "%KkMmBb")
     )
-    missing_nums = list((src_nums - trg_nums).elements())
+    missing_counter = src_nums - trg_nums
+    extra_counter = trg_nums - src_nums
+    # Reconcile PDF line-wrap split numbers (e.g. "2309.091 17" -> "2309.09117")
+    if missing_counter and extra_counter:
+        for m in _SPLIT_NUMBER_RE.finditer(src_plain):
+            a = m.group(1).replace(",", "").upper()
+            b = m.group(2).replace(",", "").upper()
+            merged = f"{a}{b}"
+            if extra_counter[merged] > 0 and (missing_counter[a] > 0 or missing_counter[b] > 0):
+                extra_counter[merged] -= 1
+                if missing_counter[a] > 0:
+                    missing_counter[a] -= 1
+                if missing_counter[b] > 0:
+                    missing_counter[b] -= 1
+    missing_nums = list(missing_counter.elements())
     if missing_nums:
         findings.append(
             GateFinding(

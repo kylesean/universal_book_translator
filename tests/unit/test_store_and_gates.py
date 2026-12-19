@@ -242,3 +242,66 @@ def test_six_hard_invariant_gates(tmp_path: Path) -> None:
         pdf.save(str(pdf_blank))
     blank_findings = check_artifact_integrity(pdf_blank, export_format="pdf", target_lang="zh")
     assert any(f.gate == "artifact_integrity" and f.severity == "critical" for f in blank_findings)
+
+
+def test_academic_pdf_gate_false_positive_guards() -> None:
+    """Academic refs, CJK-adjacent numbers, math-wrapped numbers, and repeated headers pass."""
+
+    def _blk(bid: str, text: str) -> Block:
+        return Block(
+            block_id=bid,
+            section_id="sec_0",
+            order=0,
+            kind="paragraph",
+            payload=ParagraphPayload(text=text),
+        )
+
+    # 1. CJK immediately after year ("2017年") must not falsely trip dropped numbers
+    b_year = _blk("b_y", "In Proceedings of the 57th Annual Meeting, 2017.")
+    assert verify_block(
+        b_year, "在第57届计算语言学协会年会论文中，2017年。", target_lang="zh"
+    ).passed
+
+    # 2. Plain-text PDF number wrapped in LaTeX math must stay conserved
+    b_math_num = _blk("b_m", "selected ω = 0.5 and collapse beyond ω = 0.6")
+    assert verify_block(
+        b_math_num,
+        "选定的 $\\omega = 0.5$ 并在 $\\omega = 0.6$ 之后崩溃",
+        target_lang="zh",
+    ).passed
+
+    # 3. PDF line-wrap split number merged cleanly in translation passes; real drop still fails
+    b_split = _blk("b_s", "URL https://arxiv.org/abs/2309.091 17.")
+    assert verify_block(b_split, "URL https://arxiv.org/abs/2309.09117。", target_lang="zh").passed
+    b_drop = _blk("b_d", "arXiv:2610.02185v1 [cs.LG] 1 Oct 2026")
+    drop_rep = verify_block(b_drop, "arXiv:2610.02185v1 [cs.LG] 1 Oct", target_lang="zh")
+    assert not drop_rep.passed
+    assert any(f.gate == "reference_conservation" for f in drop_rep.failures)
+
+    # 4. Repeated table header already in source is NOT a hallucination; new loop IS caught
+    b_hdr = _blk("b_h", "Model pass@1 pass@10 pass@1 pass@10 pass@1 pass@10 pass@1 pass@10")
+    assert verify_block(b_hdr, b_hdr.source_text, target_lang="zh").passed
+    b_prose = _blk("b_p", "This paragraph describes the looped transformer architecture.")
+    rep_loop = verify_block(
+        b_prose,
+        "这是一段明显的重复幻觉文本。" * 4,
+        target_lang="zh",
+    )
+    assert not rep_loop.passed
+    assert any("repetition" in f.message.lower() for f in rep_loop.failures)
+
+    # 5. Bibliography, author lists, and raw formulas exempt from CJK ratio; normal prose still caught
+    for bid, text in [
+        ("b_bib", "Jonathan Ho and Tim Salimans. Classifier-free diffusion guidance."),
+        ("b_auth", "Weihao Liu Huangjie Zheng Tianrong Chen Rohit Dilip Richard He"),
+        ("b_eq", "= lm_head(coda(h)), z = lm_head(coda(h)), ω ≥ 0."),
+    ]:
+        assert verify_block(_blk(bid, text), text, target_lang="zh").passed
+
+    untranslated = verify_block(
+        b_prose,
+        "This paragraph describes the looped transformer architecture.",
+        target_lang="zh",
+    )
+    assert not untranslated.passed
+    assert any(f.gate == "completeness_and_language" for f in untranslated.failures)

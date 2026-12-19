@@ -158,3 +158,45 @@ def test_mock_llm_client_completes_job(tmp_path: Path) -> None:
         assert done.verified_blocks == 2
     finally:
         eng.close()
+
+
+def test_single_block_fallback_rescues_dropped_block_and_reverify_job(tmp_path: Path) -> None:
+    """When a batch call drops one block, isolated single-block fallback rescues it."""
+    src = tmp_path / "multi.md"
+    src.write_text(
+        "# Title\n\nFirst paragraph with details.\n\nSecond paragraph with more details.\n",
+        encoding="utf-8",
+    )
+
+    class _DroppingBatchLlm:
+        async def translate_batch(
+            self,
+            *,
+            system_prefix: str,
+            blocks: list[tuple[str, str]],
+            context_before: list[str] = (),  # type: ignore[assignment]
+            repair_feedback: dict[str, list[str]] | None = None,
+        ) -> dict[str, str]:
+            del system_prefix, context_before, repair_feedback
+            # Drop the last block whenever given >1 block (simulates batch ID-shift drop)
+            subset = blocks[:-1] if len(blocks) > 1 else blocks
+            return {bid: f"译文：{text}" for bid, text in subset}
+
+    eng = TranslationEngine(Settings(data_dir=tmp_path / "rescue_data"))
+    try:
+        summary = eng.create_job(src, target_lang="zh")
+        done = asyncio.run(
+            eng.run_llm_worker(
+                summary.job.job_id,
+                llm_client=_DroppingBatchLlm(),
+                max_repair_rounds=1,
+            )
+        )
+        assert done.pending_blocks == 0
+        assert done.verified_blocks == done.translatable_blocks
+
+        reverified = eng.reverify_job(summary.job.job_id)
+        assert reverified.verified_blocks == reverified.translatable_blocks
+        assert reverified.open_critical_issues == 0
+    finally:
+        eng.close()

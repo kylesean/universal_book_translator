@@ -195,6 +195,18 @@ export function MissionControl() {
     })
   }, [jobs, queueFilter, search])
 
+  const executionPct =
+    summary && summary.total_work_units > 0
+      ? Math.round((summary.completed_work_units / summary.total_work_units) * 100)
+      : summary && summary.translatable_blocks > 0
+        ? Math.round(
+            ((summary.translatable_blocks - summary.pending_blocks) / summary.translatable_blocks) *
+              100
+          )
+        : summary
+          ? 100
+          : 0
+
   const verifiedPct =
     summary && summary.translatable_blocks > 0
       ? Math.round((summary.verified_blocks / summary.translatable_blocks) * 100)
@@ -408,16 +420,66 @@ export function MissionControl() {
 
                 {/* Progress + KPIs */}
                 <div className="mt-4 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="text-muted-foreground">
-                      {isZh ? '硬不变量通过进度' : 'Verified Progress'}
+                      {isZh ? '翻译执行进度' : 'Translation Execution'}
                     </span>
                     <span className="font-mono font-medium">
-                      {summary.verified_blocks}/{summary.translatable_blocks} ({verifiedPct}%)
+                      {summary.completed_work_units}/{summary.total_work_units}{' '}
+                      {isZh ? '单元' : 'units'} ({executionPct}%)
+                      <span className="ml-2 text-muted-foreground">
+                        · {isZh ? '门禁通过' : 'Verified'} {summary.verified_blocks}/
+                        {summary.translatable_blocks} ({verifiedPct}%)
+                      </span>
                     </span>
                   </div>
-                  <Progress value={verifiedPct} className="h-2" />
+                  <Progress value={executionPct} className="h-2" />
                 </div>
+
+                {summary.job.status === 'verifying' ? (
+                  <div
+                    className={cn(
+                      'mt-3 flex flex-wrap items-start justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs',
+                      summary.open_critical_issues > 0 || summary.open_major_issues > 0
+                        ? 'border-amber-500/30 bg-amber-500/5 text-amber-800 dark:text-amber-300'
+                        : 'border-emerald-500/30 bg-emerald-500/5 text-emerald-800 dark:text-emerald-300'
+                    )}
+                  >
+                    <div className="flex items-start gap-2">
+                      {summary.open_critical_issues > 0 || summary.open_major_issues > 0 ? (
+                        <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+                      ) : (
+                        <ShieldCheck className="mt-0.5 size-4 shrink-0" />
+                      )}
+                      <div>
+                        <p className="font-medium">
+                          {summary.open_critical_issues > 0 || summary.open_major_issues > 0
+                            ? isZh
+                              ? `翻译已全部执行完毕（${summary.completed_work_units}/${summary.total_work_units} 单元），当前等待审校或导出`
+                              : `Translation finished (${summary.completed_work_units}/${summary.total_work_units} units) — awaiting review or export`
+                            : isZh
+                              ? '翻译与硬不变量校验全部通过（100%），可直接编译导出成品'
+                              : 'All blocks translated and verified (100%) — ready to compile deliverables'}
+                        </p>
+                        {summary.open_critical_issues > 0 || summary.open_major_issues > 0 ? (
+                          <p className="mt-0.5 opacity-90">
+                            {isZh
+                              ? `检出 ${summary.open_critical_issues} 项严重 / ${summary.open_major_issues} 项重要告警${
+                                  summary.pending_blocks > 0
+                                    ? `（含 ${summary.pending_blocks} 个漏译块，可点击「运行翻译」自动补译）`
+                                    : ''
+                                }。可前往审校工作台修复，或在质量门禁页强制导出。`
+                              : `${summary.open_critical_issues} critical / ${summary.open_major_issues} major finding(s)${
+                                  summary.pending_blocks > 0
+                                    ? ` (${summary.pending_blocks} untranslated block(s) — click Run LLM to rescue)`
+                                    : ''
+                                }. Fix in Review Workbench or export from Quality Gate.`}
+                          </p>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
 
                 <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <MiniMetric
