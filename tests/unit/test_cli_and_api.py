@@ -137,7 +137,7 @@ def test_cli_8_commands_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     # 2. doctor
     doc_res = runner.invoke(cli_app, ["doctor", "--json"])
     assert doc_res.exit_code == 0
-    assert json.loads(doc_res.output)["version"] == "2.0.0"
+    assert json.loads(doc_res.output)["version"] == "0.1.0"
 
     # 3. glossary upsert & list
     assert runner.invoke(cli_app, ["glossary", "upsert", "Books", "书籍"]).exit_code == 0

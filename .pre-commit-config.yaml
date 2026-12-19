@@ -28,7 +28,7 @@ repos:
         stages: [pre-push]
 
       - id: layering-invariant
-        name: v2 layered DAG check (dump_compiler_edges)
+        name: layered DAG check (dump_compiler_edges)
         entry: uv run python scripts/dump_compiler_edges.py
         language: system
         pass_filenames: false

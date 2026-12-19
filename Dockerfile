@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
-# Universal Book Translator (UBT) v2 — Multi-Stage Production Container
-# Stage 1: Build React v2 Console (web/dist)
-# Stage 2: Build Python v2 wheel + pinned Typst binary
+# Universal Book Translator (UBT) — Multi-Stage Production Container
+# Stage 1: Build React Console (web/dist)
+# Stage 2: Build Python wheel + pinned Typst binary
 # Stage 3: Minimal non-root runtime with Noto CJK fonts
 
 # ==============================================================================
@@ -76,7 +76,7 @@ RUN cd /build && uv export --frozen --no-dev --extra mcp --no-emit-project -o /t
 # ==============================================================================
 FROM python:3.12-slim-bookworm AS runtime
 
-LABEL org.opencontainers.image.title="Universal Book Translator v2" \
+LABEL org.opencontainers.image.title="Universal Book Translator" \
       org.opencontainers.image.description="Book & long-form document translation compiler with Typst typesetting and MCP Agent protocol" \
       org.opencontainers.image.licenses="MIT"
 

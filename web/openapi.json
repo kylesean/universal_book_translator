@@ -3,7 +3,7 @@
   "info": {
     "title": "Universal Book Translator API",
     "description": "Universal Book Translator REST + SSE API.",
-    "version": "2.0.0"
+    "version": "0.1.0"
   },
   "paths": {
     "/api/system/health": {

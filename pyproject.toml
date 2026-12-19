@@ -51,8 +51,8 @@ exclude = [
 
 [project]
 name = "universal-book-translator"
-version = "2.0.0"
-description = "UBT v2: Book & long-form document translation compiler — immutable AST, unified WorkUnit protocol (LLM + MCP), hard-invariant gates, Typst publication typesetting."
+version = "0.1.0"
+description = "Book & long-form document translation compiler — immutable AST, unified WorkUnit protocol (LLM + MCP), hard-invariant gates, Typst publication typesetting."
 readme = "README.md"
 requires-python = ">=3.12"
 license = { text = "MIT" }

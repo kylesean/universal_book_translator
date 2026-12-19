@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (e.g. v2.0.0). Must be an existing tag."
+        description: "Release tag to publish (e.g. v0.1.0). Must be an existing tag."
         required: true
-        default: "v2.0.0"
+        default: "v0.1.0"
 
 permissions:
   contents: read

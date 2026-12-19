@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""UBT v2 architecture layering & zero-cycle verification gate.
+"""UBT architecture layering & zero-cycle verification gate.
 
-Enforces the strict UBT v2 layered DAG:
+Enforces the strict UBT layered DAG:
   core (leaf) <- ir <- render <- formats <- store <- gates <- engine <- {cli, api, mcp}
 
 Exits non-zero if any upward/forbidden edge or top-level circular import SCC exists.
@@ -112,7 +112,7 @@ def main() -> int:
         if v not in indices:
             strongconnect(v)
 
-    print(f"UBT v2 modules checked: {len(modules)}")
+    print(f"UBT modules checked: {len(modules)}")
     print(f"Layering violations: {len(layer_violations)}")
     for v in layer_violations:
         print(f"  VIOLATION: {v}")

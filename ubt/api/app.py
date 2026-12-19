@@ -1,4 +1,4 @@
-"""UBT v2 REST + SSE FastAPI application with Security-by-Default."""
+"""UBT REST + SSE FastAPI application with Security-by-Default."""
 
 from __future__ import annotations
 

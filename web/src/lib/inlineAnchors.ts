@@ -1,5 +1,5 @@
 /**
- * Helpers for UBT v2 native PDF inline anchors (`<f1/>`, `<n1/>`, `<x1/>`)
+ * Helpers for UBT native PDF inline anchors (`<f1/>`, `<n1/>`, `<x1/>`)
  * and paired style spans (`<b1>...</b1>`, `<i1>...</i1>`, `<c1>...</c1>`, etc.).
  */
 

@@ -1,4 +1,4 @@
-"""UBT v2 CLI: 8 crisp, orthogonal commands backed by TranslationEngine.
+"""UBT CLI: 8 crisp, orthogonal commands backed by TranslationEngine.
 
 1. ``ubt translate`` — parse, translate (LLM or dry-run), verify, and export
 2. ``ubt status`` — inspect jobs or single-job progress/issues/artifacts
@@ -6,7 +6,7 @@
 4. ``ubt glossary`` — manage global or job-scoped terminology
 5. ``ubt serve`` — launch Security-by-Default REST + SSE API & Web Console
 6. ``ubt mcp`` — start the 10-tool MCP stdio server for external Agents
-7. ``ubt config`` — inspect or initialize v2 settings
+7. ``ubt config`` — inspect or initialize settings
 8. ``ubt doctor`` — verify Python, PyMuPDF, Typst, optional scan extra, and API config
 """
 
@@ -271,7 +271,7 @@ def serve_command(
         str | None, typer.Option("--auth-token", help="API bearer token.")
     ] = None,
 ) -> None:
-    """Start the UBT v2 REST + SSE server and Web Console."""
+    """Start the UBT REST + SSE server and Web Console."""
     try:
         run_server(host=host, port=port, auth_token=auth_token)
     except RuntimeError as exc:
@@ -281,13 +281,13 @@ def serve_command(
 
 @app.command("mcp")
 def mcp_command() -> None:
-    """Run the UBT v2 stdio MCP server for external AI Agents."""
+    """Run the UBT stdio MCP server for external AI Agents."""
     mcp.run(transport="stdio")
 
 
 @config_app.command("show")
 def config_show() -> None:
-    """Show effective UBT v2 settings (secrets redacted)."""
+    """Show effective UBT settings (secrets redacted)."""
     cfg = Settings()
     payload = cfg.model_dump(mode="json")
     if payload.get("api_key"):
@@ -299,11 +299,11 @@ def config_show() -> None:
 
 @config_app.command("init")
 def config_init() -> None:
-    """Ensure the UBT v2 data directory and SQLite store are initialized."""
+    """Ensure the UBT data directory and SQLite store are initialized."""
     cfg = Settings()
     eng = TranslationEngine(cfg)
     eng.close()
-    console.print(f"Initialized UBT v2 workspace at {cfg.data_dir}")
+    console.print(f"Initialized UBT workspace at {cfg.data_dir}")
 
 
 @app.command("doctor")
