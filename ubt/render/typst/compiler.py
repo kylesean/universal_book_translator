@@ -1,8 +1,8 @@
-"""UBT v2 Typst document compiler: Immutable Document AST + BlobStore -> PDF.
+"""UBT Typst document compiler: Immutable Document AST + BlobStore -> Publication PDF.
 
-Pure, clean-slate Typst compiler that never reads arbitrary paths from disk —
-every figure resolves strictly via :class:`ubt.ir.BlobStore` and is copied into
-the isolated Typst build directory before invoking the Typst binary.
+Pure declarative publication typesetting — zero heuristic layout hacks. Every
+figure resolves strictly via :class:`ubt.ir.BlobStore` and is copied into the
+isolated Typst build directory before invoking the Typst binary.
 """
 
 from __future__ import annotations
@@ -45,6 +45,17 @@ def _safe_fence(content: str) -> str:
     return "`" * max(3, (max(runs) + 1) if runs else 3)
 
 
+def _first_h1_block_id(document: Document) -> str | None:
+    """Return the first block's ID if the document begins with a level-1 heading."""
+    for blk in document.blocks:
+        if isinstance(blk.payload, HeadingPayload) and blk.payload.level == 1:
+            return blk.block_id
+        # Stop scanning once body content appears
+        if isinstance(blk.payload, (ParagraphPayload, TablePayload, FormulaPayload)):
+            return None
+    return None
+
+
 def build_typst_source(
     document: Document,
     translations: dict[str, str],
@@ -54,7 +65,7 @@ def build_typst_source(
     *,
     math_probe: TypstMathProbe | None = None,
 ) -> str:
-    """Emit complete, deterministic Typst source for ``document``."""
+    """Emit complete, publication-grade Typst source for ``document``."""
     build_dir.mkdir(parents=True, exist_ok=True)
     assets_subdir = build_dir / "blobs"
     assets_subdir.mkdir(parents=True, exist_ok=True)
@@ -68,33 +79,100 @@ def build_typst_source(
     else:
         page_size = 'paper: "a4"'
 
-    margin_x = "16mm" if columns == 2 else "24mm"
-    body_pt = "9.5pt" if columns == 2 else "10.5pt"
+    margin_x = "15mm" if columns == 2 else "24mm"
+    margin_top = "22mm" if columns == 2 else "25mm"
+    margin_bottom = "21mm" if columns == 2 else "23mm"
+    body_pt = "9.2pt" if columns == 2 else "10.3pt"
+    leading_em = "0.82em" if columns == 2 else "0.92em"
+    par_spacing_em = "0.85em" if columns == 2 else "1.05em"
+
     lang_args = typst_lang_arguments(options.target_lang)
     safe_font = escape_typst_string(options.font_family) if options.font_family else ""
-    font_clause = (
-        f'font: ("{safe_font}", "Noto Serif CJK SC", "Noto Sans CJK SC", "Liberation Serif")'
+    body_fonts = (
+        f'("{safe_font}", "Liberation Serif", "Noto Serif", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Sans CJK SC")'
         if safe_font
-        else 'font: ("Noto Serif CJK SC", "Noto Sans CJK SC", "Source Han Serif SC", "Liberation Serif")'
+        else '("Liberation Serif", "Noto Serif", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Sans CJK SC")'
     )
+    sans_fonts = '("Noto Sans", "Liberation Sans", "Noto Sans CJK SC", "Source Han Sans SC")'
+    mono_fonts = '("Maple Mono NF CN", "Liberation Mono", "DejaVu Sans Mono", "Noto Sans CJK SC")'
+
+    # Determine the display title (prefer translated opening H1 to avoid duplicating raw English title)
+    first_h1_id = _first_h1_block_id(document)
+    title_block_consumed: str | None = None
+    display_title = (options.title_override or document.title or "").strip()
+    subtitle_original = ""
+    if first_h1_id is not None and not options.title_override:
+        first_blk = next(b for b in document.blocks if b.block_id == first_h1_id)
+        tr_h1 = (translations.get(first_h1_id) or "").strip()
+        src_h1 = first_blk.source_text.strip()
+        display_title = tr_h1 or src_h1 or display_title
+        if tr_h1 and src_h1 and tr_h1 != src_h1:
+            subtitle_original = src_h1
+        title_block_consumed = first_h1_id
+
+    running_title_escaped = escape_typst(display_title[:68])
 
     preamble = [
-        f'#set page({page_size}, margin: (x: {margin_x}, y: 22mm), columns: {columns}, numbering: "1")',
-        f"#set text({font_clause}, size: {body_pt}{lang_args})",
-        "#set par(leading: 0.72em, justify: true, first-line-indent: 0pt)",
+        f"#let ubt_body_font = {body_fonts}",
+        f"#let ubt_sans_font = {sans_fonts}",
+        f"#let ubt_mono_font = {mono_fonts}",
+        f"#set page("
+        f"{page_size}, "
+        f"margin: (x: {margin_x}, top: {margin_top}, bottom: {margin_bottom}), "
+        f"columns: {columns}, "
+        f"header: context {{ "
+        f"if counter(page).get().first() > 1 {{ "
+        f'set text(font: ubt_sans_font, size: 7.8pt, fill: rgb("#64748b")); '
+        f"align(right)[{running_title_escaped}]; "
+        f'v(-0.45em); line(length: 100%, stroke: 0.35pt + rgb("#e2e8f0")) '
+        f"}} }}, "
+        f"footer: context {{ "
+        f'set text(font: ubt_sans_font, size: 8.2pt, fill: rgb("#64748b")); '
+        f'align(center)[#counter(page).display("1")] '
+        f"}})",
+        f'#set text(font: ubt_body_font, size: {body_pt}, fill: rgb("#1c1917"), cjk-latin-spacing: auto{lang_args})',
+        f"#set par(leading: {leading_em}, spacing: {par_spacing_em}, justify: true, first-line-indent: 0pt)",
         "#set heading(numbering: none)",
-        "#show heading: it => block(above: 1.2em, below: 0.6em, sticky: true, it)",
-        "#show figure: it => block(above: 0.9em, below: 0.9em, breakable: false, it)",
-        "#show figure.caption: it => text(size: 9pt, fill: luma(60))[#it.body]",
+        "#show heading.where(level: 1): it => block(above: 1.75em, below: 0.85em, sticky: true, { "
+        'set text(font: ubt_sans_font, size: 14.5pt, weight: "bold", fill: rgb("#0f172a")); '
+        "it; v(-0.45em); "
+        'line(length: 100%, stroke: 0.5pt + rgb("#e2e8f0")) })',
+        "#show heading.where(level: 2): it => block(above: 1.35em, below: 0.6em, sticky: true, { "
+        'set text(font: ubt_sans_font, size: 12.0pt, weight: "semibold", fill: rgb("#1e293b")); it })',
+        "#show heading.where(level: 3): it => block(above: 1.1em, below: 0.45em, sticky: true, { "
+        'set text(font: ubt_sans_font, size: 10.6pt, weight: "semibold", fill: rgb("#334155")); it })',
+        "#show heading.where(level: 4): it => block(above: 0.95em, below: 0.35em, sticky: true, { "
+        'set text(font: ubt_sans_font, size: 10.0pt, weight: "semibold", fill: rgb("#475569")); it })',
+        "#show figure: it => block(above: 1.15em, below: 1.15em, breakable: false, it)",
+        '#show figure.caption: it => block(above: 0.45em, inset: (x: 8pt))[#set text(font: ubt_sans_font, size: 8.6pt, fill: rgb("#475569")); #set par(leading: 0.72em, justify: false); #it.body]',
+        "#show math.equation.where(block: true): it => block(above: 0.95em, below: 0.95em, width: 100%, it)",
+        '#show raw.where(block: false): it => box(fill: rgb("#f1f5f9"), inset: (x: 3pt, y: 0pt), outset: (y: 2pt), radius: 2pt, text(font: ubt_mono_font, size: 0.88em, fill: rgb("#0f172a"), it))',
+        "#show raw.where(block: true): set text(font: ubt_mono_font, size: 8.3pt)",
         "",
     ]
 
-    title = options.title_override or document.title
     body: list[str] = []
-    if title:
-        body.append(
-            f'#align(center)[#text(size: 16pt, weight: "bold")[{escape_typst(title)}]]\n#v(0.8em)'
+    if display_title:
+        title_parts = [
+            f'#text(font: ubt_sans_font, size: 17.5pt, weight: "bold", fill: rgb("#0f172a"))[{escape_typst(display_title)}]'
+        ]
+        if subtitle_original:
+            title_parts.append(
+                f'#v(0.25em)\n  #text(font: ubt_sans_font, size: 9.8pt, fill: rgb("#64748b"))[{escape_typst(subtitle_original)}]'
+            )
+        title_inner = "\n  ".join(title_parts)
+        title_block = (
+            "#block(width: 100%, below: 1.2em)[\n"
+            "  #align(center)[\n"
+            f"  {title_inner}\n"
+            "  ]\n"
+            '  #v(0.5em)\n  #line(length: 100%, stroke: 0.9pt + rgb("#cbd5e1"))\n'
+            "]"
         )
+        if columns == 2:
+            body.append(f'#place(top, scope: "parent", float: true, {title_block})')
+        else:
+            body.append(title_block)
 
     # Pre-probe ALL FormulaPayload and inline `$...$` math bodies in ONE batched Typst call
     if math_probe is not None:
@@ -115,6 +193,8 @@ def build_typst_source(
             math_probe.check_many(all_candidates)
 
     for blk in document.blocks:
+        if blk.block_id == title_block_consumed:
+            continue
         p = blk.payload
         tr = translations.get(blk.block_id)
         if isinstance(p, HeadingPayload):
@@ -122,14 +202,16 @@ def build_typst_source(
             rendered = render_typst_prose((tr or p.text).strip(), math_probe=math_probe)
             body.append(f"{eqs} {rendered}")
             if bilingual and tr and tr.strip() != p.text.strip():
-                body.append(f"#text(size: 8.5pt, fill: luma(110))[{escape_typst(p.text.strip())}]")
+                body.append(
+                    f'#text(font: ubt_sans_font, size: 8.4pt, fill: rgb("#64748b"))[{escape_typst(p.text.strip())}]'
+                )
         elif isinstance(p, ParagraphPayload):
             target = (tr or p.text).strip()
             if bilingual and tr and tr.strip() != p.text.strip():
                 body.append(
-                    "#block(inset: (left: 8pt), stroke: (left: 2pt + luma(210)))[\n"
-                    f"  #text(size: 8.8pt, fill: luma(100))[{render_typst_prose(p.text.strip(), math_probe=math_probe)}]\n"
-                    "  #v(0.35em)\n"
+                    '#block(inset: (left: 9pt, y: 3pt), stroke: (left: 1.8pt + rgb("#cbd5e1")))[\n'
+                    f'  #text(size: 8.6pt, fill: rgb("#64748b"))[{render_typst_prose(p.text.strip(), math_probe=math_probe)}]\n'
+                    "  #v(0.4em)\n"
                     f"  {render_typst_prose(target, math_probe=math_probe)}\n"
                     "]"
                 )
@@ -138,7 +220,8 @@ def build_typst_source(
         elif isinstance(p, QuotePayload):
             target = (tr or p.text).strip()
             body.append(
-                "#block(inset: (left: 10pt, y: 4pt), stroke: (left: 2pt + luma(160)))[\n"
+                '#block(fill: rgb("#fafaf9"), inset: (x: 11pt, y: 7pt), radius: (right: 3pt), '
+                'stroke: (left: 2.2pt + rgb("#94a3b8")), width: 100%)[\n'
                 f"  #emph[{render_typst_prose(target, math_probe=math_probe)}]\n"
                 "]"
             )
@@ -168,12 +251,17 @@ def build_typst_source(
             else:
                 raw_tex = p.latex.strip()
                 fence = _safe_fence(raw_tex)
-                body.append(f"{fence}tex\n{raw_tex}\n{fence}")
+                body.append(
+                    '#block(fill: rgb("#f8fafc"), stroke: 0.5pt + rgb("#e2e8f0"), '
+                    "inset: 8pt, radius: 4pt, width: 100%)[\n"
+                    f"{fence}tex\n{raw_tex}\n{fence}\n]"
+                )
         elif isinstance(p, CodePayload):
             fence_lang = p.language if p.language.isidentifier() else ""
             fence = _safe_fence(p.code)
             body.append(
-                f"#block(fill: luma(246), inset: 8pt, radius: 3pt, width: 100%)[\n"
+                '#block(fill: rgb("#f8fafc"), stroke: 0.5pt + rgb("#e2e8f0"), '
+                "inset: 9pt, radius: 4pt, width: 100%)[\n"
                 f"{fence}{fence_lang}\n{p.code}\n{fence}\n]"
             )
         elif isinstance(p, FigurePayload):
@@ -181,18 +269,23 @@ def build_typst_source(
                 src_blob = blob_store.resolve(p.asset)
                 rel_name = f"{p.asset.sha256[:16]}.{p.asset.ext}"
                 shutil.copy2(src_blob, assets_subdir / rel_name)
+                img_frame = (
+                    'box(stroke: 0.45pt + rgb("#e5e7eb"), radius: 3pt, inset: 4pt, fill: white)['
+                    f'#image("blobs/{rel_name}", width: 96%)]'
+                )
                 cap_text = (tr or p.caption or "").strip()
                 if cap_text:
                     body.append(
-                        f'#figure(image("blobs/{rel_name}", width: 92%), '
+                        f"#figure({img_frame}, "
                         f"caption: [{render_typst_prose(cap_text, math_probe=math_probe)}])"
                     )
                 else:
-                    body.append(f'#figure(image("blobs/{rel_name}", width: 92%))')
+                    body.append(f"#figure({img_frame})")
         elif isinstance(p, FootnotePayload):
             target = (tr or p.text).strip()
             body.append(
-                f"#text(size: 8.5pt, fill: luma(90))[[{escape_typst(p.label)}] {render_typst_prose(target, math_probe=math_probe)}]"
+                f'#text(font: ubt_sans_font, size: 8.3pt, fill: rgb("#64748b"))'
+                f"[[{escape_typst(p.label)}] {render_typst_prose(target, math_probe=math_probe)}]"
             )
 
     return "\n".join(preamble) + "\n\n".join(body) + "\n"

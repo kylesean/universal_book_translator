@@ -60,7 +60,7 @@ def translate_command(
         LayoutVariant, typer.Option("--layout", help="Layout variant: single|two-col|bilingual.")
     ] = "single",
     parser: Annotated[
-        PdfParserMode, typer.Option("--parser", help="PDF parser: auto|pymupdf|vlm|docling.")
+        PdfParserMode, typer.Option("--parser", help="PDF parser: auto|vision|fast.")
     ] = "auto",
     profile: Annotated[
         str, typer.Option("--profile", help="Translation style profile.")

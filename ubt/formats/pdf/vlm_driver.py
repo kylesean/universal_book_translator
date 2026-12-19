@@ -38,6 +38,7 @@ class VlmLine:
     text: str
     measured_box: tuple[float, float, float, float] | None = None
     confidence: float = 1.0
+    role: str = "text"
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +73,81 @@ def otsl_to_gfm_table(raw: str) -> str:
     sep = "| " + " | ".join("---" for _ in range(width)) + " |"
     body = ["| " + " | ".join(r) + " |" for r in norm[1:]]
     return "\n".join([header, sep, *body])
+
+
+def parse_vlm_structured_lines(
+    content: str,
+    *,
+    page_size_pt: tuple[float, float] = (612.0, 792.0),
+) -> list[VlmLine]:
+    """Parse VLM Markdown/LaTeX/OTSL or bbox-grounded JSON into :class:`VlmLine` items."""
+    text = sanitize_xml_text(content).strip()
+    if not text:
+        return []
+    if text.startswith("```"):
+        fence_lines = text.splitlines()
+        if len(fence_lines) >= 2 and fence_lines[-1].strip().startswith("```"):
+            text = "\n".join(fence_lines[1:-1]).strip()
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise ValueError(f"VLM returned malformed JSON transcript: {exc}") from exc
+        raw_items = obj.get("lines") if isinstance(obj.get("lines"), list) else obj.get("blocks")
+        if not isinstance(obj, dict) or not isinstance(raw_items, list):
+            raise ValueError("VLM JSON transcript missing 'lines' or 'blocks' array")
+        coord_sys = str(obj.get("coord_system") or "normalized_1000").lower()
+        pw, ph = page_size_pt
+        out: list[VlmLine] = []
+        for entry in raw_items:
+            if isinstance(entry, str):
+                cleaned = _normalize_math_delimiters(entry.strip())
+                if cleaned:
+                    out.append(VlmLine(text=cleaned))
+            elif isinstance(entry, dict):
+                raw_txt = _normalize_math_delimiters(str(entry.get("text") or "").strip())
+                role = str(entry.get("role") or "text").strip().lower()
+                box = _coerce_vlm_bbox(entry.get("bbox"), page_w=pw, page_h=ph, coord_sys=coord_sys)
+                if raw_txt or (role == "figure" and box is not None):
+                    out.append(
+                        VlmLine(
+                            text=raw_txt,
+                            measured_box=box,
+                            confidence=float(entry.get("confidence", 1.0)),
+                            role=role,
+                        )
+                    )
+        return out
+    return [VlmLine(text=blk) for blk in parse_vlm_markdown_blocks(text) if blk.strip()]
+
+
+def _coerce_vlm_bbox(
+    raw_box: Any, *, page_w: float, page_h: float, coord_sys: str
+) -> tuple[float, float, float, float] | None:
+    if not isinstance(raw_box, (list, tuple)) or len(raw_box) != 4:
+        return None
+    try:
+        x0, y0, x1, y1 = (float(v) for v in raw_box)
+    except (TypeError, ValueError):
+        return None
+    if coord_sys == "normalized_1000" or max(x0, y0, x1, y1) <= 1000.0:
+        if max(x0, y0, x1, y1) <= 1.0:
+            x0, y0, x1, y1 = x0 * page_w, y0 * page_h, x1 * page_w, y1 * page_h
+        elif coord_sys == "normalized_1000":
+            x0, y0, x1, y1 = (
+                x0 / 1000.0 * page_w,
+                y0 / 1000.0 * page_h,
+                x1 / 1000.0 * page_w,
+                y1 / 1000.0 * page_h,
+            )
+    if x1 <= x0 or y1 <= y0:
+        return None
+    return (
+        max(0.0, min(page_w, x0)),
+        max(0.0, min(page_h, y0)),
+        max(0.0, min(page_w, x1)),
+        max(0.0, min(page_h, y1)),
+    )
 
 
 def parse_vlm_markdown_blocks(content: str) -> list[str]:
@@ -237,7 +313,7 @@ class StructuredVlmDriver:
         scale: float,
         rotation: int = 0,
     ) -> PageTranscript:
-        del page_size_pt, scale, rotation
+        del scale, rotation
         if not _is_loopback_url(self.endpoint) and not self.allow_remote_upload:
             raise PermissionError(
                 f"Refusing to upload page raster to non-loopback VLM endpoint {self.endpoint!r}; "
@@ -277,9 +353,9 @@ class StructuredVlmDriver:
         choice = data["choices"][0]
         truncated = str(choice.get("finish_reason") or "") == "length"
         raw_content = str(choice["message"]["content"] or "").strip()
-        parsed_blocks = parse_vlm_markdown_blocks(raw_content)
+        parsed_lines = parse_vlm_structured_lines(raw_content, page_size_pt=page_size_pt)
         return PageTranscript(
-            lines=tuple(VlmLine(text=blk) for blk in parsed_blocks if blk.strip()),
+            lines=tuple(parsed_lines),
             engine=f"vlm:{self.model}",
             truncated=truncated,
         )
@@ -292,4 +368,5 @@ __all__ = [
     "VlmLine",
     "otsl_to_gfm_table",
     "parse_vlm_markdown_blocks",
+    "parse_vlm_structured_lines",
 ]

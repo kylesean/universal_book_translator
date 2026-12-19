@@ -156,7 +156,7 @@ class TranslationEngine:
         blobs = self.blob_store(jid)
         parser_mode = pdf_parser or self._settings.pdf_parser
         vlm_driver: Any | None = None
-        if parser_mode in {"vlm", "auto"} and (
+        if parser_mode in {"vision", "auto"} and (
             self._settings.vlm_endpoint or self._settings.vlm_model
         ):
             from ubt.formats.pdf.vlm_driver import StructuredVlmDriver

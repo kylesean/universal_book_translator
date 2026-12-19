@@ -133,7 +133,7 @@ def render_typst_prose(text: str, *, math_probe: TypstMathProbe | None = None) -
 
 
 def render_typst_table(markdown_table: str, *, math_probe: TypstMathProbe | None = None) -> str:
-    """Render a GFM pipe table into a clean publication-grade Typst ``#table``."""
+    """Render a GFM pipe table into a publication-grade Booktabs (three-line) Typst ``#table``."""
     headers, rows = parse_gfm_table(markdown_table)
     all_rows = ([headers] if headers else []) + list(rows)
     if not all_rows:
@@ -150,13 +150,14 @@ def render_typst_table(markdown_table: str, *, math_probe: TypstMathProbe | None
             col_lens[i] = max(col_lens[i], min(28, len(cell.strip())))
     col_spec = ", ".join(f"{w}fr" for w in col_lens)
 
-    cells_markup: list[str] = []
+    cells_markup: list[str] = ['  table.hline(stroke: 1.05pt + rgb("#1f2937")),']
     if headers:
         padded = list(headers) + [""] * (cols - len(headers))
         header_cells = ", ".join(
             f"[*{render_typst_prose(c, math_probe=math_probe)}*]" for c in padded
         )
         cells_markup.append(f"  table.header({header_cells}),")
+        cells_markup.append('  table.hline(stroke: 0.55pt + rgb("#64748b")),')
     for row in rows:
         padded = list(row) + [""] * (cols - len(row))
         cells_markup.append(
@@ -164,14 +165,20 @@ def render_typst_table(markdown_table: str, *, math_probe: TypstMathProbe | None
             + ", ".join(f"[{render_typst_prose(c, math_probe=math_probe)}]" for c in padded)
             + ","
         )
+    cells_markup.append('  table.hline(stroke: 1.05pt + rgb("#1f2937")),')
 
     body = "\n".join(cells_markup)
-    font_pt = 7.2 if cols >= 7 else (8.0 if cols >= 5 else 9.0)
-    inset_pt = "3.5pt" if cols >= 7 else "5pt"
+    font_pt = 7.4 if cols >= 7 else (8.2 if cols >= 5 else 8.8)
+    inset_spec = "(x: 4pt, y: 4pt)" if cols >= 7 else "(x: 6pt, y: 5pt)"
     return (
-        "#block(breakable: true, above: 0.8em, below: 0.8em)[\n"
-        f"  #set text(size: {font_pt}pt)\n"
-        f"  #table(columns: ({col_spec}), inset: {inset_pt}, stroke: 0.5pt + luma(190),\n"
+        "#block(breakable: true, above: 1.05em, below: 1.05em, width: 100%)[\n"
+        f'  #set text(font: ("Noto Sans", "Liberation Sans", "Noto Sans CJK SC", "Source Han Sans SC"), size: {font_pt}pt, fill: rgb("#1f2937"))\n'
+        "  #set par(leading: 0.65em, justify: false)\n"
+        f"  #table(\n"
+        f"    columns: ({col_spec}),\n"
+        f"    inset: {inset_spec},\n"
+        "    stroke: none,\n"
+        '    fill: (_, y) => if y == 0 { rgb("#f8fafc") } else if calc.odd(y) { rgb("#fcfcfd") } else { white },\n'
         f"{body}\n"
         "  )\n"
         "]"

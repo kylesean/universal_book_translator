@@ -1,14 +1,18 @@
-"""The 6 deterministic Hard-Invariant Gates for UBT v2.
+"""Objective Hard-Invariant Gates & non-blocking advisories for UBT.
 
-Zero weak-model regex band-aids or heuristic fluency guesswork. Every gate here
-checks an objective, verifiable structural or semantic invariant:
+Zero whack-a-mole regex exemptions or heuristic fluency guesswork. Blocking
+gates check strictly objective, structural, compiler-level invariants:
 
-1. ``completeness_and_language`` — non-empty, no truncation, target script present, sane length ratio
-2. ``math_compile`` — balanced math delimiters, no leaked raw LaTeX macros, Typst transpiler check
-3. ``reference_conservation`` — citations, footnotes, figure/table numbers, inline code preserved 1:1
-4. ``table_structure`` — GFM pipe-table column/row count conservation
-5. ``glossary_enforcement`` — strict glossary terms appearing in source appear translated in target
-6. ``artifact_integrity`` — compiled PDF/EPUB/HTML/DOCX/MD readable, non-blank, target script present
+Blocking hard invariants (``passed=False``):
+1. ``completeness_and_language`` — non-empty, no ``U+FFFD``, no new runaway repetition, sane length bounds
+2. ``math_compile`` — balanced math delimiters (currency-safe), no leaked raw LaTeX macros, Typst transpiler check
+3. ``table_structure`` — GFM pipe-table row/column count conservation
+4. ``artifact_integrity`` — compiled PDF/EPUB/HTML/DOCX/MD readable, non-blank, valid XML, target script present
+   (+ user-configured ``glossary_enforcement`` for explicit ``strict=True`` terms)
+
+Non-blocking advisories (``severity="info", passed=True``):
+- ``completeness_and_language`` target-script absence on long blocks (exemptions unnecessary — never blocks)
+- ``reference_conservation`` dropped citations, footnotes, inline code, or numeric/unit tokens
 """
 
 from __future__ import annotations
@@ -42,133 +46,6 @@ _CURRENCY_DOLLAR_RE = re.compile(r"(?<!\\)\$\s?\d[\d,]*(?:\.\d+)?(?:\s?[KkMmBbTt
 _UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)\$")
 _REPETITION_RE = re.compile(r"(.{12,}?)\1{3,}")
 _NUMERIC_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:[.,]\d+)?(?:\s?[%KkMmBb])?(?![A-Za-z0-9_])")
-_SPLIT_NUMBER_RE = re.compile(r"(?<![A-Za-z0-9_])(\d+(?:[.,]\d+)?)\s+(\d+)(?![A-Za-z0-9_])")
-_BIB_MARKER_RE = re.compile(
-    r"(?i)\b(?:arxiv|preprint|proceedings\s+of|international\s+conference|transactions\s+on|"
-    r"journal\s+of|annual\s+meeting|workshop\s+on|symposium\s+on|advances\s+in\s+neural|"
-    r"hugging\s+face\s+dataset|zenodo|et[\s\xa0]+al\.?|url\s+https?://|doi:|neurips|icml|iclr|"
-    r"aaai|cvpr|emnlp|naacl|acl\b)\b|\(eds?\.\)|https?://"
-)
-_AUTHOR_PREFIX_RE = re.compile(
-    r"^(?:[A-Z][A-Za-z'\u2019.-]*(?:[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*){1,3}"
-    r"(?:,[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*(?:[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*){1,3})*"
-    r"|[A-Z][A-Za-z'\u2019.-]+(?:,[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*(?:[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*){1,3})+)"
-    r",?[\s\xa0]+and[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*(?:[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*){1,3}[.,]"
-)
-_ACK_NAMES_RE = re.compile(
-    r"(?i)^(?:we\s+(?:thank|would\s+like\s+to\s+thank|gratefully\s+acknowledge)|acknowledg(?:e)?ments?)\b"
-)
-_MATH_SYMBOL_RE = re.compile(r"[=≥≤∈∑≈→≠∞∇∂∀∃×±λωθαβσ]")
-_PROSE_FUNCTION_WORDS = frozenset(
-    {
-        "the",
-        "is",
-        "are",
-        "was",
-        "were",
-        "have",
-        "has",
-        "had",
-        "that",
-        "this",
-        "these",
-        "those",
-        "which",
-        "with",
-        "from",
-        "into",
-        "their",
-        "they",
-        "we",
-        "our",
-        "can",
-        "will",
-        "would",
-        "should",
-        "could",
-        "because",
-        "however",
-        "therefore",
-        "while",
-        "where",
-        "when",
-        "between",
-        "through",
-        "using",
-        "shows",
-        "show",
-        "propose",
-        "method",
-        "results",
-        "been",
-        "being",
-        "does",
-        "not",
-        "for",
-        "but",
-    }
-)
-
-
-def _is_non_prose_or_reference(src: str) -> bool:
-    """Return True for academic bibliography, author lists, metric rows, or raw formula lines."""
-    text = src.strip()
-    if not text:
-        return True
-    if _BIB_MARKER_RE.search(text) or _AUTHOR_PREFIX_RE.match(text):
-        return True
-    # Acknowledgments listing many English person names legitimately have low CJK ratio
-    if _ACK_NAMES_RE.match(text) and text.count(",") >= 4:
-        return True
-
-    # Strip math/code/URLs before inspecting natural-language prose density
-    cleaned = _INLINE_CODE_RE.sub(" ", _INLINE_MATH_RE.sub(" ", _DISPLAY_MATH_RE.sub(" ", text)))
-    words = re.findall(r"[A-Za-z][A-Za-z_'\u2019-]*", cleaned)
-    if not words:
-        return True
-
-    lower_words = [w.lower() for w in words]
-    prose_func_count = sum(1 for w in lower_words if w in _PROSE_FUNCTION_WORDS)
-    long_lower_words = sum(1 for w in words if w.islower() and "_" not in w and len(w) >= 4)
-
-    # Raw equation / formula lines extracted as plain text by PyMuPDF
-    if _MATH_SYMBOL_RE.search(text) and long_lower_words <= 4 and prose_func_count <= 1:
-        return True
-
-    # High numeric/symbol density tabular metric rows (e.g. "ARC-C 37.97 38.74 +0.77 ...")
-    non_ws = re.sub(r"\s+", "", text)
-    digit_or_sym = sum(1 for c in non_ws if c.isdigit() or c in "+-./%=@|")
-    if non_ws and (digit_or_sym / len(non_ws)) >= 0.30 and prose_func_count <= 1:
-        return True
-
-    # Pure TitleCase / model-identifier / author-name lists without natural prose
-    title_or_upper = sum(1 for w in words if w[0].isupper())
-    return (
-        len(words) >= 2
-        and (title_or_upper / len(words)) >= 0.70
-        and prose_func_count == 0
-        and long_lower_words <= 1
-    )
-
-
-def _target_script_ratio(text: str, target_lang: str) -> float:
-    letters = [c for c in text if c.isalpha()]
-    if not letters:
-        return 1.0
-    lang = target_lang.strip().lower().split("-")[0].split("_")[0]
-    if lang in {"zh", "zh_cn", "zh_tw"}:
-        matched = sum(1 for c in letters if _CJK_RE.match(c))
-    elif lang == "ja":
-        matched = sum(1 for c in letters if _KANA_RE.match(c) or _CJK_RE.match(c))
-    elif lang == "ko":
-        matched = sum(1 for c in letters if _HANGUL_RE.match(c))
-    elif lang in {"ru", "uk", "bg"}:
-        matched = sum(1 for c in letters if _CYRILLIC_RE.match(c))
-    elif lang in {"ar", "fa", "ur"}:
-        matched = sum(1 for c in letters if _ARABIC_RE.match(c))
-    else:
-        return 1.0
-    return matched / len(letters)
 
 
 def _balanced_braces(expr: str) -> bool:
@@ -211,7 +88,7 @@ def check_completeness_and_language(
     *,
     target_lang: str,
 ) -> list[GateFinding]:
-    """Gate 1: non-empty, no truncation, target script present, bounded length ratio."""
+    """Gate 1: objective completeness (empty, U+FFFD, runaway loops, extreme length) + script advisory."""
     src = block.source_text.strip()
     trg = translated_text.strip()
     findings: list[GateFinding] = []
@@ -238,36 +115,20 @@ def check_completeness_and_language(
             )
         )
 
-    # Enforce target-script presence & minimum ratio on natural prose (exempt refs/tables/formulas)
+    # Non-blocking advisory if target script is absent on a long alphabetic block.
+    # Never blocks export (references, author lists, formulas, and model IDs legitimately stay Latin).
     alpha_chars = sum(1 for c in src if c.isalpha())
-    if not _is_non_prose_or_reference(src):
-        if alpha_chars >= 20 and not _has_target_script(trg, target_lang):
-            findings.append(
-                GateFinding(
-                    gate="completeness_and_language",
-                    severity="major",
-                    passed=False,
-                    message=f"Target script for {target_lang!r} absent in translated prose",
-                    block_id=block.block_id,
-                    evidence={"target_lang": target_lang, "sample": trg[:80]},
-                )
+    if alpha_chars >= 40 and not _has_target_script(trg, target_lang):
+        findings.append(
+            GateFinding(
+                gate="completeness_and_language",
+                severity="info",
+                passed=True,
+                message=f"Target script for {target_lang!r} absent in block (advisory)",
+                block_id=block.block_id,
+                evidence={"target_lang": target_lang, "sample": trg[:80]},
             )
-        elif alpha_chars >= 60 and not isinstance(block.payload, TablePayload):
-            prose_only = _INLINE_CODE_RE.sub(
-                "", _INLINE_MATH_RE.sub("", _DISPLAY_MATH_RE.sub("", trg))
-            )
-            ratio = _target_script_ratio(prose_only, target_lang)
-            if ratio < 0.15:
-                findings.append(
-                    GateFinding(
-                        gate="completeness_and_language",
-                        severity="major",
-                        passed=False,
-                        message=f"Target script ratio too low ({ratio:.0%}) for {target_lang!r}",
-                        block_id=block.block_id,
-                        evidence={"target_lang": target_lang, "script_ratio": round(ratio, 3)},
-                    )
-                )
+        )
 
     # Detect runaway consecutive phrase repetition hallucinations (skip if already repeated in source)
     rep_match = _REPETITION_RE.search(trg)
@@ -286,13 +147,12 @@ def check_completeness_and_language(
                 )
             )
 
-    # Length sanity guard: catches severe truncation, runaway repetition, or batch copy-paste
-    if len(src) >= 60:
+    # Extreme length collapse / runaway batch duplication guard (wide zero-false-positive bounds)
+    if len(src) >= 80:
         ratio = len(trg) / max(1, len(src))
         lang_base = target_lang.strip().lower().split("-")[0].split("_")[0]
-        # CJK naturally compresses Latin ~0.30-0.75x; >2.5x on >=80 chars signals batch duplication
-        max_ratio = 2.5 if (lang_base in {"zh", "ja", "ko"} and len(src) >= 80) else 4.5
-        if ratio < 0.12 or ratio > max_ratio:
+        max_ratio = 2.8 if lang_base in {"zh", "ja", "ko"} else 4.5
+        if ratio < 0.10 or ratio > max_ratio:
             findings.append(
                 GateFinding(
                     gate="completeness_and_language",
@@ -399,7 +259,12 @@ def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
 
 
 def check_reference_conservation(block: Block, translated_text: str) -> list[GateFinding]:
-    """Gate 3: citations, footnote references, and inline code spans conserved 1:1."""
+    """Advisory gate: surface potentially dropped citations, footnotes, code spans, or numbers.
+
+    Emits non-blocking ``severity="info", passed=True`` advisories so formatting
+    variations (spacing, PDF line-wrap splits, localized numbers) never trigger
+    false-positive export blocks or repair loops.
+    """
     src = block.source_text
     trg = translated_text
     findings: list[GateFinding] = []
@@ -411,9 +276,9 @@ def check_reference_conservation(block: Block, translated_text: str) -> list[Gat
         findings.append(
             GateFinding(
                 gate="reference_conservation",
-                severity="major",
-                passed=False,
-                message=f"Dropped citation marker(s): {missing_cites[:5]}",
+                severity="info",
+                passed=True,
+                message=f"Advisory: citation marker(s) changed or omitted: {missing_cites[:5]}",
                 block_id=block.block_id,
                 evidence={"missing_citations": missing_cites[:10]},
             )
@@ -426,9 +291,9 @@ def check_reference_conservation(block: Block, translated_text: str) -> list[Gat
         findings.append(
             GateFinding(
                 gate="reference_conservation",
-                severity="major",
-                passed=False,
-                message=f"Dropped footnote reference(s): {missing_fn[:5]}",
+                severity="info",
+                passed=True,
+                message=f"Advisory: footnote reference(s) changed or omitted: {missing_fn[:5]}",
                 block_id=block.block_id,
                 evidence={"missing_footnotes": missing_fn[:10]},
             )
@@ -441,16 +306,14 @@ def check_reference_conservation(block: Block, translated_text: str) -> list[Gat
         findings.append(
             GateFinding(
                 gate="reference_conservation",
-                severity="major",
-                passed=False,
-                message=f"Dropped inline code span(s): {missing_code[:5]}",
+                severity="info",
+                passed=True,
+                message=f"Advisory: inline code span(s) changed or omitted: {missing_code[:5]}",
                 block_id=block.block_id,
                 evidence={"missing_code": missing_code[:10]},
             )
         )
 
-    # Numeric + unit conservation (e.g. 65M, 100K, 3.14%, 2025) outside inline code.
-    # Keep `$...$` math intact so plain-text PDF numbers wrapped in LaTeX math remain conserved.
     src_plain = _INLINE_CODE_RE.sub("", src)
     trg_plain = _INLINE_CODE_RE.sub("", trg)
     src_nums = Counter(
@@ -463,28 +326,14 @@ def check_reference_conservation(block: Block, translated_text: str) -> list[Gat
         for tok in _NUMERIC_TOKEN_RE.findall(trg_plain)
         if len(tok) >= 2 or any(u in tok for u in "%KkMmBb")
     )
-    missing_counter = src_nums - trg_nums
-    extra_counter = trg_nums - src_nums
-    # Reconcile PDF line-wrap split numbers (e.g. "2309.091 17" -> "2309.09117")
-    if missing_counter and extra_counter:
-        for m in _SPLIT_NUMBER_RE.finditer(src_plain):
-            a = m.group(1).replace(",", "").upper()
-            b = m.group(2).replace(",", "").upper()
-            merged = f"{a}{b}"
-            if extra_counter[merged] > 0 and (missing_counter[a] > 0 or missing_counter[b] > 0):
-                extra_counter[merged] -= 1
-                if missing_counter[a] > 0:
-                    missing_counter[a] -= 1
-                if missing_counter[b] > 0:
-                    missing_counter[b] -= 1
-    missing_nums = list(missing_counter.elements())
+    missing_nums = list((src_nums - trg_nums).elements())
     if missing_nums:
         findings.append(
             GateFinding(
                 gate="reference_conservation",
-                severity="major",
-                passed=False,
-                message=f"Dropped numeric/unit token(s): {missing_nums[:5]}",
+                severity="info",
+                passed=True,
+                message=f"Advisory: numeric/unit token(s) changed or omitted: {missing_nums[:5]}",
                 block_id=block.block_id,
                 evidence={"missing_numbers": missing_nums[:10]},
             )

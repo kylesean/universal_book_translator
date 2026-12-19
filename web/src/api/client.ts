@@ -18,7 +18,7 @@ export type BlockState = 'pending' | 'translated' | 'verified' | 'needs_review' 
 export type GateSeverity = 'info' | 'major' | 'critical'
 export type ExportFormat = 'pdf' | 'epub' | 'html' | 'markdown' | 'docx'
 export type LayoutVariant = 'single' | 'two-col' | 'bilingual'
-export type PdfParserMode = 'auto' | 'pymupdf' | 'vlm' | 'docling'
+export type PdfParserMode = 'auto' | 'vision' | 'fast'
 
 export interface HealthResponse {
   status: string

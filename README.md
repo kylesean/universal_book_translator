@@ -7,18 +7,19 @@
 ## Key Capabilities
 
 - **Five Document Formats**: Unified `FormatCodec` for **PDF**, **EPUB 3**, **DOCX**, **HTML**, and **Markdown**.
-  - **PDF Three-Tier Semantic Parser (`pymupdf` / `vlm` / `docling`)**: Lightweight PyMuPDF text/geometry/two-column extractor by default (no PyTorch/CUDA needed), optional multimodal VLM page parsing for dense formulas/tables, and optional offline neural OCR/layout parsing (`uv sync --extra scan`).
-  - **Publication-Grade Output**: Typeset PDF via **Typst** (`single`, `two-col`, or `bilingual` layouts with CJK/Latin OpenType shaping, math probing, and figure preservation) plus native **EPUB 3**, **HTML5**, **Markdown**, and **DOCX** deliverables.
+  - **Unified Two-Mode PDF Semantic Parser (`auto` / `vision` / `fast`)**: Multimodal VLM vision parsing (`vision`) with native grounded figure `bbox` cropping (plus automatic graphic-region fallback for text-only OCR VLMs) for academic papers, formulas, tables, and scans; fast local PyMuPDF two-column extractor (`fast`) for lightweight digital PDFs; and automatic routing (`auto`) with zero PyTorch/Docling bloat.
+  - **Publication-Grade Typst Typesetting**: Editorial Chinese/Latin book & paper theme (`single`, `two-col`, or `bilingual` layouts) featuring optical Latin + Noto Serif/Sans CJK font pairing, `cjk-latin-spacing: auto`, Booktabs three-line tables, running headers/footers, crisp framed figures, and batched Typst math probing — plus native **EPUB 3**, **HTML5**, **Markdown**, and **DOCX** deliverables.
 - **Unified `WorkUnit` Engine (LLM + MCP)**:
   - Built-in OpenAI-compatible LLM workers use strict JSON Schema Structured Outputs, Prefix Prompt Caching, exact Translation Memory (TM) pre-fill, exponential backoff, and gate-driven targeted repair.
   - External AI Agents (Claude Code, Codex, Cursor, etc.) drive the exact same lease-protected `claim_work -> submit_work -> verify_and_export` workflow over **MCP stdio**.
-- **Six Deterministic Hard-Invariant Gates**:
-  1. `completeness_and_language` — detects missing/untranslated blocks, CJK/target-script purity anomalies, and repetition hallucinations.
-  2. `math_compile` — validates inline/display math formulas and Typst math syntax without false positives on currency (`$100`).
-  3. `reference_conservation` — enforces preservation of citations, cross-references, code spans, URLs, and numeric/unit tokens.
-  4. `table_structure` — verifies column/row structural integrity across translated tables.
-  5. `glossary_enforcement` — checks strict glossary term compliance across every block.
-  6. `artifact_integrity` — verifies compiled PDF/EPUB/DOCX/HTML/MD deliverables (XML well-formedness, embedded images, non-empty output).
+- **Objective Hard-Invariant Gates (+ Non-Blocking Advisories)**:
+  - **Blocking Hard Invariants**:
+    1. `completeness_and_language` — catches empty/missing translations, `U+FFFD` corruption, new repetition loops, and extreme truncation/duplication (zero regex exemptions).
+    2. `math_compile` — validates inline/display math formulas and Typst math syntax without false positives on currency (`$100`).
+    3. `table_structure` — verifies column/row structural integrity across translated GFM tables.
+    4. `artifact_integrity` — verifies compiled PDF/EPUB/DOCX/HTML/MD deliverables (XML well-formedness, embedded images, non-empty output).
+    - Plus user-configured `glossary_enforcement` for explicit `strict=True` terms.
+  - **Non-Blocking Advisories (`info`)**: Target-script absence on long blocks and `reference_conservation` (citations, footnotes, inline code, numbers) surface without false-positive export blocks.
 - **Editorial Web Operator Console**: Full-featured React 19 + shadcn/ui console with Chinese/English localization, multi-provider management, live SSE telemetry, side-by-side PDF page review, and one-click artifact preview.
 - **Security-by-Default**: Loopback-only binding unless `UBT_API_TOKEN` is configured, revocable `HttpOnly` session cookies with login rate limiting, `Origin` CSRF & TrustedHost guards, CSP-sandboxed inline previews, XML/ZIP bomb defenses, and `UBT_ALLOWED_DIRS` local-path sandboxing.
 
@@ -63,16 +64,10 @@ Enforced on every commit/CI run via `uv run python scripts/dump_compiler_edges.p
 ### Install & Check Environment
 
 ```bash
-# Lightweight core + dev dependencies (PyMuPDF + Typst, no PyTorch/CUDA required)
+# Core + dev dependencies (PyMuPDF + Typst + MCP, zero PyTorch/CUDA bloat)
 uv sync --extra dev
 
-# Optional: offline neural OCR / layout parser for scanned PDFs
-uv sync --extra scan
-
-# Optional: MCP stdio server extra (already included in --extra dev)
-uv sync --extra mcp
-
-# Verify Python, PyMuPDF, Typst, optional scan extras, and LLM configuration
+# Verify Python, PyMuPDF, Typst, Vision VLM, and LLM configuration
 uv run ubt doctor
 ```
 
@@ -81,6 +76,9 @@ uv run ubt doctor
 ```bash
 # Production / built-in console (loopback-only at http://127.0.0.1:8000)
 uv run ubt serve
+
+# Backend hot-reload during development
+uv run ubt serve --reload
 
 # Frontend development mode (hot reload at http://127.0.0.1:3000, proxying /api -> :8000)
 cd web && bun install && bun run dev
@@ -183,7 +181,7 @@ Settings are loaded from environment variables (or `.env`) with the `UBT_` prefi
 | `UBT_MAX_CONCURRENCY` | `4` | Max concurrent LLM work-unit requests (`1`–`32`). |
 | `UBT_WORK_UNIT_MAX_CHARS` | `3500` | Target character budget per work unit (`200`–`20000`). |
 | `UBT_MAX_REPAIR_ROUNDS` | `2` | Automated gate-driven repair passes (`0`–`5`). |
-| `UBT_PDF_PARSER` | `auto` | Default PDF parser tier (`auto`, `pymupdf`, `vlm`, `docling`). |
+| `UBT_PDF_PARSER` | `auto` | Default PDF parser mode (`auto`, `vision`, `fast`). |
 | `UBT_REQUEST_TIMEOUT_S` | `120.0` | Per-request LLM HTTP timeout in seconds (`5`–`600`). |
 | `UBT_API_HOST` / `UBT_API_PORT` | `127.0.0.1` / `8000` | API server bind address and port. |
 | `UBT_API_TOKEN` | *(none)* | Bearer / session token (mandatory when binding outside loopback). |

@@ -253,7 +253,7 @@ def test_b12_b14_b15_typst_fence_probe_blob_svg_two_col_pdf_and_pages_dos(tmp_pa
     pg.insert_text((340, 200), "Right paragraph two", fontsize=11)
     pdoc.save(pdf_path)
     pdoc.close()
-    parsed_pdf = parse_document(pdf_path, BlobStore(tmp_path / "pblobs"), pdf_parser="pymupdf")
+    parsed_pdf = parse_document(pdf_path, BlobStore(tmp_path / "pblobs"), pdf_parser="fast")
     assert parsed_pdf.page_geometry is not None
     assert parsed_pdf.page_geometry.columns == 2
     texts = [b.source_text for b in parsed_pdf.blocks]

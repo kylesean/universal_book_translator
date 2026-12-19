@@ -186,13 +186,13 @@ def test_pdf_codec_pymupdf_and_vlm_and_typst_source(tmp_path: Path) -> None:
         pdf.save(str(pdf_path))
 
     store = BlobStore(tmp_path / "blobs")
-    doc = parse_document(pdf_path, store, pdf_parser="pymupdf")
+    doc = parse_document(pdf_path, store, pdf_parser="fast")
     assert doc.source_format == "pdf"
     assert doc.page_geometry is not None
     assert doc.page_geometry.width_mm == pytest.approx(209.9, abs=0.5)
     assert any(isinstance(b.payload, HeadingPayload) for b in doc.blocks)
 
-    # Also test pluggable VLM driver path
+    # Also test pluggable Vision VLM driver path including native grounded figure bbox cropping
     class _FakeVlmDriver:
         def recognize(
             self, image: object, page_size_pt: tuple[float, float], scale: float, rotation: int
@@ -200,16 +200,28 @@ def test_pdf_codec_pymupdf_and_vlm_and_typst_source(tmp_path: Path) -> None:
             del image, page_size_pt, scale, rotation
             return SimpleNamespace(
                 lines=(
-                    SimpleNamespace(text="# VLM Heading", measured_box=(10.0, 20.0, 200.0, 50.0)),
-                    SimpleNamespace(text="$$a^2 + b^2 = c^2$$", measured_box=None),
-                    SimpleNamespace(text="VLM extracted paragraph.", measured_box=None),
+                    SimpleNamespace(
+                        text="# VLM Heading",
+                        measured_box=(10.0, 20.0, 200.0, 50.0),
+                        role="heading",
+                    ),
+                    SimpleNamespace(
+                        text="Figure 1: Grounded chart",
+                        measured_box=(72.0, 100.0, 420.0, 280.0),
+                        role="figure",
+                    ),
+                    SimpleNamespace(text="$$a^2 + b^2 = c^2$$", measured_box=None, role="formula"),
+                    SimpleNamespace(
+                        text="VLM extracted paragraph.", measured_box=None, role="text"
+                    ),
                 )
             )
 
-    vlm_doc = PdfCodec(parser="vlm", vlm_driver=_FakeVlmDriver()).parse(pdf_path, store)
-    assert len(vlm_doc.blocks) == 3
+    vlm_doc = PdfCodec(parser="vision", vlm_driver=_FakeVlmDriver()).parse(pdf_path, store)
+    assert len(vlm_doc.blocks) == 4
+    assert any(b.kind == "figure" for b in vlm_doc.blocks)
 
-    # Build Typst source cleanly (and compile PDF if typst binary is installed)
+    # Build Typst publication theme source (and compile PDF if typst binary is installed)
     translations = {b.block_id: f"中文:{b.source_text}" for b in doc.translatable_blocks}
     typ_src = build_typst_source(
         doc,
@@ -219,6 +231,7 @@ def test_pdf_codec_pymupdf_and_vlm_and_typst_source(tmp_path: Path) -> None:
         ExportOptions(target_lang="zh", layout="bilingual"),
     )
     assert "#set page(" in typ_src
+    assert "cjk-latin-spacing: auto" in typ_src
     assert "中文:1. Introduction" in typ_src
 
     if typst_available():
@@ -352,7 +365,7 @@ def test_vlm_markdown_otsl_and_vector_figure_cropper(tmp_path: Path) -> None:
     assert regions[0].kind == "figure"
     assert blobs.exists(regions[0].asset)
 
-    parsed_pdf = PdfCodec(parser="pymupdf").parse(pdf_path, blobs)
+    parsed_pdf = PdfCodec(parser="fast").parse(pdf_path, blobs)
     assert any(b.kind == "figure" for b in parsed_pdf.blocks)
     # Interior diagram label "NodeA" must NOT leak into prose paragraphs
     assert not any(b.source_text.strip() == "NodeA" for b in parsed_pdf.blocks)
@@ -369,3 +382,93 @@ def test_vlm_markdown_otsl_and_vector_figure_cropper(tmp_path: Path) -> None:
         ExportOptions(target_lang="zh", layout="single"),
     )
     assert "columns: 1" in typ_single
+
+
+def test_typst_publication_theme_booktabs_and_vlm_grounded_bbox(tmp_path: Path) -> None:
+    """Publication Typst theme emits Booktabs tables, deduplicated H1 title, and VLM grounded bboxes."""
+    from ubt.formats.pdf.vlm_driver import parse_vlm_structured_lines
+    from ubt.ir import Block, Document, HeadingPayload, Section, TablePayload
+
+    # 1. Native VLM grounded JSON (normalized_1000 -> PDF pt)
+    raw_json = (
+        '{"coord_system": "normalized_1000", "blocks": ['
+        '{"role": "heading", "text": "# Intro", "bbox": [100, 100, 900, 150]},'
+        '{"role": "figure", "text": "Fig 1: Pipeline", "bbox": [100, 200, 900, 500]}'
+        "]}"
+    )
+    vlm_lines = parse_vlm_structured_lines(raw_json, page_size_pt=(600.0, 800.0))
+    assert len(vlm_lines) == 2
+    assert vlm_lines[1].role == "figure"
+    assert vlm_lines[1].measured_box == pytest.approx((60.0, 160.0, 540.0, 400.0))
+
+    # 2. Publication Typst theme: Booktabs three-line table + H1 title dedup + CJK spacing
+    sec = Section(section_id="sec_0", title="Paper Title", level=1, order=0)
+    doc = Document(
+        doc_id="doc_pub",
+        source_path=str(tmp_path / "paper.pdf"),
+        source_sha256="c" * 64,
+        source_format="pdf",
+        title="Paper Title",
+        sections=(sec,),
+        blocks=(
+            Block(
+                block_id="b0",
+                section_id="sec_0",
+                order=0,
+                payload=HeadingPayload(text="Paper Title", level=1),
+            ),
+            Block(
+                block_id="b1",
+                section_id="sec_0",
+                order=1,
+                payload=TablePayload(headers=("Model", "Score"), rows=(("LoopCD", "73.3"),)),
+            ),
+        ),
+    )
+    typ_src = build_typst_source(
+        doc,
+        {"b0": "论文标题", "b1": "| 模型 | 分数 |\n| --- | --- |\n| LoopCD | 73.3 |"},
+        BlobStore(tmp_path / "blobs"),
+        tmp_path / "pub_build",
+        ExportOptions(target_lang="zh", layout="single"),
+    )
+    assert "cjk-latin-spacing: auto" in typ_src
+    assert "stroke: none" in typ_src
+    assert "table.hline(stroke: 1.05pt" in typ_src
+    # Leading H1 block absorbed into title banner (not duplicated as `= 论文标题`)
+    assert "论文标题" in typ_src
+    assert "\n= 论文标题" not in typ_src
+
+    # Verify FigurePayload renders as content-mode `#image("blobs/...` (never literal text)
+    import io
+
+    from PIL import Image
+
+    from ubt.ir import FigurePayload
+
+    fig_blobs = BlobStore(tmp_path / "fig_blobs")
+    buf = io.BytesIO()
+    Image.new("RGB", (16, 16), color=(60, 120, 200)).save(buf, format="PNG")
+    ref = fig_blobs.put_bytes(buf.getvalue(), media_type="image/png", alt="Chart")
+    fig_doc = doc.model_copy(
+        update={
+            "blocks": (
+                *doc.blocks,
+                Block(
+                    block_id="b2",
+                    section_id="sec_0",
+                    order=2,
+                    payload=FigurePayload(asset=ref, caption="Figure 1"),
+                    translatable=False,
+                ),
+            )
+        }
+    )
+    typ_fig = build_typst_source(
+        fig_doc,
+        {"b0": "论文标题", "b1": "| 模型 | 分数 |\n| --- | --- |\n| LoopCD | 73.3 |"},
+        fig_blobs,
+        tmp_path / "fig_build",
+        ExportOptions(target_lang="zh", layout="single"),
+    )
+    assert '#image("blobs/' in typ_fig

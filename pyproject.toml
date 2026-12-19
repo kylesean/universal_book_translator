@@ -128,42 +128,6 @@ dev = [
 mcp = [
     "mcp>=2.0.0,<3",
 ]
-# Scanned PDF + reflow semantic ingestion suite (Docling + Classical detector OCR).
-# Kept out of the lightweight base install so native PDF / EPUB / DOCX / MD / HTML
-# users do not download PyTorch/Docling unless they need scanned-PDF reflow.
-scan = [
-    "docling>=2.136.0",
-    "rapidocr>=3.9.0",
-    "onnxruntime>=1.29.0",
-    "numpy>=1.26.0",
-]
-pdf = [
-    "docling>=2.136.0",
-]
-# Classical detector OCR: the only measured-box in-process engine. An
-# LLM-VLM driver emits text without trustworthy coordinates, so anchoring
-# refuses it in recognition mode — a true scan needs this tier regardless of
-# what the VLM stack grows into.
-ocr = [
-    "rapidocr>=3.9.0",
-    "onnxruntime>=1.29.0",
-    # Imported directly by rapidocr_driver.recognize to convert the page image
-    # to the BGR ndarray rapidocr's ONNX models expect. rapidocr currently
-    # depends on numpy, but the driver imports it by name, so it is declared
-    # here rather than relied on transitively.
-    "numpy>=1.26.0",
-]
-# Academic pipeline suite (Docling + Classical detector OCR + ONNX runtime).
-academic = [
-    "docling>=2.136.0",
-    "rapidocr>=3.9.0",
-    "onnxruntime>=1.29.0",
-    "numpy>=1.26.0",
-]
-# QE dependency note: Neural CometKiwi (CC-BY-NC-SA-4.0 non-commercial) has been
-# retired from default extras to ensure 100% commercial license compliance.
-# The default qe_engine is zero-dependency "heuristic", and LLM-as-a-judge
-# routes through standard provider transports.
 [dependency-groups]
 dev = [
     "pytest-xdist>=3.8.0",
@@ -231,21 +195,10 @@ module = "defusedxml.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-# Optional heavy/OCR extras: absent from the default `uv sync --extra dev`
-# Environment by design, so the main mypy gate must not require them.
+# Optional extras absent from the default `uv sync --extra dev` environment.
 module = [
-    "docling.*",
-    "docling_core.*",
-    "torch.*",
-    "transformers.*",
-    "huggingface_hub.*",
-    "numpy.*",
-    "rapidocr.*",
-    "rapidocr_onnxruntime.*",
-    "onnxruntime.*",
     "fontTools.*",
     "uharfbuzz.*",
-    "rapid_layout.*",
     "lxml.*",
     "pymupdf.*",
     "fitz.*",
@@ -275,7 +228,7 @@ python_files = ["test_*.py"]
 # the multi-minute live tiers (local MT + heavyweight scoring) are meant to be run.
 addopts = "-m 'not slow and not legacy_drift' --timeout=600"
 markers = [
-    "network: marks tests that require network access (e.g. Docling HuggingFace model downloads)",
+    "network: marks tests that require network access (e.g. remote VLM/LLM endpoints)",
     "slow: marks tests that spawn a heavy *long-running* subprocess or a render A/B comparison (full-document typst renders, pandoc, pdftoppm, `python -m ubt` end-to-end); deselect with -m 'not slow'. Short single-snippet typst compiles are allowed in `fast` when CI installs typst before the tier. The tier rule: fast = offline and cheap enough to run on every edit, slow = a long-running subprocess or a render A/B, network = needs outbound access",
     "fast: offline unit tests cheap enough for the per-edit inner loop (a single-snippet typst compile is allowed; CI installs typst before this tier); `pytest -m fast` runs the whole tier in about a minute",
     # A legacy check that blocks work and costs more than 15 min of archaeology
@@ -287,7 +240,6 @@ markers = [
 ]
 filterwarnings = [
     "ignore::DeprecationWarning:pydantic.*",
-    "ignore::DeprecationWarning:docling.*",
     # Third-party internals only. Narrowed from a blanket ``starlette.*`` /
     # ``anyio.*`` ignore: the 2026-10 audit found six of *our own* uses of the
     # deprecated ``status.HTTP_422_UNPROCESSABLE_ENTITY`` hidden by the blanket

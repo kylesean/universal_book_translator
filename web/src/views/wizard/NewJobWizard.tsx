@@ -172,22 +172,20 @@ export function NewJobWizard() {
     {
       value: 'auto',
       label: isZh
-        ? '自动路由（auto：纯文本 PDF 用 PyMuPDF + 矢量裁图，扫描页走 Docling/VLM）'
-        : 'Auto routing (PyMuPDF + figure crop / Docling / VLM)',
+        ? '自动路由（auto：已配视觉模型或扫描页走 Vision，其余走 Fast）'
+        : 'Auto routing (Vision when VLM configured or scanned, else Fast)',
     },
     {
-      value: 'vlm',
+      value: 'vision',
       label: isZh
-        ? 'VLM 视觉解析 + 200 DPI 原图裁剪（学术论文 / 公式 / 表格强烈推荐）'
-        : 'VLM vision parser + 200 DPI figure crops (recommended for academic PDFs)',
+        ? 'Vision 文档视觉引擎（推荐：学术论文 / 公式 / 表格 / 扫描件 · 原图 200 DPI 裁剪）'
+        : 'Vision Document VLM + 200 DPI figure crops (recommended)',
     },
     {
-      value: 'pymupdf',
-      label: isZh ? 'PyMuPDF 快速解析 + 矢量图裁剪（无 VLM 依赖）' : 'PyMuPDF + vector figure cropper',
-    },
-    {
-      value: 'docling',
-      label: isZh ? 'Docling 本地离线版面解析（需安装 [scan] 扩展）' : 'Docling offline layout parser (requires [scan] extra)',
+      value: 'fast',
+      label: isZh
+        ? 'Fast 轻量快速引擎（无 VLM 依赖 · 纯文本数字 PDF 兜底）'
+        : 'Fast digital PDF parser (zero-VLM lightweight fallback)',
     },
   ]
 

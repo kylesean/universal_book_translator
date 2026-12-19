@@ -173,7 +173,7 @@ def assess_document_file(
     suffix = path.suffix.lower()
     page_count: int | None = None
     encrypted = False
-    recommended_parser = "pymupdf"
+    recommended_parser = "fast"
 
     if suffix == ".pdf":
         import pymupdf
@@ -203,14 +203,14 @@ def assess_document_file(
                 if len(str(pdf[i].get_text("text") or "").strip()) < 40:
                     low_text += 1
             if sample_n > 0 and low_text * 2 >= sample_n:
-                recommended_parser = "vlm"
+                recommended_parser = "vision"
 
     with tempfile.TemporaryDirectory(prefix="ubt_assess_") as tmp_dir:
         blobs = BlobStore(Path(tmp_dir) / "blobs")
         doc = parse_document(
             path,
             blobs,
-            pdf_parser="pymupdf",
+            pdf_parser="fast",
             pages=pages,
             pdf_password=pdf_password,
         )

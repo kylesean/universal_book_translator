@@ -1711,9 +1711,8 @@
             "type": "string",
             "enum": [
               "auto",
-              "pymupdf",
-              "vlm",
-              "docling"
+              "vision",
+              "fast"
             ],
             "title": "Recommended Parser",
             "default": "auto"
@@ -1973,9 +1972,8 @@
             "type": "string",
             "enum": [
               "auto",
-              "pymupdf",
-              "vlm",
-              "docling"
+              "vision",
+              "fast"
             ],
             "title": "Pdf Parser",
             "default": "auto"
@@ -2198,9 +2196,8 @@
             "type": "string",
             "enum": [
               "auto",
-              "pymupdf",
-              "vlm",
-              "docling"
+              "vision",
+              "fast"
             ],
             "title": "Pdf Parser",
             "default": "auto"
@@ -2956,9 +2953,8 @@
                 "type": "string",
                 "enum": [
                   "auto",
-                  "pymupdf",
-                  "vlm",
-                  "docling"
+                  "vision",
+                  "fast"
                 ]
               },
               {

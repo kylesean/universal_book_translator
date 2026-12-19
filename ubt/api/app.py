@@ -202,7 +202,10 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
     has_pymupdf = importlib.util.find_spec("pymupdf") is not None
     has_typst = typst_available()
     t_ver = typst_version() if has_typst else None
-    has_docling = importlib.util.find_spec("docling") is not None
+    vlm_ep = (
+        settings.vlm_endpoint or os.environ.get("UBT_VLM_ENDPOINT") or "http://127.0.0.1:9090/v1"
+    )
+    vlm_model = settings.vlm_model or os.environ.get("UBT_VLM_MODEL") or "xiaomi-ocr-0"
     has_key = bool(settings.api_key and settings.api_key.get_secret_value().strip())
 
     checks = [
@@ -212,18 +215,16 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
         ),
         DoctorCheckItem(name="typst", ok=has_typst, detail=t_ver or "binary not found on PATH"),
         DoctorCheckItem(
-            name="docling_scan_extra",
+            name="vision_vlm_parser",
             ok=True,
-            detail="installed (offline scan OCR enabled)"
-            if has_docling
-            else "not installed (optional [scan] extra)",
+            detail=f"{vlm_model} @ {vlm_ep}",
         ),
         DoctorCheckItem(
             name="llm_api_key",
             ok=True,
             detail=f"configured ({settings.model})"
             if has_key
-            else "unset (use --dry-run, MCP Agent, or set UBT_API_KEY)",
+            else "unset (configure in Web Console Providers, MCP Agent, or UBT_API_KEY)",
         ),
     ]
     return DoctorReport(

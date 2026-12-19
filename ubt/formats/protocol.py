@@ -15,7 +15,7 @@ from ubt.ir import (
     parse_gfm_table,
 )
 
-PdfParserMode = Literal["auto", "pymupdf", "vlm", "docling"]
+PdfParserMode = Literal["auto", "vision", "fast"]
 ExportFormat = Literal["pdf", "epub", "html", "markdown", "docx"]
 
 

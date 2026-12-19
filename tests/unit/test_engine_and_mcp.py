@@ -199,12 +199,10 @@ def test_single_block_fallback_rescues_dropped_block_and_reverify_job(tmp_path: 
         assert reverified.verified_blocks == reverified.translatable_blocks
         assert reverified.open_critical_issues == 0
 
-        # Manually introduce a needs_review block (dropped year) and confirm repair_flagged fixes it
+        # Manually introduce a needs_review block (unbalanced math) and confirm repair_flagged fixes it
         blocks = eng.store.list_blocks(summary.job.job_id)
         target_blk = blocks[-1]
-        eng.edit_block(
-            summary.job.job_id, target_blk.block_id, "Untranslated English sentence here."
-        )
+        eng.edit_block(summary.job.job_id, target_blk.block_id, "公式损坏 $x + y")
         before = eng.store.get_job_summary(summary.job.job_id)
         assert before is not None and before.needs_review_blocks == 1
 

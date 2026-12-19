@@ -617,7 +617,7 @@ export interface components {
              * @default auto
              * @enum {string}
              */
-            recommended_parser: "auto" | "pymupdf" | "vlm" | "docling";
+            recommended_parser: "auto" | "vision" | "fast";
         };
         /** AuthSessionRequest */
         AuthSessionRequest: {
@@ -731,7 +731,7 @@ export interface components {
              * @default auto
              * @enum {string}
              */
-            pdf_parser: "auto" | "pymupdf" | "vlm" | "docling";
+            pdf_parser: "auto" | "vision" | "fast";
             /** Pages */
             pages?: string | null;
             /** Pdf Password */
@@ -832,7 +832,7 @@ export interface components {
              * @default auto
              * @enum {string}
              */
-            pdf_parser: "auto" | "pymupdf" | "vlm" | "docling";
+            pdf_parser: "auto" | "vision" | "fast";
             /** Pages */
             pages?: string | null;
             /** Pdf Password */
@@ -1169,7 +1169,7 @@ export interface components {
             /** Api Key Configured */
             api_key_configured?: boolean | null;
             /** Pdf Parser Default */
-            pdf_parser_default?: ("auto" | "pymupdf" | "vlm" | "docling") | null;
+            pdf_parser_default?: ("auto" | "vision" | "fast") | null;
         };
         /** TmEntry */
         TmEntry: {
