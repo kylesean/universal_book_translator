@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 import os
@@ -30,12 +31,21 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ubt import __version__
+from ubt.api.helpers import (
+    assess_document_file,
+    parse_glossary_import,
+    parse_pages_spec,
+    parse_tm_import,
+    probe_provider_connectivity,
+    render_pdf_page_png,
+    validate_provider_url,
+)
 from ubt.engine import (
     BlockEditResult,
     ClaimedWorkPackage,
@@ -55,6 +65,7 @@ from ubt.store import (
     GlossaryTerm,
     JobRecord,
     JobSummary,
+    ProviderRecord,
     TmEntry,
 )
 
@@ -74,8 +85,43 @@ class CreateJobRequest(BaseModel):
     target_lang: str = "zh"
     profile: str = "general"
     pdf_parser: PdfParserMode = "auto"
+    pages: str | None = None
+    pdf_password: str | None = None
+    provider: str | None = None
     run_llm: bool = False
     dry_run: bool = False
+
+
+class UpsertProviderRequest(BaseModel):
+    api_base: str
+    model: str
+    api_key: str | None = None
+    timeout_s: float = Field(default=120.0, ge=5.0, le=600.0)
+    max_concurrency: int = Field(default=4, ge=1, le=32)
+    is_default: bool = False
+
+
+class ProviderProbeResult(BaseModel):
+    ok: bool
+    status_code: int | None = None
+    latency_ms: int
+    detail: str
+
+
+class AssessResponse(BaseModel):
+    filename: str
+    format: str
+    page_count: int | None = None
+    estimated_blocks: int
+    estimated_chars: int
+    estimated_tokens: int
+    encrypted: bool = False
+    recommended_parser: PdfParserMode = "auto"
+
+
+class BulkEvictTmRequest(BaseModel):
+    query: str | None = None
+    target_lang: str | None = None
 
 
 class ClaimWorkRequest(BaseModel):
@@ -286,11 +332,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     router = APIRouter(prefix="/api")
 
-    def _schedule_job_background(job_id: str, *, dry_run: bool) -> bool:
+    def _schedule_job_background(
+        job_id: str, *, dry_run: bool, provider_name: str | None = None
+    ) -> bool:
         existing = active_tasks.get(job_id)
         if existing is not None and not existing.done():
             return False
-        task = asyncio.create_task(_run_job_background(job_id, dry_run=dry_run))
+        task = asyncio.create_task(
+            _run_job_background(job_id, dry_run=dry_run, provider_name=provider_name)
+        )
         active_tasks[job_id] = task
 
         def _done(_t: asyncio.Task[None]) -> None:
@@ -299,22 +349,38 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         task.add_done_callback(_done)
         return True
 
-    async def _run_job_background(job_id: str, *, dry_run: bool) -> None:
+    async def _run_job_background(
+        job_id: str, *, dry_run: bool, provider_name: str | None = None
+    ) -> None:
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
             return
-        client = (
-            MockLlmClient(target_lang=job.target_lang)
-            if dry_run
-            else OpenAICompatibleClient(
-                model=cfg.model,
-                api_base=cfg.api_base,
-                api_key=cfg.api_key.get_secret_value() if cfg.api_key else "",
-                timeout_s=cfg.request_timeout_s,
+        max_conc: int | None = None
+        if dry_run:
+            client: Any = MockLlmClient(target_lang=job.target_lang)
+        else:
+            prov = (
+                await engine.store.run(engine.store.get_provider, provider_name)
+                if provider_name
+                else await engine.store.run(engine.store.get_default_provider)
             )
-        )
+            if prov is not None:
+                client = OpenAICompatibleClient(
+                    model=prov.model,
+                    api_base=prov.api_base,
+                    api_key=prov.api_key,
+                    timeout_s=prov.timeout_s,
+                )
+                max_conc = prov.max_concurrency
+            else:
+                client = OpenAICompatibleClient(
+                    model=cfg.model,
+                    api_base=cfg.api_base,
+                    api_key=cfg.api_key.get_secret_value() if cfg.api_key else "",
+                    timeout_s=cfg.request_timeout_s,
+                )
         try:
-            await engine.run_llm_worker(job_id, llm_client=client)
+            await engine.run_llm_worker(job_id, llm_client=client, concurrency=max_conc)
         except Exception as exc:  # noqa: BLE001 - background worker must record failure status
             await engine.store.run(engine.store.set_job_status, job_id, "failed", detail=str(exc))
 
@@ -342,15 +408,71 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def system_info(request: Request) -> SystemInfoResponse:
         if expected_token and not _is_authenticated(request):
             return SystemInfoResponse(version=__version__, auth_enabled=True)
+        default_prov = await engine.store.run(engine.store.get_default_provider)
+        if default_prov is not None:
+            active_model = default_prov.model
+            active_base = default_prov.api_base
+            key_ok = default_prov.api_key_set
+        else:
+            active_model = cfg.model
+            active_base = cfg.api_base
+            key_ok = bool(cfg.api_key and cfg.api_key.get_secret_value().strip())
         return SystemInfoResponse(
             version=__version__,
             auth_enabled=bool(expected_token),
             data_dir=str(cfg.data_dir),
-            model=cfg.model,
-            api_base=cfg.api_base,
-            api_key_configured=bool(cfg.api_key and cfg.api_key.get_secret_value().strip()),
+            model=active_model,
+            api_base=active_base,
+            api_key_configured=key_ok,
             pdf_parser_default=cfg.pdf_parser,
         )
+
+    # --- Model Providers ---------------------------------------------------
+
+    @router.get("/providers", response_model=list[ProviderRecord])
+    async def list_providers() -> list[ProviderRecord]:
+        return await engine.store.run(engine.store.list_providers)
+
+    @router.put("/providers/{name}", response_model=ProviderRecord)
+    async def upsert_provider(name: str, req: UpsertProviderRequest) -> ProviderRecord:
+        try:
+            clean_url = validate_provider_url(req.api_base)
+            return await engine.store.run(
+                engine.store.upsert_provider,
+                name=name,
+                api_base=clean_url,
+                model=req.model,
+                api_key=req.api_key,
+                timeout_s=req.timeout_s,
+                max_concurrency=req.max_concurrency,
+                is_default=req.is_default,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/providers/{name}/default", response_model=ProviderRecord)
+    async def set_default_provider(name: str) -> ProviderRecord:
+        rec = await engine.store.run(engine.store.set_default_provider, name)
+        if rec is None:
+            raise HTTPException(status_code=404, detail=f"Provider not found: {name}")
+        return rec
+
+    @router.post("/providers/{name}/test", response_model=ProviderProbeResult)
+    async def test_provider(name: str) -> ProviderProbeResult:
+        prov = await engine.store.run(engine.store.get_provider, name)
+        if prov is None:
+            raise HTTPException(status_code=404, detail=f"Provider not found: {name}")
+        res = await probe_provider_connectivity(
+            prov.api_base, prov.api_key, timeout_s=min(15.0, prov.timeout_s)
+        )
+        return ProviderProbeResult(**res)
+
+    @router.delete("/providers/{name}")
+    async def delete_provider(name: str) -> dict[str, bool]:
+        ok = await engine.store.run(engine.store.delete_provider, name)
+        if not ok:
+            raise HTTPException(status_code=404, detail=f"Provider not found: {name}")
+        return {"deleted": True}
 
     @router.post("/auth/session")
     async def create_auth_session(request: Request, req: AuthSessionRequest) -> JSONResponse:
@@ -409,18 +531,68 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def create_job(req: CreateJobRequest) -> JobSummary:
         src = _validate_local_source(req.source_path)
         try:
+            page_set = parse_pages_spec(req.pages)
             summary = await asyncio.to_thread(
                 engine.create_job,
                 src,
                 target_lang=req.target_lang,
                 profile=req.profile,
                 pdf_parser=req.pdf_parser,
+                pages=page_set,
+                pdf_password=req.pdf_password,
             )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if req.run_llm:
-            _schedule_job_background(summary.job.job_id, dry_run=req.dry_run)
+            _schedule_job_background(
+                summary.job.job_id, dry_run=req.dry_run, provider_name=req.provider
+            )
         return summary
+
+    @router.post("/jobs/assess", response_model=AssessResponse)
+    async def assess_upload(
+        file: Annotated[UploadFile, File()],
+        pages: Annotated[str | None, Form()] = None,
+        pdf_password: Annotated[str | None, Form()] = None,
+    ) -> AssessResponse:
+        raw_name = Path(file.filename or "document.md").name
+        suffix = Path(raw_name).suffix.lower()
+        if suffix not in SUPPORTED_SUFFIXES:
+            raise HTTPException(status_code=400, detail=f"Unsupported file extension: {suffix!r}")
+        max_bytes = cfg.max_upload_mb * 1024 * 1024
+        tmp_dir = cfg.data_dir / "uploads" / f"assess_{uuid.uuid4().hex[:8]}"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = tmp_dir / f"probe{suffix}"
+        written = 0
+        try:
+            with tmp_path.open("wb") as fh:
+                while chunk := await file.read(65536):
+                    written += len(chunk)
+                    if written > max_bytes:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail=f"Upload exceeds {cfg.max_upload_mb} MiB limit",
+                        )
+                    fh.write(chunk)
+            if written == 0:
+                raise HTTPException(status_code=400, detail="Uploaded file is empty")
+            page_set = parse_pages_spec(pages)
+            result = await asyncio.to_thread(
+                assess_document_file,
+                tmp_path,
+                filename=raw_name,
+                pages=page_set,
+                pdf_password=pdf_password or None,
+            )
+            return AssessResponse(**result)
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            tmp_path.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                tmp_dir.rmdir()
 
     @router.post("/jobs/upload", response_model=JobSummary, status_code=status.HTTP_201_CREATED)
     async def upload_job(
@@ -428,8 +600,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target_lang: Annotated[str, Form()] = "zh",
         profile: Annotated[str, Form()] = "general",
         pdf_parser: Annotated[PdfParserMode, Form()] = "auto",
+        pages: Annotated[str | None, Form()] = None,
+        pdf_password: Annotated[str | None, Form()] = None,
+        provider: Annotated[str | None, Form()] = None,
         run_llm: Annotated[bool, Form()] = False,
         dry_run: Annotated[bool, Form()] = False,
+        glossary_file: Annotated[UploadFile | None, File()] = None,
     ) -> JobSummary:
         raw_name = Path(file.filename or "document.md").name
         suffix = Path(raw_name).suffix.lower()
@@ -460,17 +636,35 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
         try:
+            page_set = parse_pages_spec(pages)
             summary = await asyncio.to_thread(
                 engine.create_job,
                 dest,
                 target_lang=target_lang,
                 profile=profile,
                 pdf_parser=pdf_parser,
+                pages=page_set,
+                pdf_password=pdf_password or None,
             )
+            if glossary_file is not None:
+                g_bytes = await glossary_file.read(2 * 1024 * 1024)
+                for src_t, trg_t, strict_t, notes_t in parse_glossary_import(
+                    g_bytes, glossary_file.filename or "glossary.csv"
+                ):
+                    await engine.store.run(
+                        engine.store.upsert_glossary_term,
+                        scope=summary.job.job_id,
+                        source_term=src_t,
+                        target_term=trg_t,
+                        strict=strict_t,
+                        notes=notes_t,
+                    )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if run_llm:
-            _schedule_job_background(summary.job.job_id, dry_run=dry_run)
+            _schedule_job_background(
+                summary.job.job_id, dry_run=dry_run, provider_name=provider or None
+            )
         return summary
 
     @router.get("/jobs/{job_id}", response_model=JobSummary)
@@ -507,12 +701,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"job_id": job_id, "status": "cancelled"}
 
     @router.post("/jobs/{job_id}/run")
-    async def run_job(job_id: str, dry_run: bool = False) -> dict[str, str]:
+    async def run_job(
+        job_id: str, dry_run: bool = False, provider: str | None = None
+    ) -> dict[str, str]:
         _validate_job_id(job_id)
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
-        started = _schedule_job_background(job_id, dry_run=dry_run)
+        started = _schedule_job_background(job_id, dry_run=dry_run, provider_name=provider)
         return {"job_id": job_id, "status": "queued" if started else "running"}
 
     @router.get("/jobs/{job_id}/events")
@@ -571,13 +767,58 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @router.get("/jobs/{job_id}/blocks", response_model=list[BlockRecord])
     async def list_blocks(job_id: str, status_filter: str | None = None) -> list[BlockRecord]:
+        _validate_job_id(job_id)
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
-        return await engine.store.run(
+        records = await engine.store.run(
             engine.store.list_blocks,
             job_id,
             status=status_filter,
+        )
+        doc = await engine.store.run(engine.store.get_document, job_id)
+        if doc is None:
+            return records
+        page_by_block = {
+            b.block_id: b.anchor.page
+            for b in doc.blocks
+            if b.anchor is not None and b.anchor.page is not None
+        }
+        return [
+            r.model_copy(update={"page": page_by_block.get(r.block_id)})
+            if r.block_id in page_by_block
+            else r
+            for r in records
+        ]
+
+    @router.get("/jobs/{job_id}/pages/{page_num}/image")
+    async def source_page_image(job_id: str, page_num: int, dpi: int = 144) -> Response:
+        _validate_job_id(job_id)
+        job = await engine.store.run(engine.store.get_job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        if job.source_format.lower() != "pdf":
+            raise HTTPException(
+                status_code=400, detail="Source page preview is only available for PDF jobs"
+            )
+        src_path = Path(job.source_path)
+        if not src_path.is_file():
+            raise HTTPException(status_code=404, detail="Source PDF no longer available on disk")
+        try:
+            png_bytes = await asyncio.to_thread(render_pdf_page_png, src_path, page_num, dpi=dpi)
+        except IndexError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Failed to render PDF page: {exc}"
+            ) from exc
+        return Response(
+            content=png_bytes,
+            media_type="image/png",
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "private, max-age=300",
+            },
         )
 
     @router.patch("/jobs/{job_id}/blocks/{block_id}", response_model=BlockEditResult)
@@ -711,6 +952,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"Glossary term {term_id} not found")
         return {"deleted": True}
 
+    @router.post("/glossaries/import")
+    async def import_glossary(
+        file: Annotated[UploadFile, File()],
+        scope: Annotated[str, Form()] = "global",
+    ) -> dict[str, int]:
+        raw = await file.read(5 * 1024 * 1024)
+        try:
+            parsed = parse_glossary_import(raw, file.filename or "glossary.csv")
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        imported = 0
+        for src_t, trg_t, strict_t, notes_t in parsed:
+            await engine.store.run(
+                engine.store.upsert_glossary_term,
+                scope=scope,
+                source_term=src_t,
+                target_term=trg_t,
+                strict=strict_t,
+                notes=notes_t,
+            )
+            imported += 1
+        return {"imported": imported}
+
+    @router.get("/glossaries/export")
+    async def export_glossary(scope: str | None = None) -> Response:
+        terms = await engine.store.run(engine.store.list_glossary_terms, scope=scope)
+        payload = json.dumps(
+            [t.model_dump(mode="json") for t in terms], ensure_ascii=False, indent=2
+        )
+        return Response(
+            content=payload.encode("utf-8"),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": 'attachment; filename="ubt_glossary.json"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
     # --- Translation Memory ------------------------------------------------
 
     @router.get("/tm", response_model=list[TmEntry])
@@ -726,6 +1005,56 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not ok:
             raise HTTPException(status_code=404, detail=f"TM entry {tm_id} not found")
         return {"deleted": True}
+
+    @router.post("/tm/import")
+    async def import_tm(
+        file: Annotated[UploadFile, File()],
+        source_lang: Annotated[str, Form()] = "en",
+        target_lang: Annotated[str, Form()] = "zh",
+    ) -> dict[str, int]:
+        raw = await file.read(10 * 1024 * 1024)
+        try:
+            parsed = parse_tm_import(
+                raw,
+                file.filename or "tm.json",
+                default_source_lang=source_lang,
+                default_target_lang=target_lang,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        imported = 0
+        for sl, tl, st, tt in parsed:
+            await engine.store.run(
+                engine.store.put_tm_entry,
+                source_lang=sl,
+                target_lang=tl,
+                source_text=st,
+                target_text=tt,
+            )
+            imported += 1
+        return {"imported": imported}
+
+    @router.get("/tm/export")
+    async def export_tm(q: str | None = None) -> Response:
+        entries = await engine.store.run(engine.store.list_tm_entries, query=q, limit=5000)
+        payload = json.dumps(
+            [e.model_dump(mode="json") for e in entries], ensure_ascii=False, indent=2
+        )
+        return Response(
+            content=payload.encode("utf-8"),
+            media_type="application/json",
+            headers={
+                "Content-Disposition": 'attachment; filename="ubt_tm.json"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+
+    @router.post("/tm/evict")
+    async def evict_tm(req: BulkEvictTmRequest) -> dict[str, int]:
+        deleted = await engine.store.run(
+            engine.store.bulk_evict_tm, query=req.query, target_lang=req.target_lang
+        )
+        return {"deleted": deleted}
 
     app.include_router(router)
 

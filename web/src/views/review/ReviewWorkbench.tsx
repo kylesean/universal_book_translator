@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import {
   AlertTriangle,
@@ -6,8 +6,12 @@ import {
   BookOpen,
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Eye,
+  FileImage,
   FileOutput,
+  List,
   Save,
   SplitSquareVertical,
 } from 'lucide-react'
@@ -21,13 +25,14 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/components/ui/useToast'
 import { cn } from '@/lib/utils'
-import { type BlockRecord } from '@/api/client'
+import { sourcePageImageUrl, type BlockRecord } from '@/api/client'
 import {
   useEditBlock,
   useExportJob,
   useGlossaries,
   useJobBlocks,
   useJobIssues,
+  useJobSummary,
 } from '@/queries/useUbtQueries'
 import { type BlockFilter, useUiStore } from '@/store/uiStore'
 import { useI18n } from '@/i18n/useI18n'
@@ -64,30 +69,36 @@ export function ReviewWorkbench() {
   const blockFilter = useUiStore((s) => s.blockFilter)
   const setBlockFilter = useUiStore((s) => s.setBlockFilter)
 
+  const { data: summary } = useJobSummary(jobId)
   const { data: blocks = [], isLoading } = useJobBlocks(jobId, blockFilter)
   const { data: issues = [] } = useJobIssues(jobId)
   const { data: glossary = [] } = useGlossaries()
   const editMutation = useEditBlock(jobId)
   const exportMutation = useExportJob(jobId)
 
+  const [viewMode, setViewMode] = useState<'segments' | 'reading_flow'>('segments')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showRichPreview, setShowRichPreview] = useState(true)
+  const [showSourcePage, setShowSourcePage] = useState(true)
   const [draftsByJob, setDraftsByJob] = useState<Record<string, Record<string, string>>>(() => ({
     [jobId]: readDrafts(jobId),
   }))
   const drafts = draftsByJob[jobId] ?? readDrafts(jobId)
 
-  const updateDrafts = (updater: (prev: Record<string, string>) => Record<string, string>) => {
-    const current = draftsByJob[jobId] ?? readDrafts(jobId)
-    const next = updater(current)
-    try {
-      if (Object.keys(next).length === 0) sessionStorage.removeItem(DRAFT_PREFIX + jobId)
-      else sessionStorage.setItem(DRAFT_PREFIX + jobId, JSON.stringify(next))
-    } catch {
-      // ignore storage refusal
-    }
-    setDraftsByJob((all) => ({ ...all, [jobId]: next }))
-  }
+  const updateDrafts = useCallback(
+    (updater: (prev: Record<string, string>) => Record<string, string>) => {
+      const current = draftsByJob[jobId] ?? readDrafts(jobId)
+      const next = updater(current)
+      try {
+        if (Object.keys(next).length === 0) sessionStorage.removeItem(DRAFT_PREFIX + jobId)
+        else sessionStorage.setItem(DRAFT_PREFIX + jobId, JSON.stringify(next))
+      } catch {
+        // ignore storage refusal
+      }
+      setDraftsByJob((all) => ({ ...all, [jobId]: next }))
+    },
+    [draftsByJob, jobId]
+  )
 
   const issuesByBlock = useMemo(() => {
     const map = new Map<string, string[]>()
@@ -100,10 +111,13 @@ export function ReviewWorkbench() {
     return map
   }, [issues])
 
-  const activeBlock = useMemo<BlockRecord | null>(() => {
-    if (blocks.length === 0) return null
-    return blocks.find((b) => b.block_id === selectedId) ?? blocks[0]
+  const activeIndex = useMemo(() => {
+    if (blocks.length === 0) return -1
+    const idx = blocks.findIndex((b) => b.block_id === selectedId)
+    return idx >= 0 ? idx : 0
   }, [blocks, selectedId])
+
+  const activeBlock: BlockRecord | null = activeIndex >= 0 ? blocks[activeIndex] : null
 
   const activeDraft = activeBlock
     ? drafts[activeBlock.block_id] ?? activeBlock.translated_text ?? ''
@@ -115,26 +129,80 @@ export function ReviewWorkbench() {
     return glossary.filter((g) => lower.includes(g.source_term.toLowerCase()))
   }, [activeBlock, glossary])
 
-  const handleSave = (blk: BlockRecord) => {
-    const nextText = drafts[blk.block_id] ?? blk.translated_text ?? ''
-    editMutation.mutate(
-      { blockId: blk.block_id, translatedText: nextText },
-      {
-        onSuccess: () => {
-          updateDrafts((prev) => {
-            const next = { ...prev }
-            delete next[blk.block_id]
-            return next
-          })
-          toast.push(
-            isZh ? `已保存并重验 ${blk.block_id}` : `Saved & re-verified ${blk.block_id}`,
-            'success'
-          )
-        },
-        onError: (err) => toast.push(err.message, 'error'),
+  const handleSave = useCallback(
+    (blk: BlockRecord) => {
+      const nextText = drafts[blk.block_id] ?? blk.translated_text ?? ''
+      editMutation.mutate(
+        { blockId: blk.block_id, translatedText: nextText },
+        {
+          onSuccess: () => {
+            updateDrafts((prev) => {
+              const next = { ...prev }
+              delete next[blk.block_id]
+              return next
+            })
+            toast.push(
+              isZh ? `已保存并重验 ${blk.block_id}` : `Saved & re-verified ${blk.block_id}`,
+              'success'
+            )
+          },
+          onError: (err) => toast.push(err.message, 'error'),
+        }
+      )
+    },
+    [drafts, editMutation, isZh, toast, updateDrafts]
+  )
+
+  const stepBlock = useCallback(
+    (delta: number) => {
+      if (blocks.length === 0 || activeIndex < 0) return
+      const nextIdx = Math.max(0, Math.min(blocks.length - 1, activeIndex + delta))
+      setSelectedId(blocks[nextIdx].block_id)
+    },
+    [activeIndex, blocks]
+  )
+
+  // Keyboard ergonomics: Ctrl+S / Cmd+S to save; Alt+Up/Down or J/K outside inputs to navigate
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        if (activeBlock && activeBlock.translatable) {
+          e.preventDefault()
+          handleSave(activeBlock)
+        }
+        return
       }
-    )
-  }
+      if (e.altKey && e.key === 'ArrowDown') {
+        e.preventDefault()
+        stepBlock(1)
+        return
+      }
+      if (e.altKey && e.key === 'ArrowUp') {
+        e.preventDefault()
+        stepBlock(-1)
+        return
+      }
+      const active = document.activeElement
+      const inInput =
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLTextAreaElement ||
+        (active as HTMLElement | null)?.isContentEditable
+      if (!inInput && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (e.key === 'j') {
+          e.preventDefault()
+          stepBlock(1)
+        } else if (e.key === 'k') {
+          e.preventDefault()
+          stepBlock(-1)
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [activeBlock, handleSave, stepBlock])
+
+  const isPdfJob = summary?.job.source_format.toLowerCase() === 'pdf'
+  const activePage = activeBlock?.page ?? null
 
   return (
     <div className="flex h-[calc(100vh-1rem)] min-h-[600px] flex-col">
@@ -154,9 +222,63 @@ export function ReviewWorkbench() {
               {blocks.length}
             </Badge>
           </div>
+          <div className="hidden items-center gap-1 text-[11px] text-muted-foreground lg:flex">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-6"
+              disabled={activeIndex <= 0}
+              onClick={() => stepBlock(-1)}
+              title="Alt+↑ / K"
+            >
+              <ChevronUp className="size-3.5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              className="size-6"
+              disabled={activeIndex < 0 || activeIndex >= blocks.length - 1}
+              onClick={() => stepBlock(1)}
+              title="Alt+↓ / J"
+            >
+              <ChevronDown className="size-3.5" />
+            </Button>
+            <span className="font-mono">Ctrl+S</span>
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* View Mode Toggle: Segments vs Reading Flow */}
+          <div className="flex items-center gap-0.5 rounded-lg border border-border/70 bg-background p-0.5">
+            <button
+              type="button"
+              onClick={() => setViewMode('segments')}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                viewMode === 'segments'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <List className="size-3" />
+              {isZh ? '分块审校' : 'Segments'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('reading_flow')}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                viewMode === 'reading_flow'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <BookOpen className="size-3" />
+              {isZh ? '阅读流' : 'Reading Flow'}
+            </button>
+          </div>
+
+          {/* Filter Pills */}
           <div className="flex items-center gap-1 rounded-lg border border-border/70 bg-background p-0.5">
             {(['all', 'needs_review', 'pending', 'verified'] as BlockFilter[]).map((f) => (
               <button
@@ -164,7 +286,7 @@ export function ReviewWorkbench() {
                 type="button"
                 onClick={() => setBlockFilter(f)}
                 className={cn(
-                  'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                  'rounded-md px-2 py-1 text-xs font-medium transition-colors',
                   blockFilter === f
                     ? 'bg-primary text-primary-foreground'
                     : 'text-muted-foreground hover:text-foreground'
@@ -175,6 +297,18 @@ export function ReviewWorkbench() {
             ))}
           </div>
 
+          {isPdfJob ? (
+            <Button
+              variant={showSourcePage ? 'secondary' : 'outline'}
+              size="sm"
+              className="h-8 text-xs"
+              onClick={() => setShowSourcePage((v) => !v)}
+            >
+              <FileImage />
+              {isZh ? '原页对照' : 'PDF Page'}
+            </Button>
+          ) : null}
+
           <Button
             variant="outline"
             size="sm"
@@ -182,7 +316,7 @@ export function ReviewWorkbench() {
             onClick={() => setShowRichPreview((v) => !v)}
           >
             <Eye />
-            {showRichPreview ? (isZh ? '隐藏排版预览' : 'Hide Preview') : isZh ? '排版预览' : 'Preview'}
+            {showRichPreview ? (isZh ? '隐藏预览' : 'Hide Preview') : isZh ? '排版预览' : 'Preview'}
           </Button>
 
           <Button
@@ -213,10 +347,52 @@ export function ReviewWorkbench() {
         <div className="flex flex-1 items-center justify-center p-8 text-sm text-muted-foreground">
           {isZh ? '当前筛选条件下没有译文块。' : 'No blocks match the current filter.'}
         </div>
+      ) : viewMode === 'reading_flow' ? (
+        <div className="mx-auto w-full max-w-4xl flex-1 space-y-4 overflow-y-auto p-6">
+          {blocks.map((blk) => {
+            const tr = drafts[blk.block_id] ?? blk.translated_text ?? ''
+            const blkIssues = issuesByBlock.get(blk.block_id) ?? []
+            return (
+              <article
+                key={blk.block_id}
+                onClick={() => {
+                  setSelectedId(blk.block_id)
+                  setViewMode('segments')
+                }}
+                className="reading-segment cursor-pointer rounded-xl border border-border/60 bg-card p-4 transition-colors"
+              >
+                <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
+                  <span className="font-mono">
+                    {blk.block_id} · {blk.block_type}
+                    {blk.page ? ` · p.${blk.page}` : ''}
+                  </span>
+                  <Badge variant="outline" className="text-[10px]">
+                    {blk.status}
+                  </Badge>
+                </div>
+                <div className="grid gap-4 md:grid-cols-2">
+                  <div className="text-xs text-muted-foreground">
+                    <React.Suspense fallback={<p>{blk.source_text}</p>}>
+                      <RichText text={blk.source_text} source density="compact" />
+                    </React.Suspense>
+                  </div>
+                  <div className="font-serif text-sm text-foreground">
+                    <React.Suspense fallback={<p>{tr || '—'}</p>}>
+                      <RichText text={tr || '—'} source={false} density="compact" />
+                    </React.Suspense>
+                  </div>
+                </div>
+                {blkIssues.length > 0 ? (
+                  <p className="mt-2 text-xs text-destructive">{blkIssues.join(' · ')}</p>
+                ) : null}
+              </article>
+            )
+          })}
+        </div>
       ) : (
         <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
           {/* Left Panel: Block List */}
-          <ResizablePanel defaultSize={34} minSize={22}>
+          <ResizablePanel defaultSize={28} minSize={20}>
             <div className="h-full divide-y divide-border/70 overflow-y-auto bg-card/50">
               {blocks.map((blk) => {
                 const isSelected = activeBlock?.block_id === blk.block_id
@@ -230,13 +406,14 @@ export function ReviewWorkbench() {
                     type="button"
                     onClick={() => setSelectedId(blk.block_id)}
                     className={cn(
-                      'w-full px-4 py-3 text-left transition-colors',
+                      'w-full px-3.5 py-3 text-left transition-colors',
                       isSelected ? 'bg-accent/80' : 'hover:bg-muted/35'
                     )}
                   >
                     <div className="flex items-center justify-between gap-2 text-[11px]">
                       <span className="font-mono text-muted-foreground">
-                        {blk.block_id} · {blk.block_type} · rev {blk.revision}
+                        {blk.block_id} · {blk.block_type}
+                        {blk.page ? ` · p.${blk.page}` : ''}
                       </span>
                       <div className="flex items-center gap-1.5">
                         {dirty ? (
@@ -271,14 +448,14 @@ export function ReviewWorkbench() {
 
           <ResizableHandle withHandle />
 
-          {/* Right Panel: Editorial Bilingual Editor + KaTeX Preview + Glossary Hints */}
-          <ResizablePanel defaultSize={66} minSize={40}>
+          {/* Center Panel: Editorial Bilingual Editor + KaTeX Preview + Glossary Hints */}
+          <ResizablePanel defaultSize={isPdfJob && showSourcePage ? 44 : 72} minSize={32}>
             {activeBlock ? (
               <div className="flex h-full flex-col overflow-y-auto p-5">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <div className="font-mono text-xs text-muted-foreground">
-                    {activeBlock.block_id} · {activeBlock.block_type} · section{' '}
-                    {activeBlock.section_id} · rev {activeBlock.revision}
+                    {activeBlock.block_id} · {activeBlock.block_type} · {activeBlock.section_id}
+                    {activePage ? ` · p.${activePage}` : ''} · rev {activeBlock.revision}
                   </div>
                   <div className="flex items-center gap-2">
                     {activeBlock.status === 'verified' ? (
@@ -341,7 +518,7 @@ export function ReviewWorkbench() {
                 {/* Target Editor */}
                 <div className="space-y-2">
                   <div className="font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
-                    {isZh ? '译文编辑（Target）' : 'Target Translation'}
+                    {isZh ? '译文编辑（Target · Ctrl+S 保存）' : 'Target Translation (Ctrl+S to save)'}
                   </div>
                   <Textarea
                     value={activeDraft}
@@ -403,6 +580,39 @@ export function ReviewWorkbench() {
               </div>
             ) : null}
           </ResizablePanel>
+
+          {/* Optional Right Panel: Original PDF Page Visual Evidence */}
+          {isPdfJob && showSourcePage ? (
+            <>
+              <ResizableHandle withHandle />
+              <ResizablePanel defaultSize={28} minSize={18}>
+                <div className="flex h-full flex-col bg-muted/20">
+                  <div className="flex items-center justify-between border-b border-border/70 px-3.5 py-2 text-xs">
+                    <span className="font-medium text-foreground">
+                      {isZh ? '原始 PDF 页面对照' : 'Original PDF Page'}
+                    </span>
+                    <span className="font-mono text-muted-foreground">
+                      {activePage ? `p.${activePage}` : '—'}
+                    </span>
+                  </div>
+                  <div className="flex flex-1 items-start justify-center overflow-y-auto p-3">
+                    {activePage ? (
+                      <img
+                        key={`${jobId}-${activePage}`}
+                        src={sourcePageImageUrl(jobId, activePage)}
+                        alt={`Source PDF page ${activePage}`}
+                        className="w-full rounded-lg border border-border bg-white shadow-sm"
+                      />
+                    ) : (
+                      <p className="p-6 text-center text-xs text-muted-foreground">
+                        {isZh ? '当前块无关联 PDF 页码。' : 'No source page linked to this block.'}
+                      </p>
+                    )}
+                  </div>
+                </div>
+              </ResizablePanel>
+            </>
+          ) : null}
         </ResizablePanelGroup>
       )}
     </div>

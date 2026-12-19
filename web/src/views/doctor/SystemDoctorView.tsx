@@ -1,12 +1,50 @@
-import { useState } from 'react'
+import React, { useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
-import { KeyRound, RefreshCw, ShieldCheck, Stethoscope } from 'lucide-react'
+import {
+  CheckCircle2,
+  KeyRound,
+  Loader2,
+  Pencil,
+  PlugZap,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  Star,
+  Stethoscope,
+  Trash2,
+} from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/useToast'
-import { signIn, signOut } from '@/api/client'
-import { useDoctor, useSystemInfo } from '@/queries/useUbtQueries'
+import {
+  signIn,
+  signOut,
+  type ProviderProbeResult,
+  type ProviderRecord,
+} from '@/api/client'
+import {
+  useDeleteProvider,
+  useDoctor,
+  useProviders,
+  useSetDefaultProvider,
+  useSystemInfo,
+  useTestProvider,
+  useUpsertProvider,
+} from '@/queries/useUbtQueries'
 import { useUiStore } from '@/store/uiStore'
 import { useI18n } from '@/i18n/useI18n'
 import {
@@ -32,9 +70,29 @@ export function SystemDoctorView() {
 
   const { data: doctor, isLoading, refetch, isFetching } = useDoctor()
   const { data: info, refetch: refetchInfo } = useSystemInfo()
+  const { data: providers = [], isLoading: providersLoading } = useProviders()
+
+  const upsertProviderMutation = useUpsertProvider()
+  const setDefaultMutation = useSetDefaultProvider()
+  const testProviderMutation = useTestProvider()
+  const deleteProviderMutation = useDeleteProvider()
+
   const storedToken = useUiStore((s) => s.apiToken)
   const [tokenInput, setTokenInput] = useState(storedToken)
   const [savingToken, setSavingToken] = useState(false)
+
+  // Provider editor dialog state
+  const [editorOpen, setEditorOpen] = useState(false)
+  const [editingExisting, setEditingExisting] = useState<ProviderRecord | null>(null)
+  const [provName, setProvName] = useState('')
+  const [provBase, setProvBase] = useState('https://api.openai.com/v1')
+  const [provModel, setProvModel] = useState('gpt-4o-mini')
+  const [provKey, setProvKey] = useState('')
+  const [provTimeout, setProvTimeout] = useState('120')
+  const [provConcurrency, setProvConcurrency] = useState('4')
+  const [provDefault, setProvDefault] = useState(false)
+  const [confirmDeleteProv, setConfirmDeleteProv] = useState<string | null>(null)
+  const [probeResults, setProbeResults] = useState<Record<string, ProviderProbeResult>>({})
 
   const handleTabChange = (next: string) => {
     const tab = parseTab(next)
@@ -47,6 +105,73 @@ export function SystemDoctorView() {
       },
       { replace: true }
     )
+  }
+
+  const openNewProvider = () => {
+    setEditingExisting(null)
+    setProvName('')
+    setProvBase('https://api.openai.com/v1')
+    setProvModel('gpt-4o-mini')
+    setProvKey('')
+    setProvTimeout('120')
+    setProvConcurrency('4')
+    setProvDefault(providers.length === 0)
+    setEditorOpen(true)
+  }
+
+  const openEditProvider = (prov: ProviderRecord) => {
+    setEditingExisting(prov)
+    setProvName(prov.name)
+    setProvBase(prov.api_base)
+    setProvModel(prov.model)
+    setProvKey('')
+    setProvTimeout(String(prov.timeout_s))
+    setProvConcurrency(String(prov.max_concurrency))
+    setProvDefault(prov.is_default)
+    setEditorOpen(true)
+  }
+
+  const handleSaveProvider = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!provName.trim() || !provBase.trim() || !provModel.trim()) return
+    upsertProviderMutation.mutate(
+      {
+        name: provName.trim(),
+        payload: {
+          api_base: provBase.trim(),
+          model: provModel.trim(),
+          api_key: provKey.trim() || null,
+          timeout_s: Math.max(5, Math.min(600, Number(provTimeout) || 120)),
+          max_concurrency: Math.max(1, Math.min(32, Number(provConcurrency) || 4)),
+          is_default: provDefault,
+        },
+      },
+      {
+        onSuccess: (saved) => {
+          toast.push(
+            isZh ? `已保存模型配置：${saved.name}` : `Saved provider: ${saved.name}`,
+            'success'
+          )
+          setEditorOpen(false)
+        },
+        onError: (err) => toast.push(err.message, 'error'),
+      }
+    )
+  }
+
+  const handleTestProvider = (name: string) => {
+    testProviderMutation.mutate(name, {
+      onSuccess: (res) => {
+        setProbeResults((prev) => ({ ...prev, [name]: res }))
+        toast.push(
+          res.ok
+            ? `${name}: ${res.detail}`
+            : `${name}: ${res.detail}`,
+          res.ok ? 'success' : 'error'
+        )
+      },
+      onError: (err) => toast.push(err.message, 'error'),
+    })
   }
 
   const handleApplyToken = async () => {
@@ -80,8 +205,8 @@ export function SystemDoctorView() {
           </h1>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {isZh
-              ? '检查 Typst 排版引擎、PyMuPDF 解析器、LLM 配置与 API 安全边界状态'
-              : 'Inspect Typst compiler, PyMuPDF parser, LLM configuration, and API security defaults'}
+              ? '管理多模型供应商配置、检查 Typst/PyMuPDF 运行环境与 API 安全边界状态'
+              : 'Configure LLM providers, inspect Typst/PyMuPDF runtime prerequisites, and manage API security'}
           </p>
         </div>
         <Button
@@ -107,11 +232,21 @@ export function SystemDoctorView() {
         />
         <DoctorMetric
           label={isZh ? '整体健康状态' : 'Runtime Health'}
-          value={doctor ? (doctor.ok ? (isZh ? '健康' : 'Healthy') : (isZh ? '存在告警' : 'Attention')) : '—'}
+          value={
+            doctor
+              ? doctor.ok
+                ? isZh
+                  ? '健康'
+                  : 'Healthy'
+                : isZh
+                  ? '存在告警'
+                  : 'Attention'
+              : '—'
+          }
           tone={doctor ? (doctor.ok ? 'ok' : 'warn') : undefined}
         />
         <DoctorMetric
-          label={isZh ? '默认模型' : 'Active Model'}
+          label={isZh ? '当前默认模型' : 'Active Model'}
           value={info?.model ?? '—'}
           mono
         />
@@ -135,7 +270,9 @@ export function SystemDoctorView() {
       <Tabs value={activeTab} onValueChange={handleTabChange}>
         <TabsList>
           <TabsTrigger value="diagnostics">{isZh ? '环境诊断' : 'Diagnostics'}</TabsTrigger>
-          <TabsTrigger value="models">{isZh ? '模型与解析配置' : 'Model & Parser'}</TabsTrigger>
+          <TabsTrigger value="models">
+            {isZh ? '模型与供应商' : 'Models & Providers'} ({providers.length})
+          </TabsTrigger>
           <TabsTrigger value="security">{isZh ? '安全与访问令牌' : 'Security & Token'}</TabsTrigger>
         </TabsList>
 
@@ -178,24 +315,165 @@ export function SystemDoctorView() {
           </DoctorPanel>
         </TabsContent>
 
-        <TabsContent value="models" className="pt-2">
+        <TabsContent value="models" className="space-y-4 pt-2">
           <DoctorPanel
-            title={isZh ? '当前生效的 LLM 与存储配置' : 'Active LLM & Storage Settings'}
+            title={isZh ? '模型供应商管理（持久化配置）' : 'LLM Providers (Persistent Config)'}
             description={
               isZh
-                ? '通过环境变量（UBT_API_BASE / UBT_API_KEY / UBT_MODEL / UBT_PDF_PARSER）或项目 .env 配置。'
-                : 'Configured via environment variables (UBT_API_BASE, UBT_API_KEY, UBT_MODEL, UBT_PDF_PARSER) or .env.'
+                ? '在此直接添加、测试并切换多个 OpenAI 兼容模型（OpenAI / DeepSeek / OpenRouter / 本地 Ollama 等），优先级高于环境变量默认配置。'
+                : 'Add, probe, and switch between OpenAI-compatible providers directly in the console. Saved providers take precedence over env defaults.'
+            }
+            action={
+              <Button size="sm" onClick={openNewProvider}>
+                <Plus />
+                {isZh ? '添加模型供应商' : 'Add Provider'}
+              </Button>
+            }
+          >
+            {providersLoading ? (
+              <p className="p-4 text-sm text-muted-foreground">{isZh ? '加载中…' : 'Loading…'}</p>
+            ) : providers.length === 0 ? (
+              <Empty className="py-10">
+                <EmptyHeader>
+                  <EmptyTitle>{isZh ? '尚未在 UI 中配置模型供应商' : 'No saved providers yet'}</EmptyTitle>
+                  <EmptyDescription>
+                    {isZh
+                      ? '点击右上角「添加模型供应商」即可免改配置文件直接接入模型；未添加时自动回退到环境变量 UBT_API_BASE / UBT_API_KEY。'
+                      : 'Click "Add Provider" to configure an LLM endpoint in the UI, or rely on UBT_API_BASE / UBT_API_KEY env vars.'}
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="divide-y divide-border/70">
+                {providers.map((prov) => {
+                  const probe = probeResults[prov.name]
+                  return (
+                    <div
+                      key={prov.name}
+                      className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-sm font-semibold">{prov.name}</span>
+                          {prov.is_default ? (
+                            <Badge variant="default" className="gap-1 text-[10px]">
+                              <Star className="size-2.5" />
+                              {isZh ? '默认' : 'Default'}
+                            </Badge>
+                          ) : null}
+                          <Badge variant="outline" className="font-mono text-[11px]">
+                            {prov.model}
+                          </Badge>
+                          <Badge
+                            variant="outline"
+                            className={
+                              prov.api_key_set
+                                ? 'border-emerald-600/25 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-400'
+                                : 'border-amber-600/25 bg-amber-500/10 text-[10px] text-amber-700 dark:text-amber-400'
+                            }
+                          >
+                            {prov.api_key_set
+                              ? `Key: ${prov.api_key_hint}`
+                              : isZh
+                                ? '无密钥（本地服务）'
+                                : 'No key (local)'}
+                          </Badge>
+                        </div>
+                        <div className="font-mono text-xs text-muted-foreground">
+                          {prov.api_base} · {isZh ? '并发' : 'concurrency'} {prov.max_concurrency} ·{' '}
+                          {prov.timeout_s}s
+                        </div>
+                        {probe ? (
+                          <div
+                            className={
+                              probe.ok
+                                ? 'text-xs text-emerald-700 dark:text-emerald-400'
+                                : 'text-xs text-destructive'
+                            }
+                          >
+                            {probe.detail}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="h-7 text-xs"
+                          disabled={testProviderMutation.isPending}
+                          onClick={() => handleTestProvider(prov.name)}
+                        >
+                          {testProviderMutation.isPending ? (
+                            <Loader2 className="animate-spin" />
+                          ) : (
+                            <PlugZap />
+                          )}
+                          {isZh ? '测试连接' : 'Test'}
+                        </Button>
+                        {!prov.is_default ? (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 text-xs"
+                            disabled={setDefaultMutation.isPending}
+                            onClick={() =>
+                              setDefaultMutation.mutate(prov.name, {
+                                onSuccess: () =>
+                                  toast.push(
+                                    isZh ? `已将 ${prov.name} 设为默认模型` : `Default set to ${prov.name}`,
+                                    'success'
+                                  ),
+                              })
+                            }
+                          >
+                            <CheckCircle2 />
+                            {isZh ? '设为默认' : 'Set Default'}
+                          </Button>
+                        ) : null}
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-7"
+                          onClick={() => openEditProvider(prov)}
+                          title={isZh ? '编辑' : 'Edit'}
+                        >
+                          <Pencil className="size-3.5" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-7 text-muted-foreground hover:text-destructive"
+                          onClick={() => setConfirmDeleteProv(prov.name)}
+                          title={isZh ? '删除' : 'Delete'}
+                        >
+                          <Trash2 className="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </DoctorPanel>
+
+          <DoctorPanel
+            title={isZh ? '当前生效运行时参数' : 'Effective Runtime Defaults'}
+            description={
+              isZh
+                ? '展示当前默认生效的模型网关与数据目录。'
+                : 'Resolved active model endpoint and workspace data directory.'
             }
           >
             <div className="grid gap-3 p-4 sm:grid-cols-2">
-              <DoctorMetric label="UBT_MODEL" value={info?.model ?? '—'} mono />
-              <DoctorMetric label="UBT_API_BASE" value={info?.api_base ?? '—'} mono />
+              <DoctorMetric label="Active Model" value={info?.model ?? '—'} mono />
+              <DoctorMetric label="Active API Base" value={info?.api_base ?? '—'} mono />
               <DoctorMetric
-                label="UBT_API_KEY"
+                label="API Key Status"
                 value={
                   info?.api_key_configured
                     ? isZh
-                      ? '已配置（密钥已隐藏）'
+                      ? '已配置（密钥已脱敏）'
                       : 'Configured (masked)'
                     : isZh
                       ? '未配置（可用 Dry-run 或 MCP Agent）'
@@ -220,7 +498,7 @@ export function SystemDoctorView() {
             description={
               isZh
                 ? '当服务端以 UBT_API_TOKEN 或非本地网卡启动时，所有 /api 请求、SSE 流与在线预览均需通过认证。'
-                : 'Non-loopback binds refuse to start without UBT_API_TOKEN. Token is exchanged for an HttpOnly session cookie for SSE and inline previews.'
+                : 'Non-loopback binds refuse to start without UBT_API_TOKEN. Token is exchanged for an HttpOnly revocable session cookie.'
             }
           >
             <div className="space-y-4 p-4">
@@ -238,7 +516,7 @@ export function SystemDoctorView() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative flex-1 min-w-[220px]">
+                <div className="relative min-w-[220px] flex-1">
                   <KeyRound className="pointer-events-none absolute left-2.5 top-2.5 size-4 text-muted-foreground" />
                   <Input
                     type="password"
@@ -256,6 +534,143 @@ export function SystemDoctorView() {
           </DoctorPanel>
         </TabsContent>
       </Tabs>
+
+      {/* Add / Edit Provider Dialog */}
+      <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {editingExisting
+                ? isZh
+                  ? `编辑模型供应商：${editingExisting.name}`
+                  : `Edit Provider: ${editingExisting.name}`
+                : isZh
+                  ? '添加模型供应商'
+                  : 'Add LLM Provider'}
+            </DialogTitle>
+            <DialogDescription>
+              {isZh
+                ? '支持任意 OpenAI Chat Completions 兼容网关（OpenAI、DeepSeek、OpenRouter、Ollama、vLLM 等）。'
+                : 'Supports any OpenAI Chat Completions compatible endpoint (OpenAI, DeepSeek, OpenRouter, Ollama, vLLM).'}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveProvider} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="prov-name">{isZh ? '配置名称' : 'Provider Name'}</Label>
+              <Input
+                id="prov-name"
+                value={provName}
+                onChange={(e) => setProvName(e.target.value)}
+                disabled={Boolean(editingExisting)}
+                placeholder="deepseek-v3 / openai-prod / ollama-local"
+                required
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="prov-base">{isZh ? 'API Base URL' : 'API Base URL'}</Label>
+              <Input
+                id="prov-base"
+                value={provBase}
+                onChange={(e) => setProvBase(e.target.value)}
+                placeholder="https://api.openai.com/v1"
+                className="font-mono text-xs"
+                required
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="prov-model">{isZh ? '模型名称（Model ID）' : 'Model ID'}</Label>
+              <Input
+                id="prov-model"
+                value={provModel}
+                onChange={(e) => setProvModel(e.target.value)}
+                placeholder="gpt-4o-mini / deepseek-chat / gemini-2.5-pro"
+                className="font-mono text-xs"
+                required
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="prov-key">
+                {isZh ? 'API Key' : 'API Key'}
+                {editingExisting?.api_key_set ? (
+                  <span className="ml-2 font-mono text-[11px] font-normal text-muted-foreground">
+                    ({isZh ? '留空保持原密钥' : 'leave blank to keep existing'}:{' '}
+                    {editingExisting.api_key_hint})
+                  </span>
+                ) : null}
+              </Label>
+              <Input
+                id="prov-key"
+                type="password"
+                value={provKey}
+                onChange={(e) => setProvKey(e.target.value)}
+                placeholder="sk-..."
+                className="font-mono text-xs"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-conc">{isZh ? '最大并发 Worker' : 'Max Concurrency'}</Label>
+                <Input
+                  id="prov-conc"
+                  type="number"
+                  min={1}
+                  max={32}
+                  value={provConcurrency}
+                  onChange={(e) => setProvConcurrency(e.target.value)}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-timeout">{isZh ? '单次超时（秒）' : 'Timeout (sec)'}</Label>
+                <Input
+                  id="prov-timeout"
+                  type="number"
+                  min={5}
+                  max={600}
+                  value={provTimeout}
+                  onChange={(e) => setProvTimeout(e.target.value)}
+                />
+              </div>
+            </div>
+            <label className="flex items-center gap-2 text-xs">
+              <Checkbox
+                checked={provDefault}
+                onCheckedChange={(checked) => setProvDefault(Boolean(checked))}
+              />
+              {isZh ? '设为全局默认翻译模型' : 'Set as default translation provider'}
+            </label>
+            <DialogFooter>
+              <Button type="button" variant="ghost" onClick={() => setEditorOpen(false)}>
+                {t.common.cancel}
+              </Button>
+              <Button type="submit" disabled={upsertProviderMutation.isPending}>
+                {isZh ? '保存配置' : 'Save Provider'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteProv)}
+        title={isZh ? `确认删除模型配置「${confirmDeleteProv}」？` : `Delete provider "${confirmDeleteProv}"?`}
+        body={
+          isZh
+            ? '删除后不会影响已有任务，但新建任务将无法再选择该供应商。'
+            : 'Existing jobs are unaffected, but new jobs will no longer be able to use this provider.'
+        }
+        confirmLabel={isZh ? '删除' : 'Delete'}
+        cancelLabel={t.common.cancel}
+        danger
+        onConfirm={() => {
+          if (confirmDeleteProv) {
+            deleteProviderMutation.mutate(confirmDeleteProv, {
+              onSuccess: () => toast.push(isZh ? '已删除模型供应商' : 'Provider deleted', 'success'),
+            })
+            setConfirmDeleteProv(null)
+          }
+        }}
+        onCancel={() => setConfirmDeleteProv(null)}
+      />
     </div>
   )
 }

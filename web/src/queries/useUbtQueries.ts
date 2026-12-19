@@ -4,6 +4,7 @@ import { api, type ExportFormat, type LayoutVariant, type PdfParserMode } from '
 export const queryKeys = {
   health: ['health'] as const,
   systemInfo: ['systemInfo'] as const,
+  providers: ['providers'] as const,
   jobs: ['jobs'] as const,
   job: (jobId: string) => ['jobs', jobId] as const,
   blocks: (jobId: string, filter: string) => ['jobs', jobId, 'blocks', filter] as const,
@@ -27,6 +28,66 @@ export function useSystemInfo() {
     queryKey: queryKeys.systemInfo,
     queryFn: api.getSystemInfo,
     staleTime: 15000,
+  })
+}
+
+export function useProviders() {
+  return useQuery({
+    queryKey: queryKeys.providers,
+    queryFn: api.listProviders,
+  })
+}
+
+export function useUpsertProvider() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      name,
+      payload,
+    }: {
+      name: string
+      payload: {
+        api_base: string
+        model: string
+        api_key?: string | null
+        timeout_s?: number
+        max_concurrency?: number
+        is_default?: boolean
+      }
+    }) => api.upsertProvider(name, payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.providers })
+      void qc.invalidateQueries({ queryKey: queryKeys.systemInfo })
+      void qc.invalidateQueries({ queryKey: queryKeys.doctor })
+    },
+  })
+}
+
+export function useSetDefaultProvider() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (name: string) => api.setDefaultProvider(name),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.providers })
+      void qc.invalidateQueries({ queryKey: queryKeys.systemInfo })
+    },
+  })
+}
+
+export function useTestProvider() {
+  return useMutation({
+    mutationFn: (name: string) => api.testProvider(name),
+  })
+}
+
+export function useDeleteProvider() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (name: string) => api.deleteProvider(name),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.providers })
+      void qc.invalidateQueries({ queryKey: queryKeys.systemInfo })
+    },
   })
 }
 
@@ -84,6 +145,13 @@ export function useDoctor() {
   })
 }
 
+export function useAssessUpload() {
+  return useMutation({
+    mutationFn: (params: { file: File; pages?: string; pdfPassword?: string }) =>
+      api.assessUpload(params),
+  })
+}
+
 export function useUploadJob() {
   const qc = useQueryClient()
   return useMutation({
@@ -92,6 +160,10 @@ export function useUploadJob() {
       targetLang: string
       profile: string
       pdfParser: PdfParserMode
+      pages?: string
+      pdfPassword?: string
+      provider?: string
+      glossaryFile?: File | null
       runLlm: boolean
       dryRun: boolean
     }) => api.uploadJob(params),
@@ -109,6 +181,9 @@ export function useCreateJobFromPath() {
       target_lang: string
       profile: string
       pdf_parser: PdfParserMode
+      pages?: string | null
+      pdf_password?: string | null
+      provider?: string | null
       run_llm: boolean
       dry_run: boolean
     }) => api.createJobFromPath(params),
@@ -199,10 +274,49 @@ export function useDeleteGlossary() {
   })
 }
 
+export function useImportGlossary() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ file, scope = 'global' }: { file: File; scope?: string }) =>
+      api.importGlossary(file, scope),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.glossaries })
+    },
+  })
+}
+
 export function useDeleteTm() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: api.deleteTm,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['tm'] })
+    },
+  })
+}
+
+export function useImportTm() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      file,
+      sourceLang = 'en',
+      targetLang = 'zh',
+    }: {
+      file: File
+      sourceLang?: string
+      targetLang?: string
+    }) => api.importTm(file, sourceLang, targetLang),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ['tm'] })
+    },
+  })
+}
+
+export function useBulkEvictTm() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: api.evictTm,
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['tm'] })
     },

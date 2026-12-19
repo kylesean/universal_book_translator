@@ -79,7 +79,8 @@ export interface BlockRecord {
   job_id: string
   block_id: string
   section_id: string
-  order_index: number
+  order_index?: number
+  seq?: number
   block_type: string
   translatable: boolean
   source_text: string
@@ -87,6 +88,37 @@ export interface BlockRecord {
   status: BlockState
   revision: number
   updated_at: string
+  page?: number | null
+}
+
+export interface ProviderRecord {
+  name: string
+  api_base: string
+  model: string
+  api_key_set: boolean
+  api_key_hint: string
+  timeout_s: number
+  max_concurrency: number
+  is_default: boolean
+  updated_at: string
+}
+
+export interface ProviderProbeResult {
+  ok: boolean
+  status_code: number | null
+  latency_ms: number
+  detail: string
+}
+
+export interface AssessResponse {
+  filename: string
+  format: string
+  page_count: number | null
+  estimated_blocks: number
+  estimated_chars: number
+  estimated_tokens: number
+  encrypted: boolean
+  recommended_parser: PdfParserMode
 }
 
 export interface GateResultRecord {
@@ -236,6 +268,10 @@ export function artifactDownloadUrl(
   return options?.inline ? `${base}?inline=1` : base
 }
 
+export function sourcePageImageUrl(jobId: string, pageNum: number, dpi = 144): string {
+  return `/api/jobs/${encodeURIComponent(jobId)}/pages/${pageNum}/image?dpi=${dpi}`
+}
+
 export function triggerBrowserDownload(url: string, filename?: string): void {
   const anchor = document.createElement('a')
   anchor.href = url
@@ -296,6 +332,10 @@ export const api = {
     targetLang: string
     profile: string
     pdfParser: PdfParserMode
+    pages?: string
+    pdfPassword?: string
+    provider?: string
+    glossaryFile?: File | null
     runLlm: boolean
     dryRun: boolean
   }) => {
@@ -304,9 +344,21 @@ export const api = {
     fd.append('target_lang', params.targetLang)
     fd.append('profile', params.profile)
     fd.append('pdf_parser', params.pdfParser)
+    if (params.pages?.trim()) fd.append('pages', params.pages.trim())
+    if (params.pdfPassword) fd.append('pdf_password', params.pdfPassword)
+    if (params.provider?.trim()) fd.append('provider', params.provider.trim())
+    if (params.glossaryFile) fd.append('glossary_file', params.glossaryFile)
     fd.append('run_llm', String(params.runLlm))
     fd.append('dry_run', String(params.dryRun))
     return requestJson<JobSummary>('/api/jobs/upload', { method: 'POST', body: fd })
+  },
+
+  assessUpload: (params: { file: File; pages?: string; pdfPassword?: string }) => {
+    const fd = new FormData()
+    fd.append('file', params.file)
+    if (params.pages?.trim()) fd.append('pages', params.pages.trim())
+    if (params.pdfPassword) fd.append('pdf_password', params.pdfPassword)
+    return requestJson<AssessResponse>('/api/jobs/assess', { method: 'POST', body: fd })
   },
 
   createJobFromPath: (params: {
@@ -314,6 +366,9 @@ export const api = {
     target_lang: string
     profile: string
     pdf_parser: PdfParserMode
+    pages?: string | null
+    pdf_password?: string | null
+    provider?: string | null
     run_llm: boolean
     dry_run: boolean
   }) =>
@@ -323,11 +378,14 @@ export const api = {
       body: JSON.stringify(params),
     }),
 
-  runJob: (jobId: string, dryRun = false) =>
-    requestJson<{ job_id: string; status: string }>(
-      `/api/jobs/${encodeURIComponent(jobId)}/run?dry_run=${dryRun}`,
+  runJob: (jobId: string, dryRun = false, provider?: string) => {
+    const q = new URLSearchParams({ dry_run: String(dryRun) })
+    if (provider?.trim()) q.set('provider', provider.trim())
+    return requestJson<{ job_id: string; status: string }>(
+      `/api/jobs/${encodeURIComponent(jobId)}/run?${q.toString()}`,
       { method: 'POST' }
-    ),
+    )
+  },
 
   cancelJob: (jobId: string) =>
     requestJson<{ job_id: string; status: string }>(
@@ -391,6 +449,16 @@ export const api = {
   deleteGlossary: (termId: number) =>
     requestJson<{ deleted: boolean }>(`/api/glossaries/${termId}`, { method: 'DELETE' }),
 
+  importGlossary: (file: File, scope = 'global') => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('scope', scope)
+    return requestJson<{ imported: number }>('/api/glossaries/import', { method: 'POST', body: fd })
+  },
+
+  exportGlossaryUrl: (scope?: string) =>
+    scope ? `/api/glossaries/export?scope=${encodeURIComponent(scope)}` : '/api/glossaries/export',
+
   listTm: (query?: string) => {
     const q = query && query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ''
     return requestJson<TmEntry[]>(`/api/tm${q}`)
@@ -398,6 +466,58 @@ export const api = {
 
   deleteTm: (tmId: number) =>
     requestJson<{ deleted: boolean }>(`/api/tm/${tmId}`, { method: 'DELETE' }),
+
+  importTm: (file: File, sourceLang = 'en', targetLang = 'zh') => {
+    const fd = new FormData()
+    fd.append('file', file)
+    fd.append('source_lang', sourceLang)
+    fd.append('target_lang', targetLang)
+    return requestJson<{ imported: number }>('/api/tm/import', { method: 'POST', body: fd })
+  },
+
+  exportTmUrl: (q?: string) =>
+    q && q.trim() ? `/api/tm/export?q=${encodeURIComponent(q.trim())}` : '/api/tm/export',
+
+  evictTm: (payload: { query?: string; target_lang?: string }) =>
+    requestJson<{ deleted: number }>('/api/tm/evict', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  listProviders: () => requestJson<ProviderRecord[]>('/api/providers'),
+
+  upsertProvider: (
+    name: string,
+    payload: {
+      api_base: string
+      model: string
+      api_key?: string | null
+      timeout_s?: number
+      max_concurrency?: number
+      is_default?: boolean
+    }
+  ) =>
+    requestJson<ProviderRecord>(`/api/providers/${encodeURIComponent(name)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  setDefaultProvider: (name: string) =>
+    requestJson<ProviderRecord>(`/api/providers/${encodeURIComponent(name)}/default`, {
+      method: 'POST',
+    }),
+
+  testProvider: (name: string) =>
+    requestJson<ProviderProbeResult>(`/api/providers/${encodeURIComponent(name)}/test`, {
+      method: 'POST',
+    }),
+
+  deleteProvider: (name: string) =>
+    requestJson<{ deleted: boolean }>(`/api/providers/${encodeURIComponent(name)}`, {
+      method: 'DELETE',
+    }),
 
   getDoctor: () => requestJson<DoctorReport>('/api/system/doctor'),
 }

@@ -62,6 +62,49 @@ import {
 import { PreviewDrawer } from '@/views/quality-gate/PreviewDrawer'
 
 type QueueFilter = 'ALL' | 'ACTIVE' | 'COMPLETED' | 'FAILED'
+type LogLevel = 'ALL' | 'INFO' | 'WARN' | 'ERROR'
+
+function classifyEventLevel(ev: JobEventFrame): Exclude<LogLevel, 'ALL'> {
+  const txt = `${ev.kind} ${JSON.stringify(ev.payload)}`.toLowerCase()
+  if (txt.includes('failed') || txt.includes('error') || txt.includes('critical')) return 'ERROR'
+  if (txt.includes('needs_review') || txt.includes('warn') || txt.includes('cancelled')) return 'WARN'
+  return 'INFO'
+}
+
+function describeEvent(ev: JobEventFrame, isZh: boolean): string {
+  const p = ev.payload
+  if (ev.kind === 'job_status') {
+    const st = String(p.status ?? '')
+    const detail = p.detail ? ` — ${String(p.detail)}` : ''
+    return isZh ? `任务状态变更：${st}${detail}` : `Job status -> ${st}${detail}`
+  }
+  if (ev.kind === 'work_planned') {
+    return isZh
+      ? `规划完成：共 ${String(p.work_units ?? 0)} 个工作单元`
+      : `Planned ${String(p.work_units ?? 0)} work unit(s)`
+  }
+  if (ev.kind === 'work_claimed') {
+    return isZh
+      ? `Worker「${String(p.worker_id ?? '')}」领取单元 ${String(p.work_unit_id ?? '')}`
+      : `Worker ${String(p.worker_id ?? '')} claimed ${String(p.work_unit_id ?? '')}`
+  }
+  if (ev.kind === 'work_completed') {
+    return isZh
+      ? `完成单元 ${String(p.work_unit_id ?? '')}（${String(p.status ?? '')}）`
+      : `Completed ${String(p.work_unit_id ?? '')} (${String(p.status ?? '')})`
+  }
+  if (ev.kind === 'block_updated') {
+    return isZh
+      ? `块 ${String(p.block_id ?? '')} 已更新（${String(p.status ?? '')}）`
+      : `Block ${String(p.block_id ?? '')} updated (${String(p.status ?? '')})`
+  }
+  if (ev.kind === 'artifact_exported') {
+    return isZh
+      ? `已编译成品：${String(p.format ?? '').toUpperCase()} (${String(p.layout ?? '')})`
+      : `Exported ${String(p.format ?? '').toUpperCase()} (${String(p.layout ?? '')})`
+  }
+  return JSON.stringify(p)
+}
 
 function statusBadgeTone(status: JobStatus): string {
   switch (status) {
@@ -98,6 +141,8 @@ export function MissionControl() {
 
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('ALL')
   const [search, setSearch] = useState('')
+  const [logLevel, setLogLevel] = useState<LogLevel>('ALL')
+  const [logSearch, setLogSearch] = useState('')
   const [copiedId, setCopiedId] = useState(false)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [previewItem, setPreviewItem] = useState<ArtifactRecord | null>(null)
@@ -119,7 +164,21 @@ export function MissionControl() {
     })
   }, [activeJobId])
 
-  const events = eventLog.jobId === activeJobId ? eventLog.items : []
+  const events = useMemo(
+    () => (eventLog.jobId === activeJobId ? eventLog.items : []),
+    [eventLog, activeJobId]
+  )
+  const filteredEvents = useMemo(() => {
+    const q = logSearch.trim().toLowerCase()
+    return events.filter((ev) => {
+      if (logLevel !== 'ALL' && classifyEventLevel(ev) !== logLevel) return false
+      if (q) {
+        const hay = `${ev.kind} ${describeEvent(ev, isZh)} ${JSON.stringify(ev.payload)}`.toLowerCase()
+        if (!hay.includes(q)) return false
+      }
+      return true
+    })
+  }, [events, isZh, logLevel, logSearch])
 
   const filteredJobs = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -581,22 +640,74 @@ export function MissionControl() {
                 </TabsContent>
 
                 <TabsContent value="events">
-                  <Card className="p-4 shadow-card">
-                    {events.length === 0 ? (
+                  <Card className="space-y-3 p-4 shadow-card">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1">
+                        {(['ALL', 'INFO', 'WARN', 'ERROR'] as LogLevel[]).map((lvl) => (
+                          <button
+                            key={lvl}
+                            type="button"
+                            onClick={() => setLogLevel(lvl)}
+                            className={cn(
+                              'rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                              logLevel === lvl
+                                ? 'bg-primary text-primary-foreground'
+                                : 'bg-muted/50 text-muted-foreground hover:bg-muted'
+                            )}
+                          >
+                            {lvl}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="relative w-full max-w-xs">
+                        <Search className="pointer-events-none absolute left-2.5 top-2 size-3.5 text-muted-foreground" />
+                        <Input
+                          value={logSearch}
+                          onChange={(e) => setLogSearch(e.target.value)}
+                          placeholder={isZh ? '搜索事件日志…' : 'Search events…'}
+                          className="h-7 pl-8 text-xs"
+                        />
+                      </div>
+                    </div>
+
+                    {filteredEvents.length === 0 ? (
                       <p className="text-xs text-muted-foreground">
-                        {isZh ? '正在监听 SSE 事件流…' : 'Listening to job SSE stream…'}
+                        {events.length === 0
+                          ? isZh
+                            ? '正在监听 SSE 事件流…'
+                            : 'Listening to job SSE stream…'
+                          : isZh
+                            ? '没有匹配当前筛选条件的事件。'
+                            : 'No events match the active filter.'}
                       </p>
                     ) : (
-                      <div className="max-h-64 space-y-1.5 overflow-y-auto font-mono text-[11px]">
-                        {events.map((ev) => (
-                          <div key={ev.seq} className="flex gap-2 border-b border-border/40 pb-1">
-                            <span className="shrink-0 text-muted-foreground">#{ev.seq}</span>
-                            <span className="shrink-0 font-semibold text-primary">{ev.kind}</span>
-                            <span className="truncate text-muted-foreground">
-                              {JSON.stringify(ev.payload)}
-                            </span>
-                          </div>
-                        ))}
+                      <div className="max-h-72 space-y-1.5 overflow-y-auto font-mono text-[11px]">
+                        {filteredEvents.map((ev) => {
+                          const lvl = classifyEventLevel(ev)
+                          return (
+                            <div
+                              key={ev.seq}
+                              className="flex items-start gap-2 border-b border-border/40 pb-1.5"
+                            >
+                              <span className="shrink-0 text-muted-foreground">#{ev.seq}</span>
+                              <span
+                                className={cn(
+                                  'shrink-0 rounded px-1 text-[10px] font-semibold',
+                                  lvl === 'ERROR'
+                                    ? 'bg-destructive/15 text-destructive'
+                                    : lvl === 'WARN'
+                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                                      : 'bg-primary/10 text-primary'
+                                )}
+                              >
+                                {lvl}
+                              </span>
+                              <span className="font-sans text-xs text-foreground">
+                                {describeEvent(ev, isZh)}
+                              </span>
+                            </div>
+                          )
+                        })}
                       </div>
                     )}
                   </Card>

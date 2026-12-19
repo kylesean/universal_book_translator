@@ -25,6 +25,8 @@ from ubt.store.models import (
     JobRecord,
     JobStatus,
     JobSummary,
+    ProviderRecord,
+    ProviderSecretRecord,
     TmEntry,
     WorkUnitRecord,
     WorkUnitState,
@@ -152,6 +154,17 @@ CREATE TABLE IF NOT EXISTS artifacts (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_artifacts_job ON artifacts(job_id);
+
+CREATE TABLE IF NOT EXISTS providers (
+    name TEXT PRIMARY KEY,
+    api_base TEXT NOT NULL,
+    model TEXT NOT NULL,
+    api_key TEXT NOT NULL DEFAULT '',
+    timeout_s REAL NOT NULL DEFAULT 120.0,
+    max_concurrency INTEGER NOT NULL DEFAULT 4,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -767,6 +780,151 @@ class SqliteJobStore:
             cur = self._conn.execute("DELETE FROM tm_entries WHERE id = ?", (tm_id,))
             return cur.rowcount > 0
 
+    def bulk_evict_tm(self, *, query: str | None = None, target_lang: str | None = None) -> int:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if query and query.strip():
+            like = f"%{query.strip()}%"
+            clauses.append("(source_text LIKE ? OR target_text LIKE ?)")
+            params.extend([like, like])
+        if target_lang and target_lang.strip():
+            clauses.append("target_lang = ?")
+            params.append(target_lang.strip())
+        sql = "DELETE FROM tm_entries"
+        if clauses:
+            sql += " WHERE " + " AND ".join(clauses)
+        with self._lock, self._conn:
+            cur = self._conn.execute(sql, params)
+            return int(cur.rowcount)
+
+    # --- Model Providers ---------------------------------------------------
+
+    def list_providers(self) -> list[ProviderRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM providers ORDER BY is_default DESC, name ASC"
+            ).fetchall()
+        return [_row_to_provider(r) for r in rows]
+
+    def get_provider(self, name: str) -> ProviderSecretRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM providers WHERE name = ?", (name.strip(),)
+            ).fetchone()
+        return _row_to_provider_secret(row) if row is not None else None
+
+    def get_default_provider(self) -> ProviderSecretRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM providers WHERE is_default = 1 LIMIT 1"
+            ).fetchone()
+            if row is None:
+                row = self._conn.execute(
+                    "SELECT * FROM providers ORDER BY updated_at DESC LIMIT 1"
+                ).fetchone()
+        return _row_to_provider_secret(row) if row is not None else None
+
+    def upsert_provider(
+        self,
+        *,
+        name: str,
+        api_base: str,
+        model: str,
+        api_key: str | None = None,
+        timeout_s: float = 120.0,
+        max_concurrency: int = 4,
+        is_default: bool = False,
+    ) -> ProviderRecord:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Provider name cannot be empty")
+        now = _utc_now()
+        with self._lock, self._conn:
+            existing = self._conn.execute(
+                "SELECT api_key, is_default FROM providers WHERE name = ?", (clean_name,)
+            ).fetchone()
+            final_key = (
+                api_key.strip()
+                if api_key is not None and api_key.strip() != ""
+                else (str(existing["api_key"]) if existing is not None else "")
+            )
+            has_any = self._conn.execute("SELECT COUNT(*) FROM providers").fetchone()[0]
+            make_default = is_default or (existing is None and has_any == 0)
+            if make_default:
+                self._conn.execute("UPDATE providers SET is_default = 0")
+            final_default = (
+                1 if make_default else (int(existing["is_default"]) if existing is not None else 0)
+            )
+            self._conn.execute(
+                """
+                INSERT INTO providers(
+                    name, api_base, model, api_key, timeout_s, max_concurrency, is_default, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(name) DO UPDATE SET
+                    api_base = excluded.api_base,
+                    model = excluded.model,
+                    api_key = excluded.api_key,
+                    timeout_s = excluded.timeout_s,
+                    max_concurrency = excluded.max_concurrency,
+                    is_default = excluded.is_default,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    clean_name,
+                    api_base.strip().rstrip("/"),
+                    model.strip(),
+                    final_key,
+                    float(timeout_s),
+                    int(max_concurrency),
+                    final_default,
+                    now,
+                ),
+            )
+            row = self._conn.execute(
+                "SELECT * FROM providers WHERE name = ?", (clean_name,)
+            ).fetchone()
+            assert row is not None
+            return _row_to_provider(row)
+
+    def set_default_provider(self, name: str) -> ProviderRecord | None:
+        clean_name = name.strip()
+        with self._lock, self._conn:
+            row = self._conn.execute(
+                "SELECT * FROM providers WHERE name = ?", (clean_name,)
+            ).fetchone()
+            if row is None:
+                return None
+            self._conn.execute("UPDATE providers SET is_default = 0")
+            self._conn.execute(
+                "UPDATE providers SET is_default = 1, updated_at = ? WHERE name = ?",
+                (_utc_now(), clean_name),
+            )
+            updated = self._conn.execute(
+                "SELECT * FROM providers WHERE name = ?", (clean_name,)
+            ).fetchone()
+            assert updated is not None
+            return _row_to_provider(updated)
+
+    def delete_provider(self, name: str) -> bool:
+        clean_name = name.strip()
+        with self._lock, self._conn:
+            cur = self._conn.execute("DELETE FROM providers WHERE name = ?", (clean_name,))
+            if cur.rowcount == 0:
+                return False
+            has_def = self._conn.execute(
+                "SELECT 1 FROM providers WHERE is_default = 1 LIMIT 1"
+            ).fetchone()
+            if has_def is None:
+                first = self._conn.execute(
+                    "SELECT name FROM providers ORDER BY updated_at DESC LIMIT 1"
+                ).fetchone()
+                if first is not None:
+                    self._conn.execute(
+                        "UPDATE providers SET is_default = 1 WHERE name = ?",
+                        (str(first["name"]),),
+                    )
+            return True
+
     # --- Events & Artifacts ------------------------------------------------
 
     def append_event(self, job_id: str, kind: str, payload: dict[str, Any] | None = None) -> int:
@@ -995,6 +1153,38 @@ def _row_to_artifact(row: sqlite3.Row) -> ArtifactRecord:
         sha256=str(row["sha256"]),
         size_bytes=int(row["size_bytes"]),
         created_at=str(row["created_at"]),
+    )
+
+
+def _mask_key(raw: str) -> str:
+    clean = raw.strip()
+    if not clean:
+        return ""
+    if len(clean) <= 8:
+        return "***"
+    return f"{clean[:4]}...{clean[-4:]}"
+
+
+def _row_to_provider(row: sqlite3.Row) -> ProviderRecord:
+    raw_key = str(row["api_key"] or "")
+    return ProviderRecord(
+        name=str(row["name"]),
+        api_base=str(row["api_base"]),
+        model=str(row["model"]),
+        api_key_set=bool(raw_key.strip()),
+        api_key_hint=_mask_key(raw_key),
+        timeout_s=float(row["timeout_s"]),
+        max_concurrency=int(row["max_concurrency"]),
+        is_default=bool(row["is_default"]),
+        updated_at=str(row["updated_at"]),
+    )
+
+
+def _row_to_provider_secret(row: sqlite3.Row) -> ProviderSecretRecord:
+    base = _row_to_provider(row)
+    return ProviderSecretRecord(
+        **base.model_dump(),
+        api_key=str(row["api_key"] or ""),
     )
 
 

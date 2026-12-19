@@ -1,22 +1,32 @@
 import React, { useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import {
   AlertTriangle,
   ArrowRight,
+  ChevronDown,
   FileText,
   Loader2,
+  RefreshCw,
+  Sparkles,
   UploadCloud,
   X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Switch } from '@/components/ui/switch'
 import { Alert, AlertDescription } from '@/components/ui/Alert'
 import { useToast } from '@/components/ui/useToast'
 import { cn } from '@/lib/utils'
-import { type PdfParserMode } from '@/api/client'
-import { useCreateJobFromPath, useSystemInfo, useUploadJob } from '@/queries/useUbtQueries'
+import { type AssessResponse, type PdfParserMode } from '@/api/client'
+import {
+  useAssessUpload,
+  useCreateJobFromPath,
+  useProviders,
+  useSystemInfo,
+  useUploadJob,
+} from '@/queries/useUbtQueries'
 import { useI18n } from '@/i18n/useI18n'
 import { ChoiceSelect, FieldLabel, WizardSection } from './WizardPrimitives'
 import { formatFileSize } from './wizardHelpers'
@@ -40,11 +50,17 @@ export function NewJobWizard() {
   const navigate = useNavigate()
 
   const { data: sysInfo } = useSystemInfo()
+  const { data: providers = [] } = useProviders()
+  const assessMutation = useAssessUpload()
   const uploadMutation = useUploadJob()
   const pathMutation = useCreateJobFromPath()
 
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const glossaryInputRef = useRef<HTMLInputElement>(null)
+
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [glossaryFile, setGlossaryFile] = useState<File | null>(null)
+  const [assessment, setAssessment] = useState<AssessResponse | null>(null)
   const [isDragOver, setIsDragOver] = useState(false)
   const [showServerPath, setShowServerPath] = useState(false)
   const [serverPath, setServerPath] = useState('')
@@ -52,26 +68,43 @@ export function NewJobWizard() {
   const [targetLang, setTargetLang] = useState('zh')
   const [profile, setProfile] = useState('general')
   const [pdfParser, setPdfParser] = useState<PdfParserMode>('auto')
+  const [selectedProvider, setSelectedProvider] = useState('__default__')
+  const [pages, setPages] = useState('')
+  const [pdfPassword, setPdfPassword] = useState('')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
   const [runLlm, setRunLlm] = useState(true)
   const [dryRun, setDryRun] = useState(false)
 
-  const apiKeyMissing = sysInfo?.api_key_configured === false
+  const apiKeyMissing = sysInfo?.api_key_configured === false && providers.length === 0
   const isSubmitting = uploadMutation.isPending || pathMutation.isPending
   const submitError = uploadMutation.error?.message ?? pathMutation.error?.message ?? null
+
+  const runAssess = (file: File, nextPages = pages, nextPass = pdfPassword) => {
+    assessMutation.mutate(
+      { file, pages: nextPages, pdfPassword: nextPass },
+      {
+        onSuccess: (res) => setAssessment(res),
+        onError: () => setAssessment(null),
+      }
+    )
+  }
 
   const handleFilePick = (file: File | null) => {
     if (!file) return
     setSelectedFile(file)
     setShowServerPath(false)
     setServerPath('')
+    setAssessment(null)
+    runAssess(file)
   }
 
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault()
     setIsDragOver(false)
-    const dropped = e.dataTransfer.files?.[0] ?? null
-    handleFilePick(dropped)
+    handleFilePick(e.dataTransfer.files?.[0] ?? null)
   }
+
+  const resolvedProvider = selectedProvider === '__default__' ? undefined : selectedProvider
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -83,6 +116,9 @@ export function NewJobWizard() {
           target_lang: targetLang,
           profile,
           pdf_parser: pdfParser,
+          pages: pages.trim() || null,
+          pdf_password: pdfPassword || null,
+          provider: resolvedProvider ?? null,
           run_llm: runLlm,
           dry_run: dryRun,
         },
@@ -106,6 +142,10 @@ export function NewJobWizard() {
         targetLang,
         profile,
         pdfParser,
+        pages,
+        pdfPassword,
+        provider: resolvedProvider,
+        glossaryFile,
         runLlm,
         dryRun,
       },
@@ -115,7 +155,7 @@ export function NewJobWizard() {
             isZh ? `已创建翻译任务：${summary.job.title}` : `Created job: ${summary.job.title}`,
             'success'
           )
-          navigate(`/jobs/${summary.job.job_id}`)
+          navigate(`/jobs/${encodeURIComponent(summary.job.job_id)}`)
         },
       }
     )
@@ -129,10 +169,28 @@ export function NewJobWizard() {
   ]
 
   const parserOptions = [
-    { value: 'auto', label: isZh ? '自动路由（auto：文本型 PDF 用 PyMuPDF，扫描/复杂页按配置回退）' : 'Auto routing (PyMuPDF / VLM / Docling)' },
+    {
+      value: 'auto',
+      label: isZh
+        ? '自动路由（auto：文本型 PDF 用 PyMuPDF，扫描/复杂页按配置回退）'
+        : 'Auto routing (PyMuPDF / VLM / Docling)',
+    },
     { value: 'pymupdf', label: isZh ? 'PyMuPDF 快速文本解析（推荐 Born-Digital PDF）' : 'PyMuPDF fast semantic extraction' },
     { value: 'vlm', label: isZh ? '多模态 VLM 视觉结构化解析（复杂双栏/公式/扫描页）' : 'Multimodal VLM structured page parser' },
     { value: 'docling', label: isZh ? 'Docling 本地离线 OCR 解析（需安装 [scan] 扩展）' : 'Docling offline OCR (requires [scan] extra)' },
+  ]
+
+  const providerOptions = [
+    {
+      value: '__default__',
+      label: isZh
+        ? `跟随系统默认模型（${sysInfo?.model ?? 'default'}）`
+        : `Use default provider (${sysInfo?.model ?? 'default'})`,
+    },
+    ...providers.map((p) => ({
+      value: p.name,
+      label: `${p.name} · ${p.model}${p.is_default ? (isZh ? ' [默认]' : ' [default]') : ''}`,
+    })),
   ]
 
   return (
@@ -155,18 +213,23 @@ export function NewJobWizard() {
           <AlertDescription className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span>
               {isZh
-                ? '当前未配置 UBT_API_KEY。你可以开启下方「演练模式（Dry-run）」零成本验证整套解析/门禁/Typst 排版流程，或前往系统诊断页查看配置说明。'
-                : 'UBT_API_KEY is not configured. Enable Dry-run rehearsal below to test parsing, gates, and Typst export without an API key, or check System Doctor.'}
+                ? '尚未配置模型供应商或 API Key。你可以直接前往「系统设置 → 模型与供应商」图形化添加，或开启演练模式（Dry-run）。'
+                : 'No LLM provider or API key configured yet. Configure one in System Settings → Models & Providers, or enable Dry-run rehearsal.'}
             </span>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              className="h-7 text-xs"
-              onClick={() => setDryRun(true)}
-            >
-              {isZh ? '一键开启演练模式' : 'Enable Dry-run'}
-            </Button>
+            <div className="flex items-center gap-2">
+              <Button variant="outline" size="sm" className="h-7 text-xs" asChild>
+                <Link to="/system?tab=models">{isZh ? '去配置模型' : 'Configure Model'}</Link>
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-7 text-xs"
+                onClick={() => setDryRun(true)}
+              >
+                {isZh ? '一键开启演练模式' : 'Enable Dry-run'}
+              </Button>
+            </div>
           </AlertDescription>
         </Alert>
       ) : null}
@@ -175,7 +238,7 @@ export function NewJobWizard() {
         onSubmit={handleSubmit}
         className="space-y-6 rounded-2xl border border-border/80 bg-card p-5 shadow-card sm:p-7"
       >
-        {/* Step 01: Source Document */}
+        {/* Step 01: Source Document + Live Preflight */}
         <WizardSection
           step={1}
           title={t.wizard.stepFile}
@@ -209,65 +272,132 @@ export function NewJobWizard() {
               />
             </div>
           ) : (
-            <div
-              onDragOver={(e) => {
-                e.preventDefault()
-                setIsDragOver(true)
-              }}
-              onDragLeave={() => setIsDragOver(false)}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={cn(
-                'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors',
-                isDragOver
-                  ? 'border-primary bg-primary/5'
-                  : 'border-border/80 bg-background/50 hover:border-primary/50 hover:bg-muted/30'
-              )}
-            >
-              <input
-                ref={fileInputRef}
-                type="file"
-                accept=".pdf,.epub,.docx,.html,.htm,.xhtml,.md,.markdown,.txt"
-                className="hidden"
-                onChange={(e) => handleFilePick(e.target.files?.[0] ?? null)}
-              />
-              {selectedFile ? (
-                <div className="flex items-center gap-3">
-                  <span className="flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                    <FileText className="size-5" />
-                  </span>
-                  <div className="text-left">
-                    <div className="text-sm font-medium text-foreground">{selectedFile.name}</div>
-                    <div className="font-mono text-xs text-muted-foreground">
-                      {formatFileSize(selectedFile.size)}
+            <div className="space-y-3">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault()
+                  setIsDragOver(true)
+                }}
+                onDragLeave={() => setIsDragOver(false)}
+                onDrop={handleDrop}
+                onClick={() => fileInputRef.current?.click()}
+                className={cn(
+                  'flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed px-6 py-8 text-center transition-colors',
+                  isDragOver
+                    ? 'border-primary bg-primary/5'
+                    : 'border-border/80 bg-background/50 hover:border-primary/50 hover:bg-muted/30'
+                )}
+              >
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".pdf,.epub,.docx,.html,.htm,.xhtml,.md,.markdown,.txt"
+                  className="hidden"
+                  onChange={(e) => handleFilePick(e.target.files?.[0] ?? null)}
+                />
+                {selectedFile ? (
+                  <div className="flex items-center gap-3">
+                    <span className="flex size-10 items-center justify-center rounded-lg bg-primary/10 text-primary">
+                      <FileText className="size-5" />
+                    </span>
+                    <div className="text-left">
+                      <div className="text-sm font-medium text-foreground">{selectedFile.name}</div>
+                      <div className="font-mono text-xs text-muted-foreground">
+                        {formatFileSize(selectedFile.size)}
+                      </div>
                     </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="size-8"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        setSelectedFile(null)
+                        setAssessment(null)
+                      }}
+                    >
+                      <X className="size-4" />
+                    </Button>
                   </div>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    className="size-8"
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      setSelectedFile(null)
-                    }}
-                  >
-                    <X className="size-4" />
-                  </Button>
+                ) : (
+                  <>
+                    <UploadCloud className="mb-2.5 size-8 text-muted-foreground" />
+                    <p className="text-sm font-medium text-foreground">
+                      {isZh ? '点击选择或拖放书籍文件到此处' : 'Drop a book file here or click to browse'}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {isZh
+                        ? '支持 PDF、EPUB、DOCX、HTML、Markdown（统一解析为不可变 AST 与 Typst 出版重排）'
+                        : 'Supports PDF, EPUB, DOCX, HTML, Markdown — compiled into immutable AST & Typst typesetting'}
+                    </p>
+                  </>
+                )}
+              </div>
+
+              {/* Live Preflight Assessment Card */}
+              {selectedFile ? (
+                <div className="rounded-xl border border-border/70 bg-muted/25 p-3.5 text-xs">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-foreground">
+                      <Sparkles className="size-3.5 text-primary" />
+                      {isZh ? '本地预检估算' : 'Local Preflight Estimate'}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      className="h-6 px-2 text-[11px]"
+                      disabled={assessMutation.isPending}
+                      onClick={() => runAssess(selectedFile)}
+                    >
+                      <RefreshCw className={assessMutation.isPending ? 'animate-spin' : ''} />
+                      {isZh ? '重新预检' : 'Re-assess'}
+                    </Button>
+                  </div>
+                  {assessMutation.isPending ? (
+                    <p className="text-muted-foreground">
+                      {isZh ? '正在解析文档结构与预估 Token…' : 'Inspecting structure & estimating tokens…'}
+                    </p>
+                  ) : assessment ? (
+                    assessment.encrypted ? (
+                      <p className="text-amber-700 dark:text-amber-400">
+                        {isZh
+                          ? '检测到加密 PDF，请在下方高级选项中输入 PDF 密码后重新预检或提交。'
+                          : 'Encrypted PDF detected — enter PDF password in Advanced Options below.'}
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">{isZh ? '格式 / 页数' : 'Format / Pages'}</div>
+                          <div className="font-mono font-semibold">
+                            {assessment.format.toUpperCase()}
+                            {assessment.page_count ? ` · ${assessment.page_count}p` : ''}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">{isZh ? '待译文本块' : 'Translatable Blocks'}</div>
+                          <div className="font-mono font-semibold">{assessment.estimated_blocks}</div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">{isZh ? '预估总 Token' : 'Est. Tokens'}</div>
+                          <div className="font-mono font-semibold">
+                            ~{assessment.estimated_tokens.toLocaleString()}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[11px] text-muted-foreground">{isZh ? '推荐解析器' : 'Recommended Parser'}</div>
+                          <div className="font-mono font-semibold">{assessment.recommended_parser}</div>
+                        </div>
+                      </div>
+                    )
+                  ) : (
+                    <p className="text-muted-foreground">
+                      {assessMutation.error?.message ?? (isZh ? '无法预检该文件。' : 'Preflight unavailable.')}
+                    </p>
+                  )}
                 </div>
-              ) : (
-                <>
-                  <UploadCloud className="mb-2.5 size-8 text-muted-foreground" />
-                  <p className="text-sm font-medium text-foreground">
-                    {isZh ? '点击选择或拖放书籍文件到此处' : 'Drop a book file here or click to browse'}
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    {isZh
-                      ? '支持 PDF、EPUB、DOCX、HTML、Markdown（统一解析为不可变 AST 与 Typst 出版重排）'
-                      : 'Supports PDF, EPUB, DOCX, HTML, Markdown — compiled into immutable AST & Typst typesetting'}
-                  </p>
-                </>
-              )}
+              ) : null}
             </div>
           )}
         </WizardSection>
@@ -297,7 +427,19 @@ export function NewJobWizard() {
               />
             </div>
 
-            <div className="space-y-2 sm:col-span-2">
+            <div className="space-y-2">
+              <FieldLabel htmlFor="ubt-provider">
+                {isZh ? '翻译模型供应商' : 'LLM Provider'}
+              </FieldLabel>
+              <ChoiceSelect
+                id="ubt-provider"
+                value={selectedProvider}
+                onValueChange={setSelectedProvider}
+                options={providerOptions}
+              />
+            </div>
+
+            <div className="space-y-2">
               <FieldLabel htmlFor="ubt-pdf-parser">
                 {isZh ? 'PDF 语义解析引擎' : 'PDF Semantic Parser'}
               </FieldLabel>
@@ -309,6 +451,93 @@ export function NewJobWizard() {
               />
             </div>
           </div>
+
+          {/* Collapsible Advanced Options: Page Range, PDF Password, Per-Book Glossary */}
+          <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen} className="mt-4">
+            <CollapsibleTrigger asChild>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="-ml-2 h-8 gap-1.5 text-xs text-muted-foreground"
+              >
+                <ChevronDown
+                  className={cn('size-3.5 transition-transform', advancedOpen && 'rotate-180')}
+                />
+                {isZh ? '高级选项（页码范围 / PDF 密码 / 单书术语表）' : 'Advanced Options (Page Range / PDF Password / Per-Book Glossary)'}
+              </Button>
+            </CollapsibleTrigger>
+            <CollapsibleContent className="mt-3 grid gap-4 rounded-xl border border-border/70 bg-background/50 p-4 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <FieldLabel htmlFor="ubt-pages">
+                  {isZh ? '页码范围（可选，试翻前几页）' : 'Page Range (optional)'}
+                </FieldLabel>
+                <Input
+                  id="ubt-pages"
+                  value={pages}
+                  onChange={(e) => setPages(e.target.value)}
+                  placeholder="1-5, 10, 15-20"
+                  className="font-mono text-xs"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <FieldLabel htmlFor="ubt-pdf-pass">
+                  {isZh ? 'PDF 解密密码（可选）' : 'PDF Password (optional)'}
+                </FieldLabel>
+                <Input
+                  id="ubt-pdf-pass"
+                  type="password"
+                  value={pdfPassword}
+                  onChange={(e) => setPdfPassword(e.target.value)}
+                  placeholder="••••••"
+                  className="font-mono text-xs"
+                />
+              </div>
+
+              {!showServerPath ? (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <FieldLabel htmlFor="ubt-book-glossary">
+                    {isZh ? '单书专属术语表（可选，支持 .csv / .json）' : 'Per-book Glossary File (optional .csv / .json)'}
+                  </FieldLabel>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      ref={glossaryInputRef}
+                      id="ubt-book-glossary"
+                      type="file"
+                      accept=".csv,.json"
+                      className="hidden"
+                      onChange={(e) => setGlossaryFile(e.target.files?.[0] ?? null)}
+                    />
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      className="h-8 text-xs"
+                      onClick={() => glossaryInputRef.current?.click()}
+                    >
+                      {glossaryFile
+                        ? glossaryFile.name
+                        : isZh
+                          ? '选择术语表文件'
+                          : 'Choose glossary file'}
+                    </Button>
+                    {glossaryFile ? (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className="h-8 text-xs"
+                        onClick={() => setGlossaryFile(null)}
+                      >
+                        <X className="size-3.5" />
+                      </Button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+            </CollapsibleContent>
+          </Collapsible>
         </WizardSection>
 
         {/* Step 03: Execution Mode */}
@@ -362,11 +591,7 @@ export function NewJobWizard() {
         ) : null}
 
         <div className="flex items-center justify-end gap-3 border-t border-border/70 pt-5">
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => navigate('/jobs')}
-          >
+          <Button type="button" variant="ghost" onClick={() => navigate('/jobs')}>
             {t.nav.missionControl}
           </Button>
           <Button

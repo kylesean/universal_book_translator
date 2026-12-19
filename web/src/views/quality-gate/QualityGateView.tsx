@@ -10,9 +10,11 @@ import {
   ChevronRight,
   Copy,
   Download,
+  Edit3,
   Eye,
   FileOutput,
   RefreshCw,
+  Save,
   ShieldCheck,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -26,6 +28,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet'
+import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/components/ui/useToast'
 import { cn } from '@/lib/utils'
 import {
@@ -36,8 +46,15 @@ import {
   type GateResultRecord,
   type LayoutVariant,
 } from '@/api/client'
-import { useExportJob, useJobIssues, useJobSummary } from '@/queries/useUbtQueries'
+import {
+  useEditBlock,
+  useExportJob,
+  useJobBlocks,
+  useJobIssues,
+  useJobSummary,
+} from '@/queries/useUbtQueries'
 import { useI18n } from '@/i18n/useI18n'
+import { AnchorIntegrityNotice } from '@/views/review/AnchorIntegrityNotice'
 import { artifactFilename, formatArtifactSize, isPreviewableArtifact } from './artifactHelpers'
 import { PreviewDrawer } from './PreviewDrawer'
 
@@ -73,14 +90,45 @@ export function QualityGateView() {
 
   const { data: summary, isLoading, error, refetch } = useJobSummary(jobId)
   const { data: issues = [] } = useJobIssues(jobId)
+  const { data: blocks = [] } = useJobBlocks(jobId, 'all')
+  const editBlockMutation = useEditBlock(jobId)
   const exportMutation = useExportJob(jobId)
 
   const [copiedId, setCopiedId] = useState(false)
   const [expandedGate, setExpandedGate] = useState<string | null>(null)
   const [previewItem, setPreviewItem] = useState<ArtifactRecord | null>(null)
+  const [quickEditBlockId, setQuickEditBlockId] = useState<string | null>(null)
+  const [quickEditDraft, setQuickEditDraft] = useState('')
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
   const [layout, setLayout] = useState<LayoutVariant>('single')
   const [allowIssues, setAllowIssues] = useState(false)
+
+  const quickEditBlock = quickEditBlockId
+    ? blocks.find((b) => b.block_id === quickEditBlockId) ?? null
+    : null
+
+  const openQuickEdit = (blockId: string) => {
+    const blk = blocks.find((b) => b.block_id === blockId)
+    setQuickEditBlockId(blockId)
+    setQuickEditDraft(blk?.translated_text ?? '')
+  }
+
+  const saveQuickEdit = () => {
+    if (!quickEditBlockId) return
+    editBlockMutation.mutate(
+      { blockId: quickEditBlockId, translatedText: quickEditDraft },
+      {
+        onSuccess: () => {
+          toast.push(
+            isZh ? `已保存并重验 ${quickEditBlockId}` : `Saved & re-verified ${quickEditBlockId}`,
+            'success'
+          )
+          setQuickEditBlockId(null)
+        },
+        onError: (err) => toast.push(err.message, 'error'),
+      }
+    )
+  }
 
   const handleCopyJobId = () => {
     void navigator.clipboard.writeText(jobId)
@@ -294,14 +342,25 @@ export function QualityGateView() {
                               {iss.block_id ? ` (${iss.block_id})` : ''}: {iss.message}
                             </span>
                             {iss.block_id ? (
-                              <Button
-                                variant="link"
-                                size="sm"
-                                className="h-auto p-0 text-xs"
-                                onClick={() => navigate(`/jobs/${encodeURIComponent(jobId)}/review`)}
-                              >
-                                {isZh ? '去修复' : 'Fix'}
-                              </Button>
+                              <div className="flex shrink-0 items-center gap-2">
+                                <Button
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-6 px-2 text-[11px]"
+                                  onClick={() => openQuickEdit(iss.block_id!)}
+                                >
+                                  <Edit3 className="size-3" />
+                                  {isZh ? '快速精修' : 'Quick Fix'}
+                                </Button>
+                                <Button
+                                  variant="link"
+                                  size="sm"
+                                  className="h-auto p-0 text-xs"
+                                  onClick={() => navigate(`/jobs/${encodeURIComponent(jobId)}/review`)}
+                                >
+                                  {isZh ? '审校台' : 'Workbench'}
+                                </Button>
+                              </div>
                             ) : null}
                           </li>
                         ))}
@@ -442,6 +501,65 @@ export function QualityGateView() {
       {previewItem ? (
         <PreviewDrawer jobId={jobId} item={previewItem} onClose={() => setPreviewItem(null)} />
       ) : null}
+
+      {/* In-place Post-Edit Drawer (Quick Fix without leaving Quality Gate) */}
+      <Sheet open={Boolean(quickEditBlockId)} onOpenChange={(open) => !open && setQuickEditBlockId(null)}>
+        <SheetContent side="right" className="flex w-full flex-col gap-4 overflow-y-auto sm:max-w-xl">
+          <SheetHeader>
+            <SheetTitle className="font-mono text-sm">
+              {isZh ? `原地快速精修 · ${quickEditBlockId ?? ''}` : `Quick Post-Edit · ${quickEditBlockId ?? ''}`}
+            </SheetTitle>
+            <SheetDescription className="text-xs">
+              {isZh
+                ? '修改后将自动重跑全部 6 项硬不变量门禁并更新质量状态。'
+                : 'Saving automatically re-runs all 6 hard-invariant gates and updates this report.'}
+            </SheetDescription>
+          </SheetHeader>
+
+          {quickEditBlock ? (
+            <div className="space-y-4">
+              <div className="rounded-lg border border-border/80 bg-muted/30 p-3 text-xs">
+                <div className="mb-1 font-mono text-[11px] text-muted-foreground">
+                  {isZh ? '原文' : 'Source'}
+                </div>
+                <pre className="whitespace-pre-wrap font-sans leading-relaxed">
+                  {quickEditBlock.source_text}
+                </pre>
+              </div>
+
+              <AnchorIntegrityNotice
+                source={quickEditBlock.source_text}
+                draft={quickEditDraft}
+                onInsertTag={(tag) => setQuickEditDraft((prev) => `${prev}${tag}`)}
+              />
+
+              <div className="space-y-1.5">
+                <div className="font-mono text-[11px] text-muted-foreground">
+                  {isZh ? '译文' : 'Translation'}
+                </div>
+                <Textarea
+                  value={quickEditDraft}
+                  onChange={(e) => setQuickEditDraft(e.target.value)}
+                  rows={8}
+                  className="font-serif text-sm leading-relaxed"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <Button variant="ghost" size="sm" onClick={() => setQuickEditBlockId(null)}>
+                  {t.common.cancel}
+                </Button>
+                <Button size="sm" disabled={editBlockMutation.isPending} onClick={saveQuickEdit}>
+                  <Save />
+                  {isZh ? '保存并重验' : 'Save & Verify'}
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-muted-foreground">{isZh ? '加载块数据中…' : 'Loading block…'}</p>
+          )}
+        </SheetContent>
+      </Sheet>
     </div>
   )
 }

@@ -52,6 +52,7 @@ class BlockRecord(BaseModel):
     status: BlockState = "pending"
     revision: int = 0
     updated_at: str
+    page: int | None = None
 
 
 class WorkUnitRecord(BaseModel):
@@ -129,6 +130,28 @@ class ArtifactRecord(BaseModel):
     created_at: str
 
 
+class ProviderRecord(BaseModel):
+    """Public provider configuration (never exposes raw API key)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    name: str
+    api_base: str
+    model: str
+    api_key_set: bool = False
+    api_key_hint: str = ""
+    timeout_s: float = 120.0
+    max_concurrency: int = 4
+    is_default: bool = False
+    updated_at: str
+
+
+class ProviderSecretRecord(ProviderRecord):
+    """Internal provider record carrying the stored API key for worker/probe execution."""
+
+    api_key: str = ""
+
+
 class JobSummary(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -156,6 +179,8 @@ __all__ = [
     "JobRecord",
     "JobStatus",
     "JobSummary",
+    "ProviderRecord",
+    "ProviderSecretRecord",
     "TmEntry",
     "WorkUnitRecord",
     "WorkUnitState",
