@@ -28,6 +28,7 @@ import re
 import unicodedata
 
 from ubt.core.math_symbols import INLINE_SYMBOLS
+from ubt.core.text_decode import sanitize_xml_text
 from ubt.render.typst.math_ast_transpiler import (
     has_latex_environments,
     transpile_latex_ast,
@@ -484,6 +485,7 @@ def typstify_math(body: str) -> str | None:
     if not body:
         return None
 
+    body = re.sub(r"[\x00-\x1f\x7f]", " ", sanitize_xml_text(body))
     # Convert Script (𝒞 -> cal(C)), Fraktur (𝔈 -> frak(E)), and Double-Struck (ℝ -> bb(R))
     # BEFORE NFKC, because NFKC would flatten them to plain ASCII Latin letters (C, E, R).
     body = _expand_styled_unicode_in_math(body)

@@ -30,6 +30,7 @@ from ubt.ir import (
 from ubt.render.typst.markup import (
     escape_typst,
     escape_typst_string,
+    extract_inline_math_candidates,
     render_typst_prose,
     render_typst_table,
     typst_lang_arguments,
@@ -96,21 +97,30 @@ def build_typst_source(
             f'#align(center)[#text(size: 16pt, weight: "bold")[{escape_typst(title)}]]\n#v(0.8em)'
         )
 
-    # Pre-probe FormulaPayload math bodies in a single batched Typst invocation when available
+    # Pre-probe ALL FormulaPayload and inline `$...$` math bodies in ONE batched Typst call
     if math_probe is not None:
-        formula_candidates = [
-            typstify_math(strip_math_delimiters(blk.payload.latex.strip()))
-            for blk in document.blocks
-            if isinstance(blk.payload, FormulaPayload)
-        ]
-        math_probe.check_many(c for c in formula_candidates if c)
+        all_candidates: list[str] = []
+        for blk in document.blocks:
+            p = blk.payload
+            tr = translations.get(blk.block_id)
+            if isinstance(p, FormulaPayload):
+                cand = typstify_math(strip_math_delimiters(p.latex.strip()))
+                if cand:
+                    all_candidates.append(cand)
+            else:
+                if tr:
+                    all_candidates.extend(extract_inline_math_candidates(tr))
+                if bilingual or not tr:
+                    all_candidates.extend(extract_inline_math_candidates(blk.source_text))
+        if all_candidates:
+            math_probe.check_many(all_candidates)
 
     for blk in document.blocks:
         p = blk.payload
         tr = translations.get(blk.block_id)
         if isinstance(p, HeadingPayload):
             eqs = "=" * max(1, min(6, p.level))
-            rendered = render_typst_prose((tr or p.text).strip())
+            rendered = render_typst_prose((tr or p.text).strip(), math_probe=math_probe)
             body.append(f"{eqs} {rendered}")
             if bilingual and tr and tr.strip() != p.text.strip():
                 body.append(f"#text(size: 8.5pt, fill: luma(110))[{escape_typst(p.text.strip())}]")
@@ -119,18 +129,18 @@ def build_typst_source(
             if bilingual and tr and tr.strip() != p.text.strip():
                 body.append(
                     "#block(inset: (left: 8pt), stroke: (left: 2pt + luma(210)))[\n"
-                    f"  #text(size: 8.8pt, fill: luma(100))[{render_typst_prose(p.text.strip())}]\n"
+                    f"  #text(size: 8.8pt, fill: luma(100))[{render_typst_prose(p.text.strip(), math_probe=math_probe)}]\n"
                     "  #v(0.35em)\n"
-                    f"  {render_typst_prose(target)}\n"
+                    f"  {render_typst_prose(target, math_probe=math_probe)}\n"
                     "]"
                 )
             else:
-                body.append(render_typst_prose(target))
+                body.append(render_typst_prose(target, math_probe=math_probe))
         elif isinstance(p, QuotePayload):
             target = (tr or p.text).strip()
             body.append(
                 "#block(inset: (left: 10pt, y: 4pt), stroke: (left: 2pt + luma(160)))[\n"
-                f"  #emph[{render_typst_prose(target)}]\n"
+                f"  #emph[{render_typst_prose(target, math_probe=math_probe)}]\n"
                 "]"
             )
         elif isinstance(p, ListPayload):
@@ -141,13 +151,13 @@ def build_typst_source(
                 if not cleaned:
                     continue
                 marker = "+" if p.ordered else "-"
-                list_lines.append(f"{marker} {render_typst_prose(cleaned)}")
+                list_lines.append(f"{marker} {render_typst_prose(cleaned, math_probe=math_probe)}")
             if list_lines:
                 body.append("\n".join(list_lines))
         elif isinstance(p, TablePayload):
             md_tbl = (tr or p.to_markdown()).strip()
             if md_tbl:
-                body.append(render_typst_table(md_tbl))
+                body.append(render_typst_table(md_tbl, math_probe=math_probe))
         elif isinstance(p, FormulaPayload):
             inner = strip_math_delimiters(p.latex.strip())
             typst_math = typstify_math(inner)
@@ -176,14 +186,14 @@ def build_typst_source(
                 if cap_text:
                     body.append(
                         f'#figure(image("blobs/{rel_name}", width: 92%), '
-                        f"caption: [{render_typst_prose(cap_text)}])"
+                        f"caption: [{render_typst_prose(cap_text, math_probe=math_probe)}])"
                     )
                 else:
                     body.append(f'#figure(image("blobs/{rel_name}", width: 92%))')
         elif isinstance(p, FootnotePayload):
             target = (tr or p.text).strip()
             body.append(
-                f"#text(size: 8.5pt, fill: luma(90))[[{escape_typst(p.label)}] {render_typst_prose(target)}]"
+                f"#text(size: 8.5pt, fill: luma(90))[[{escape_typst(p.label)}] {render_typst_prose(target, math_probe=math_probe)}]"
             )
 
     return "\n".join(preamble) + "\n\n".join(body) + "\n"

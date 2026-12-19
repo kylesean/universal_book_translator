@@ -16,6 +16,7 @@ from typing import Any, Protocol
 import httpx
 from pydantic import BaseModel, ConfigDict
 
+from ubt.core.text_decode import sanitize_xml_text
 from ubt.store.models import GlossaryTerm
 
 logger = logging.getLogger(__name__)
@@ -214,7 +215,7 @@ class OpenAICompatibleClient:
             raise RuntimeError("LLM response truncated (finish_reason='length')")
         content = str(choice["message"]["content"] or "").strip()
         parsed = StructuredTranslationBatch.model_validate_json(content)
-        return {item.block_id: item.text for item in parsed.translations}
+        return {item.block_id: sanitize_xml_text(item.text) for item in parsed.translations}
 
 
 __all__ = [

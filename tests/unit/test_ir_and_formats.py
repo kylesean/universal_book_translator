@@ -232,3 +232,54 @@ def test_pdf_codec_pymupdf_and_vlm_and_typst_source(tmp_path: Path) -> None:
         )
         assert out_pdf.exists()
         assert out_pdf.stat().st_size > 1000
+
+
+def test_json_escaped_latex_and_xml_control_chars_never_break_exports(tmp_path: Path) -> None:
+    """Single-backslash JSON escapes (\\t->TAB, \\b->BS, \\f->FF) must sanitize cleanly across formats."""
+    from ubt.core.text_decode import sanitize_xml_text
+    from ubt.gates import check_artifact_integrity
+    from ubt.render.typst.math_transpiler import typstify_math
+
+    assert sanitize_xml_text("\text{_head} \x08eta \x0crac{1}{2}\x07") == (
+        r"\text{_head} \beta \frac{1}{2}"
+    )
+    transpiled = typstify_math("z_1 \\leftarrow \\text{lm}\text{_head}")
+    assert transpiled is not None
+    assert "ext{" not in transpiled
+
+    md_path = tmp_path / "mangled.md"
+    md_path.write_text("# Math\n\nPlaceholder paragraph.\n", encoding="utf-8")
+    blobs = BlobStore(tmp_path / "blobs")
+    doc = parse_document(md_path, blobs)
+    tr_map = {
+        doc.blocks[0].block_id: "公式标题",
+        doc.blocks[1].block_id: (
+            "测试：$z_1 \\leftarrow \\text{lm}\text{_head}$ 与 $\x08eta$ 与 $\\alpha^{_bad}$ 结束。"
+        ),
+    }
+
+    # EPUB & DOCX must remain well-formed XML despite raw control chars in translation
+    for fmt, ext in [("epub", "epub"), ("docx", "docx"), ("html", "html")]:
+        out = export_document(
+            doc,
+            tr_map,
+            blobs,
+            tmp_path / f"safe.{ext}",
+            export_format=fmt,  # type: ignore[arg-type]
+            options=ExportOptions(target_lang="zh"),
+        )
+        findings = check_artifact_integrity(out, export_format=fmt, target_lang="zh")
+        assert not [f for f in findings if f.severity == "critical"]
+
+    # Typst PDF must succeed via batched inline TypstMathProbe fallback even on invalid inline math
+    if typst_available():
+        out_pdf = export_document(
+            doc,
+            tr_map,
+            blobs,
+            tmp_path / "safe.pdf",
+            export_format="pdf",
+            options=ExportOptions(target_lang="zh"),
+        )
+        assert out_pdf.exists()
+        assert out_pdf.stat().st_size > 1000

@@ -14,6 +14,7 @@ from docx.oxml.text.paragraph import CT_P
 from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph as DocxParagraph
 
+from ubt.core.text_decode import sanitize_xml_text
 from ubt.core.xml_safety import assert_no_doctype
 from ubt.core.zip_safety import ZipReadBudget, read_member
 from ubt.formats.protocol import ExportOptions, compute_sha256, parse_gfm_table
@@ -176,24 +177,24 @@ class DocxCodec:
         out_path = Path(output_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_doc: Any = DocxDocument()
-        out_doc.core_properties.title = options.title_override or document.title
+        out_doc.core_properties.title = sanitize_xml_text(options.title_override or document.title)
 
         for blk in document.blocks:
             p = blk.payload
             tr = translations.get(blk.block_id)
             if isinstance(p, HeadingPayload):
-                text = (tr or p.text).strip()
+                text = sanitize_xml_text((tr or p.text).strip())
                 out_doc.add_heading(text, level=min(p.level, 4))
                 if bilingual and tr and tr.strip() != p.text.strip():
-                    out_doc.add_paragraph(p.text.strip())
+                    out_doc.add_paragraph(sanitize_xml_text(p.text.strip()))
             elif isinstance(p, (ParagraphPayload, QuotePayload)):
-                text = (tr or p.text).strip()
+                text = sanitize_xml_text((tr or p.text).strip())
                 if bilingual and tr and tr.strip() != p.text.strip():
-                    out_doc.add_paragraph(p.text.strip())
+                    out_doc.add_paragraph(sanitize_xml_text(p.text.strip()))
                 out_doc.add_paragraph(text)
             elif isinstance(p, ListPayload):
                 style = "List Number" if p.ordered else "List Bullet"
-                for line in (tr or blk.source_text).splitlines():
+                for line in sanitize_xml_text(tr or blk.source_text).splitlines():
                     cleaned = re.sub(r"^(?:[-*+]\s+|\d+[.)]\s+)", "", line.strip()).strip()
                     if cleaned:
                         out_doc.add_paragraph(cleaned, style=style)
@@ -205,13 +206,13 @@ class DocxCodec:
                     tbl = out_doc.add_table(rows=len(all_rows), cols=cols)
                     for r_idx, row in enumerate(all_rows):
                         for c_idx, cell_val in enumerate(row):
-                            tbl.cell(r_idx, c_idx).text = cell_val
+                            tbl.cell(r_idx, c_idx).text = sanitize_xml_text(cell_val)
             elif isinstance(p, (CodePayload, FormulaPayload)):
-                out_doc.add_paragraph(blk.source_text)
+                out_doc.add_paragraph(sanitize_xml_text(blk.source_text))
             elif isinstance(p, FigurePayload):
                 if blob_store.exists(p.asset) and p.asset.ext in {"png", "jpg", "gif"}:
                     out_doc.add_picture(io.BytesIO(blob_store.read_bytes(p.asset)))
-                cap = (tr or p.caption or "").strip()
+                cap = sanitize_xml_text((tr or p.caption or "").strip())
                 if cap:
                     out_doc.add_paragraph(cap)
 

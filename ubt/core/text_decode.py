@@ -93,4 +93,20 @@ def _detect_and_decode(raw: bytes) -> str | None:
     return str(best) if best is not None else None
 
 
-__all__ = ["decode_markup"]
+_JSON_ESCAPED_LATEX_SUBS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"\t(?=ext\b|imes\b|o\b|op\b|au\b|heta\b|ilde\b|riangle)"), r"\\t"),
+    (re.compile(r"\x0c(?=rac\b|orall\b|lat\b|rown\b)"), r"\\f"),
+    (re.compile(r"\x08(?=eta\b|egin\b|ar\b|f\b|ig|oldsymbol\b|inom\b|oxed\b)"), r"\\b"),
+    (re.compile(r"\r(?=ho\b|ight\b|angle\b|ceil\b|floor\b|m\b)"), r"\\r"),
+)
+_XML_ILLEGAL_CTRL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+def sanitize_xml_text(text: str) -> str:
+    """Restore JSON-mangled LaTeX escapes and strip XML 1.0 illegal control characters."""
+    for pat, repl in _JSON_ESCAPED_LATEX_SUBS:
+        text = pat.sub(repl, text)
+    return _XML_ILLEGAL_CTRL_RE.sub("", text)
+
+
+__all__ = ["decode_markup", "sanitize_xml_text"]

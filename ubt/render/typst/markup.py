@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import re
+from typing import TYPE_CHECKING
 
 from ubt.ir import parse_gfm_table
 from ubt.render.typst.math_transpiler import clean_math_fallback_text, typstify_math
+
+if TYPE_CHECKING:
+    from ubt.render.typst.typst_math_probe import TypstMathProbe
 
 _TYPST_SPECIAL_RE = re.compile(r'([\\#*_$@<>`\[\]="\/])')
 _SAFE_LANG_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$")
@@ -50,7 +54,20 @@ def typst_lang_arguments(target_lang: str) -> str:
     return f', lang: "{safe}"'
 
 
-def render_typst_prose(text: str) -> str:
+def extract_inline_math_candidates(text: str) -> list[str]:
+    """Return transpiled Typst math bodies for every inline ``$...$`` span in ``text``."""
+    code_spans = [(m.start(), m.end()) for m in _INLINE_CODE_RE.finditer(text)]
+    candidates: list[str] = []
+    for m in _INLINE_MATH_RE.finditer(text):
+        if any(s <= m.start() < e for s, e in code_spans):
+            continue
+        transpiled = typstify_math(m.group(1).strip())
+        if transpiled:
+            candidates.append(transpiled)
+    return candidates
+
+
+def render_typst_prose(text: str, *, math_probe: TypstMathProbe | None = None) -> str:
     """Render prose containing inline ``$...$`` math and inline `` `...` `` code to Typst."""
     tokens: list[tuple[int, int, str, str]] = []
     for m in _INLINE_CODE_RE.finditer(text):
@@ -71,8 +88,13 @@ def render_typst_prose(text: str) -> str:
             out.append(f"`{safe}`")
         else:
             transpiled = typstify_math(body.strip())
+            ok = bool(transpiled) and (
+                math_probe.check(transpiled) if (math_probe is not None and transpiled) else True
+            )
             out.append(
-                f"${transpiled}$" if transpiled else escape_typst(clean_math_fallback_text(body))
+                f"${transpiled}$"
+                if (ok and transpiled)
+                else escape_typst(clean_math_fallback_text(body))
             )
         pos = end
     if pos < len(text):
@@ -80,7 +102,7 @@ def render_typst_prose(text: str) -> str:
     return "".join(out)
 
 
-def render_typst_table(markdown_table: str) -> str:
+def render_typst_table(markdown_table: str, *, math_probe: TypstMathProbe | None = None) -> str:
     """Render a GFM pipe table into a clean publication-grade Typst ``#table``."""
     headers, rows = parse_gfm_table(markdown_table)
     all_rows = ([headers] if headers else []) + list(rows)
@@ -100,11 +122,17 @@ def render_typst_table(markdown_table: str) -> str:
     cells_markup: list[str] = []
     if headers:
         padded = list(headers) + [""] * (cols - len(headers))
-        header_cells = ", ".join(f"[*{render_typst_prose(c)}*]" for c in padded)
+        header_cells = ", ".join(
+            f"[*{render_typst_prose(c, math_probe=math_probe)}*]" for c in padded
+        )
         cells_markup.append(f"  table.header({header_cells}),")
     for row in rows:
         padded = list(row) + [""] * (cols - len(row))
-        cells_markup.append("  " + ", ".join(f"[{render_typst_prose(c)}]" for c in padded) + ",")
+        cells_markup.append(
+            "  "
+            + ", ".join(f"[{render_typst_prose(c, math_probe=math_probe)}]" for c in padded)
+            + ","
+        )
 
     body = "\n".join(cells_markup)
     return (
@@ -119,6 +147,8 @@ def render_typst_table(markdown_table: str) -> str:
 
 __all__ = [
     "escape_typst",
+    "escape_typst_string",
+    "extract_inline_math_candidates",
     "render_typst_prose",
     "render_typst_table",
     "typst_lang_arguments",

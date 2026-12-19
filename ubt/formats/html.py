@@ -10,7 +10,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup, Tag
 
-from ubt.core.text_decode import decode_markup
+from ubt.core.text_decode import decode_markup, sanitize_xml_text
 from ubt.formats.protocol import ExportOptions, compute_sha256, parse_gfm_table
 from ubt.ir import (
     AssetRef,
@@ -267,6 +267,10 @@ def _ingest_html_image(
         return None
 
 
+def _esc(text: str, *, quote: bool = False) -> str:
+    return html.escape(sanitize_xml_text(text), quote=quote)
+
+
 def _render_block_html(
     blk: Block,
     tr: str | None,
@@ -280,21 +284,21 @@ def _render_block_html(
         tag = f"h{p.level}"
         text = (tr or p.text).strip()
         if bilingual and tr and tr.strip() != p.text.strip():
-            return f'<{tag}>{html.escape(text)}</{tag}><p class="src">{html.escape(p.text.strip())}</p>'
-        return f"<{tag}>{html.escape(text)}</{tag}>"
+            return f'<{tag}>{_esc(text)}</{tag}><p class="src">{_esc(p.text.strip())}</p>'
+        return f"<{tag}>{_esc(text)}</{tag}>"
     if isinstance(p, ParagraphPayload):
         text = (tr or p.text).strip()
         if bilingual and tr and tr.strip() != p.text.strip():
             return (
                 '<div class="bilingual">'
-                f'<div class="src">{html.escape(p.text.strip())}</div>'
-                f'<div class="trg">{html.escape(text)}</div>'
+                f'<div class="src">{_esc(p.text.strip())}</div>'
+                f'<div class="trg">{_esc(text)}</div>'
                 "</div>"
             )
-        return f"<p>{html.escape(text)}</p>"
+        return f"<p>{_esc(text)}</p>"
     if isinstance(p, QuotePayload):
         text = (tr or p.text).strip()
-        return f"<blockquote><p>{html.escape(text)}</p></blockquote>"
+        return f"<blockquote><p>{_esc(text)}</p></blockquote>"
     if isinstance(p, ListPayload):
         tag = "ol" if p.ordered else "ul"
         raw_items = (tr or blk.source_text).splitlines()
@@ -303,47 +307,45 @@ def _render_block_html(
             for ln in raw_items
             if ln.strip()
         ]
-        lis = "".join(f"<li>{html.escape(item)}</li>" for item in cleaned if item)
+        lis = "".join(f"<li>{_esc(item)}</li>" for item in cleaned if item)
         return f"<{tag}>{lis}</{tag}>"
     if isinstance(p, TablePayload):
         headers, rows = parse_gfm_table(tr) if tr else (p.headers, p.rows)
         thead = (
-            "<thead><tr>" + "".join(f"<th>{html.escape(c)}</th>" for c in headers) + "</tr></thead>"
+            "<thead><tr>" + "".join(f"<th>{_esc(c)}</th>" for c in headers) + "</tr></thead>"
             if headers
             else ""
         )
         tbody = (
             "<tbody>"
-            + "".join(
-                "<tr>" + "".join(f"<td>{html.escape(c)}</td>" for c in r) + "</tr>" for r in rows
-            )
+            + "".join("<tr>" + "".join(f"<td>{_esc(c)}</td>" for c in r) + "</tr>" for r in rows)
             + "</tbody>"
         )
         return f"<table>{thead}{tbody}</table>"
     if isinstance(p, CodePayload):
-        return f"<pre><code>{html.escape(p.code)}</code></pre>"
+        return f"<pre><code>{_esc(p.code)}</code></pre>"
     if isinstance(p, FormulaPayload):
-        return f'<div class="formula"><code>{html.escape(p.latex)}</code></div>'
+        return f'<div class="formula"><code>{_esc(p.latex)}</code></div>'
     if isinstance(p, FigurePayload):
         if not blob_store.exists(p.asset):
             return ""
         cap = (tr or p.caption or p.asset.alt or "").strip()
-        cap_html = f"<figcaption>{html.escape(cap)}</figcaption>" if cap else ""
+        cap_html = f"<figcaption>{_esc(cap)}</figcaption>" if cap else ""
         if image_href_fn is not None:
             href = image_href_fn(p)
             if not href:
                 return ""
             return (
-                f'<figure><img src="{html.escape(href, quote=True)}" '
-                f'alt="{html.escape(cap, quote=True)}" />{cap_html}</figure>'
+                f'<figure><img src="{_esc(href, quote=True)}" '
+                f'alt="{_esc(cap, quote=True)}" />{cap_html}</figure>'
             )
         b64 = base64.b64encode(blob_store.read_bytes(p.asset)).decode("ascii")
         return (
             f'<figure><img src="data:{p.asset.media_type};base64,{b64}" '
-            f'alt="{html.escape(cap, quote=True)}" />{cap_html}</figure>'
+            f'alt="{_esc(cap, quote=True)}" />{cap_html}</figure>'
         )
     text = (tr or blk.source_text).strip()
-    return f"<p>{html.escape(text)}</p>" if text else ""
+    return f"<p>{_esc(text)}</p>" if text else ""
 
 
 __all__ = ["HtmlCodec"]

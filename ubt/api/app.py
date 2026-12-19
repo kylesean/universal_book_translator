@@ -46,6 +46,7 @@ from ubt.api.helpers import (
     render_pdf_page_png,
     validate_provider_url,
 )
+from ubt.core.exceptions import DocumentParseError
 from ubt.engine import (
     BlockEditResult,
     ClaimedWorkPackage,
@@ -907,6 +908,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except DocumentParseError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @router.get("/jobs/{job_id}/artifacts", response_model=list[ArtifactRecord])
     async def list_artifacts(job_id: str) -> list[ArtifactRecord]:
