@@ -333,13 +333,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     router = APIRouter(prefix="/api")
 
     def _schedule_job_background(
-        job_id: str, *, dry_run: bool, provider_name: str | None = None
+        job_id: str,
+        *,
+        dry_run: bool,
+        provider_name: str | None = None,
+        repair_flagged: bool = False,
     ) -> bool:
         existing = active_tasks.get(job_id)
         if existing is not None and not existing.done():
             return False
         task = asyncio.create_task(
-            _run_job_background(job_id, dry_run=dry_run, provider_name=provider_name)
+            _run_job_background(
+                job_id,
+                dry_run=dry_run,
+                provider_name=provider_name,
+                repair_flagged=repair_flagged,
+            )
         )
         active_tasks[job_id] = task
 
@@ -350,7 +359,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return True
 
     async def _run_job_background(
-        job_id: str, *, dry_run: bool, provider_name: str | None = None
+        job_id: str,
+        *,
+        dry_run: bool,
+        provider_name: str | None = None,
+        repair_flagged: bool = False,
     ) -> None:
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
@@ -380,7 +393,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     timeout_s=cfg.request_timeout_s,
                 )
         try:
-            await engine.run_llm_worker(job_id, llm_client=client, concurrency=max_conc)
+            await engine.run_llm_worker(
+                job_id,
+                llm_client=client,
+                concurrency=max_conc,
+                repair_flagged=repair_flagged,
+            )
         except Exception as exc:  # noqa: BLE001 - background worker must record failure status
             await engine.store.run(engine.store.set_job_status, job_id, "failed", detail=str(exc))
 
@@ -702,13 +720,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @router.post("/jobs/{job_id}/run")
     async def run_job(
-        job_id: str, dry_run: bool = False, provider: str | None = None
+        job_id: str,
+        dry_run: bool = False,
+        provider: str | None = None,
+        repair_flagged: bool = False,
     ) -> dict[str, str]:
         _validate_job_id(job_id)
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
-        started = _schedule_job_background(job_id, dry_run=dry_run, provider_name=provider)
+        started = _schedule_job_background(
+            job_id,
+            dry_run=dry_run,
+            provider_name=provider,
+            repair_flagged=repair_flagged,
+        )
         return {"job_id": job_id, "status": "queued" if started else "running"}
 
     @router.get("/jobs/{job_id}/events")

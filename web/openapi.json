@@ -622,6 +622,16 @@
               ],
               "title": "Provider"
             }
+          },
+          {
+            "name": "repair_flagged",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "default": false,
+              "title": "Repair Flagged"
+            }
           }
         ],
         "responses": {

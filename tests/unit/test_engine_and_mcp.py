@@ -198,5 +198,25 @@ def test_single_block_fallback_rescues_dropped_block_and_reverify_job(tmp_path: 
         reverified = eng.reverify_job(summary.job.job_id)
         assert reverified.verified_blocks == reverified.translatable_blocks
         assert reverified.open_critical_issues == 0
+
+        # Manually introduce a needs_review block (dropped year) and confirm repair_flagged fixes it
+        blocks = eng.store.list_blocks(summary.job.job_id)
+        target_blk = blocks[-1]
+        eng.edit_block(
+            summary.job.job_id, target_blk.block_id, "Untranslated English sentence here."
+        )
+        before = eng.store.get_job_summary(summary.job.job_id)
+        assert before is not None and before.needs_review_blocks == 1
+
+        repaired = asyncio.run(
+            eng.run_llm_worker(
+                summary.job.job_id,
+                llm_client=_DroppingBatchLlm(),
+                repair_flagged=True,
+            )
+        )
+        assert repaired.needs_review_blocks == 0
+        assert repaired.verified_blocks == repaired.translatable_blocks
+        assert repaired.job.status == "verifying"
     finally:
         eng.close()

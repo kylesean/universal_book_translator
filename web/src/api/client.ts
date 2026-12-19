@@ -378,9 +378,10 @@ export const api = {
       body: JSON.stringify(params),
     }),
 
-  runJob: (jobId: string, dryRun = false, provider?: string) => {
+  runJob: (jobId: string, dryRun = false, provider?: string, repairFlagged = false) => {
     const q = new URLSearchParams({ dry_run: String(dryRun) })
     if (provider?.trim()) q.set('provider', provider.trim())
+    if (repairFlagged) q.set('repair_flagged', 'true')
     return requestJson<{ job_id: string; status: string }>(
       `/api/jobs/${encodeURIComponent(jobId)}/run?${q.toString()}`,
       { method: 'POST' }

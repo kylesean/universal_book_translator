@@ -420,8 +420,9 @@ class TranslationEngine:
         llm_client: LlmClient,
         concurrency: int | None = None,
         max_repair_rounds: int | None = None,
+        repair_flagged: bool = False,
     ) -> JobSummary:
-        """Consume all pending WorkUnits for ``job_id`` via structured LLM calls + targeted repair."""
+        """Consume pending WorkUnits via structured LLM calls + targeted single-block repair."""
         workers = max(1, concurrency or self._settings.max_concurrency)
         repair_cap = (
             self._settings.max_repair_rounds if max_repair_rounds is None else max_repair_rounds
@@ -495,8 +496,9 @@ class TranslationEngine:
 
         await asyncio.gather(*(_worker_loop(i) for i in range(workers)))
 
-        # Rescue any remaining pending translatable blocks (e.g. dropped during a prior batch
-        # or when re-running a verifying job whose work units are already submitted)
+        # Rescue any remaining pending translatable blocks (e.g. dropped during a prior batch),
+        # and when repair_flagged=True also re-translate needs_review blocks individually so
+        # batch ID-shift or dropped-token defects are cleanly fixed without cross-block drift.
         job = await self._store.run(self._store.get_job, job_id)
         if job is not None and job.status != "cancelled":
             pending_blocks = [
@@ -504,7 +506,25 @@ class TranslationEngine:
                 for b in await self._store.run(self._store.list_blocks, job_id, status="pending")
                 if b.translatable
             ]
-            if pending_blocks:
+            flagged_blocks = (
+                [
+                    b
+                    for b in await self._store.run(
+                        self._store.list_blocks, job_id, status="needs_review"
+                    )
+                    if b.translatable
+                ]
+                if repair_flagged
+                else []
+            )
+            rescue_targets = [*pending_blocks, *flagged_blocks]
+            if rescue_targets:
+                await self._store.run(
+                    self._store.set_job_status,
+                    job_id,
+                    "running",
+                    detail=f"Repairing {len(rescue_targets)} block(s) individually",
+                )
                 glossary = await self._store.run(self._store.list_glossary_terms, scope=job_id)
                 prefix = build_cacheable_system_prefix(
                     title=job.title,
@@ -512,17 +532,35 @@ class TranslationEngine:
                     profile=job.profile,
                     glossary=glossary,
                 )
-                for blk in pending_blocks:
+                open_issues = await self._store.run(
+                    self._store.list_gate_results, job_id, only_failed=True
+                )
+                issues_by_block: dict[str, list[str]] = {}
+                for iss in open_issues:
+                    if iss.block_id:
+                        issues_by_block.setdefault(iss.block_id, []).append(iss.message)
+
+                attempts = max(1, repair_cap)
+                for blk in rescue_targets:
                     current_job = await self._store.run(self._store.get_job, job_id)
                     if current_job is None or current_job.status == "cancelled":
                         break
-                    single = await llm_client.translate_batch(
-                        system_prefix=prefix,
-                        blocks=[(blk.block_id, blk.source_text)],
-                    )
-                    new_text = single.get(blk.block_id)
-                    if new_text is not None:
-                        await self._store.run(self.edit_block, job_id, blk.block_id, new_text)
+                    fb_msgs = issues_by_block.get(blk.block_id, [])
+                    for _attempt in range(attempts):
+                        single = await llm_client.translate_batch(
+                            system_prefix=prefix,
+                            blocks=[(blk.block_id, blk.source_text)],
+                            repair_feedback={blk.block_id: fb_msgs} if fb_msgs else None,
+                        )
+                        new_text = single.get(blk.block_id)
+                        if new_text is None:
+                            continue
+                        edit_res = await self._store.run(
+                            self.edit_block, job_id, blk.block_id, new_text
+                        )
+                        if edit_res.gate_report.passed:
+                            break
+                        fb_msgs = [f.message for f in edit_res.gate_report.failures]
 
         await self._store.run(self._sync_job_readiness, job_id)
         summary = await self._store.run(self._store.get_job_summary, job_id)

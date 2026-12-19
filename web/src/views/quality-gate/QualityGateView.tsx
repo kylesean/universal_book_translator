@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Save,
   ShieldCheck,
+  Sparkles,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -52,6 +53,7 @@ import {
   useJobBlocks,
   useJobIssues,
   useJobSummary,
+  useRunJob,
 } from '@/queries/useUbtQueries'
 import { useI18n } from '@/i18n/useI18n'
 import { AnchorIntegrityNotice } from '@/views/review/AnchorIntegrityNotice'
@@ -93,6 +95,7 @@ export function QualityGateView() {
   const { data: blocks = [] } = useJobBlocks(jobId, 'all')
   const editBlockMutation = useEditBlock(jobId)
   const exportMutation = useExportJob(jobId)
+  const runMutation = useRunJob(jobId)
 
   const [copiedId, setCopiedId] = useState(false)
   const [expandedGate, setExpandedGate] = useState<string | null>(null)
@@ -228,6 +231,34 @@ export function QualityGateView() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
+          {summary.needs_review_blocks > 0 || summary.pending_blocks > 0 ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-amber-500/40"
+              disabled={runMutation.isPending || summary.job.status === 'running'}
+              onClick={() =>
+                runMutation.mutate(
+                  { dryRun: false, repairFlagged: true },
+                  {
+                    onSuccess: () =>
+                      toast.push(
+                        isZh
+                          ? '已启动单块重译，正在自动修复告警块…'
+                          : 'Started single-block repair for flagged blocks…',
+                        'success'
+                      ),
+                    onError: (err) => toast.push(err.message, 'error'),
+                  }
+                )
+              }
+            >
+              <Sparkles />
+              {isZh
+                ? `一键重译告警块 (${summary.needs_review_blocks + summary.pending_blocks})`
+                : `Auto-repair (${summary.needs_review_blocks + summary.pending_blocks})`}
+            </Button>
+          ) : null}
           <Button variant="outline" size="sm" onClick={() => void refetch()}>
             <RefreshCw />
             {isZh ? '刷新' : 'Refresh'}

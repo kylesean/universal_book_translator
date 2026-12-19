@@ -14,6 +14,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   SplitSquareVertical,
   Square,
   Trash2,
@@ -21,7 +22,9 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent } from '@/components/ui/card'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Progress } from '@/components/ui/progress'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog'
@@ -152,6 +155,12 @@ export function MissionControl() {
   })
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
   const [layout, setLayout] = useState<LayoutVariant>('single')
+  const [allowIssuesByJob, setAllowIssuesByJob] = useState<Record<string, boolean>>({})
+  const allowIssues = Boolean(activeJobId && allowIssuesByJob[activeJobId])
+  const setAllowIssues = (checked: boolean) => {
+    if (!activeJobId) return
+    setAllowIssuesByJob((prev) => ({ ...prev, [activeJobId]: checked }))
+  }
 
   useEffect(() => {
     if (!activeJobId) return
@@ -466,18 +475,46 @@ export function MissionControl() {
                             {isZh
                               ? `检出 ${summary.open_critical_issues} 项严重 / ${summary.open_major_issues} 项重要告警${
                                   summary.pending_blocks > 0
-                                    ? `（含 ${summary.pending_blocks} 个漏译块，可点击「运行翻译」自动补译）`
+                                    ? `（含 ${summary.pending_blocks} 个漏译块）`
                                     : ''
-                                }。可前往审校工作台修复，或在质量门禁页强制导出。`
+                                }。可点击右侧「一键重译告警块」自动单块修复，前往审校工作台手动微调，或勾选强制导出。`
                               : `${summary.open_critical_issues} critical / ${summary.open_major_issues} major finding(s)${
                                   summary.pending_blocks > 0
-                                    ? ` (${summary.pending_blocks} untranslated block(s) — click Run LLM to rescue)`
+                                    ? ` (${summary.pending_blocks} untranslated)`
                                     : ''
-                                }. Fix in Review Workbench or export from Quality Gate.`}
+                                }. Auto-repair flagged blocks, edit in Review Workbench, or force export below.`}
                           </p>
                         ) : null}
                       </div>
                     </div>
+                    {summary.needs_review_blocks > 0 || summary.pending_blocks > 0 ? (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 shrink-0 border-amber-500/40 bg-background text-xs"
+                        disabled={runMutation.isPending}
+                        onClick={() =>
+                          runMutation.mutate(
+                            { dryRun: false, repairFlagged: true },
+                            {
+                              onSuccess: () =>
+                                toast.push(
+                                  isZh
+                                    ? '已启动单块重译，正在自动修复告警块…'
+                                    : 'Started single-block repair for flagged blocks…',
+                                  'success'
+                                ),
+                              onError: (err) => toast.push(err.message, 'error'),
+                            }
+                          )
+                        }
+                      >
+                        <Sparkles className="size-3.5" />
+                        {isZh
+                          ? `一键重译告警块 (${summary.needs_review_blocks + summary.pending_blocks})`
+                          : `Auto-repair (${summary.needs_review_blocks + summary.pending_blocks})`}
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
 
@@ -578,7 +615,11 @@ export function MissionControl() {
                           disabled={exportMutation.isPending}
                           onClick={() =>
                             exportMutation.mutate(
-                              { export_format: exportFormat, layout },
+                              {
+                                export_format: exportFormat,
+                                layout,
+                                allow_issues: allowIssues,
+                              },
                               {
                                 onSuccess: (res) =>
                                   toast.push(
@@ -597,11 +638,34 @@ export function MissionControl() {
                             ? isZh
                               ? '编译中…'
                               : 'Compiling…'
-                            : isZh
-                              ? '编译导出'
-                              : 'Export'}
+                            : allowIssues &&
+                                (summary.open_critical_issues > 0 || summary.open_major_issues > 0)
+                              ? isZh
+                                ? '强制编译导出'
+                                : 'Force Export'
+                              : isZh
+                                ? '编译导出'
+                                : 'Export'}
                         </Button>
                       </div>
+
+                      {summary.open_critical_issues > 0 || summary.open_major_issues > 0 ? (
+                        <div className="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/5 px-3 py-2">
+                          <Checkbox
+                            id="mc-allow-issues"
+                            checked={allowIssues}
+                            onCheckedChange={(v) => setAllowIssues(Boolean(v))}
+                          />
+                          <Label
+                            htmlFor="mc-allow-issues"
+                            className="cursor-pointer text-xs text-amber-800 dark:text-amber-300"
+                          >
+                            {isZh
+                              ? `忽略当前 ${summary.open_critical_issues} 项严重 / ${summary.open_major_issues} 项重要门禁告警强制导出（成品可能含局部待修译文）`
+                              : `Force export despite ${summary.open_critical_issues} critical / ${summary.open_major_issues} major gate issue(s)`}
+                          </Label>
+                        </div>
+                      ) : null}
 
                       {summary.artifacts.length === 0 ? (
                         <p className="text-xs text-muted-foreground">

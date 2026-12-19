@@ -196,10 +196,16 @@ export function useCreateJobFromPath() {
 export function useRunJob(jobId: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (dryRun: boolean) => api.runJob(jobId, dryRun),
+    mutationFn: (
+      arg: boolean | { dryRun?: boolean; provider?: string; repairFlagged?: boolean } = false
+    ) => {
+      if (typeof arg === 'boolean') return api.runJob(jobId, arg)
+      return api.runJob(jobId, Boolean(arg.dryRun), arg.provider, Boolean(arg.repairFlagged))
+    },
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
       void qc.invalidateQueries({ queryKey: queryKeys.jobs })
+      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
     },
   })
 }

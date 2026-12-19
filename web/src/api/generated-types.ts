@@ -1767,6 +1767,7 @@ export interface operations {
             query?: {
                 dry_run?: boolean;
                 provider?: string | null;
+                repair_flagged?: boolean;
             };
             header?: never;
             path: {
