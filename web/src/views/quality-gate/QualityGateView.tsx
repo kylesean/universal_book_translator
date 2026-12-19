@@ -13,6 +13,7 @@ import {
   Edit3,
   Eye,
   FileOutput,
+  Loader2,
   RefreshCw,
   Save,
   ShieldCheck,
@@ -241,22 +242,34 @@ export function QualityGateView() {
                 runMutation.mutate(
                   { dryRun: false, repairFlagged: true },
                   {
-                    onSuccess: () =>
+                    onSuccess: (res) =>
                       toast.push(
-                        isZh
-                          ? '已启动单块重译，正在自动修复告警块…'
-                          : 'Started single-block repair for flagged blocks…',
-                        'success'
+                        res.already_running
+                          ? isZh
+                            ? '重译任务已在运行中，请稍候…'
+                            : 'Repair is already running…'
+                          : isZh
+                            ? '已启动单块重译，正在后台逐块修复并自动刷新…'
+                            : 'Started single-block repair; page will refresh automatically…',
+                        res.already_running ? 'info' : 'success'
                       ),
                     onError: (err) => toast.push(err.message, 'error'),
                   }
                 )
               }
             >
-              <Sparkles />
-              {isZh
-                ? `一键重译告警块 (${summary.needs_review_blocks + summary.pending_blocks})`
-                : `Auto-repair (${summary.needs_review_blocks + summary.pending_blocks})`}
+              {runMutation.isPending || summary.job.status === 'running' ? (
+                <Loader2 className="animate-spin" />
+              ) : (
+                <Sparkles />
+              )}
+              {runMutation.isPending || summary.job.status === 'running'
+                ? isZh
+                  ? '正在单块重译修复中…'
+                  : 'Repairing blocks…'
+                : isZh
+                  ? `一键重译告警块 (${summary.needs_review_blocks + summary.pending_blocks})`
+                  : `Auto-repair (${summary.needs_review_blocks + summary.pending_blocks})`}
             </Button>
           ) : null}
           <Button variant="outline" size="sm" onClick={() => void refetch()}>

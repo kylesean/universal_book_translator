@@ -373,6 +373,8 @@ class TranslationEngine:
         job_id: str,
         block_id: str,
         translated_text: str,
+        *,
+        sync_readiness: bool = True,
     ) -> BlockEditResult:
         """Directly update a block translation (Review Workbench / MCP) and re-verify gates."""
         job = self._store.get_job(job_id)
@@ -411,7 +413,8 @@ class TranslationEngine:
                 source_text=blk.source_text,
                 target_text=translated_text,
             )
-        self._sync_job_readiness(job_id)
+        if sync_readiness:
+            self._sync_job_readiness(job_id)
         return BlockEditResult(block=rec, gate_report=rep)
 
     def _sync_job_readiness(self, job_id: str) -> None:
@@ -506,7 +509,9 @@ class TranslationEngine:
                         if new_text is None:
                             next_failed[bid] = list(orig_findings)
                             continue
-                        edit_res = await self._store.run(self.edit_block, job_id, bid, new_text)
+                        edit_res = await self._store.run(
+                            self.edit_block, job_id, bid, new_text, sync_readiness=False
+                        )
                         if not edit_res.gate_report.passed:
                             next_failed[bid] = list(edit_res.gate_report.failures)
                     current_failed = next_failed
@@ -558,11 +563,14 @@ class TranslationEngine:
                         issues_by_block.setdefault(iss.block_id, []).append(iss.message)
 
                 attempts = max(1, repair_cap)
-                for blk in rescue_targets:
+                fixed_count = 0
+                total_targets = len(rescue_targets)
+                for idx, blk in enumerate(rescue_targets, start=1):
                     current_job = await self._store.run(self._store.get_job, job_id)
                     if current_job is None or current_job.status == "cancelled":
                         break
                     fb_msgs = issues_by_block.get(blk.block_id, [])
+                    block_passed = False
                     for _attempt in range(attempts):
                         single = await llm_client.translate_batch(
                             system_prefix=prefix,
@@ -573,11 +581,40 @@ class TranslationEngine:
                         if new_text is None:
                             continue
                         edit_res = await self._store.run(
-                            self.edit_block, job_id, blk.block_id, new_text
+                            self.edit_block,
+                            job_id,
+                            blk.block_id,
+                            new_text,
+                            sync_readiness=False,
                         )
                         if edit_res.gate_report.passed:
+                            block_passed = True
                             break
                         fb_msgs = [f.message for f in edit_res.gate_report.failures]
+                    if block_passed:
+                        fixed_count += 1
+                    await self._store.run(
+                        self._store.append_event,
+                        job_id,
+                        "repair_progress",
+                        {
+                            "current": idx,
+                            "total": total_targets,
+                            "block_id": blk.block_id,
+                            "passed": block_passed,
+                            "fixed": fixed_count,
+                        },
+                    )
+                await self._store.run(
+                    self._store.append_event,
+                    job_id,
+                    "repair_finished",
+                    {
+                        "attempted": total_targets,
+                        "fixed": fixed_count,
+                        "remaining": total_targets - fixed_count,
+                    },
+                )
 
         await self._store.run(self._sync_job_readiness, job_id)
         summary = await self._store.run(self._store.get_job_summary, job_id)

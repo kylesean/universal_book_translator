@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import {
   Activity,
   AlertTriangle,
@@ -9,6 +10,7 @@ import {
   Download,
   Eye,
   FileOutput,
+  Loader2,
   Play,
   PlusCircle,
   RefreshCw,
@@ -48,6 +50,7 @@ import {
   type LayoutVariant,
 } from '@/api/client'
 import {
+  queryKeys,
   useCancelJob,
   useDeleteJob,
   useExportJob,
@@ -101,6 +104,16 @@ function describeEvent(ev: JobEventFrame, isZh: boolean): string {
       ? `块 ${String(p.block_id ?? '')} 已更新（${String(p.status ?? '')}）`
       : `Block ${String(p.block_id ?? '')} updated (${String(p.status ?? '')})`
   }
+  if (ev.kind === 'repair_progress') {
+    return isZh
+      ? `单块修复进度 ${String(p.current ?? 0)}/${String(p.total ?? 0)} · ${String(p.block_id ?? '')}（${p.passed ? '已通过' : '仍需审校'}）`
+      : `Repair ${String(p.current ?? 0)}/${String(p.total ?? 0)} · ${String(p.block_id ?? '')} (${p.passed ? 'passed' : 'needs review'})`
+  }
+  if (ev.kind === 'repair_finished') {
+    return isZh
+      ? `单块重译完成：共尝试 ${String(p.attempted ?? 0)} 块，已修复 ${String(p.fixed ?? 0)} 块，剩余 ${String(p.remaining ?? 0)} 块`
+      : `Auto-repair finished: fixed ${String(p.fixed ?? 0)}/${String(p.attempted ?? 0)}, remaining ${String(p.remaining ?? 0)}`
+  }
   if (ev.kind === 'artifact_exported') {
     return isZh
       ? `已编译成品：${String(p.format ?? '').toUpperCase()} (${String(p.layout ?? '')})`
@@ -130,6 +143,7 @@ export function MissionControl() {
   const isZh = language === 'zh'
   const toast = useToast()
   const navigate = useNavigate()
+  const qc = useQueryClient()
   const { jobId } = useParams<{ jobId: string }>()
 
   const { data: jobs = [], isLoading: jobsLoading, error: jobsError, refetch: refetchJobs } = useJobs()
@@ -153,6 +167,20 @@ export function MissionControl() {
     jobId: '',
     items: [],
   })
+  const [repairProgress, setRepairProgress] = useState<{
+    jobId: string
+    current: number
+    total: number
+    fixed: number
+    blockId: string
+  } | null>(null)
+  const [lastRepairResult, setLastRepairResult] = useState<{
+    jobId: string
+    attempted: number
+    fixed: number
+    remaining: number
+  } | null>(null)
+  const seenRepairFinishSeqRef = useRef<number>(0)
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
   const [layout, setLayout] = useState<LayoutVariant>('single')
   const [allowIssuesByJob, setAllowIssuesByJob] = useState<Record<string, boolean>>({})
@@ -162,6 +190,13 @@ export function MissionControl() {
     setAllowIssuesByJob((prev) => ({ ...prev, [activeJobId]: checked }))
   }
 
+  const jobStatus = summary?.job.status
+  const isRunning = jobStatus === 'running'
+  const activeRepairProgress =
+    repairProgress && repairProgress.jobId === activeJobId ? repairProgress : null
+  const activeRepairResult =
+    lastRepairResult && lastRepairResult.jobId === activeJobId ? lastRepairResult : null
+
   useEffect(() => {
     if (!activeJobId) return
     return subscribeJobEvents(activeJobId, (frame) => {
@@ -170,8 +205,50 @@ export function MissionControl() {
         if (base.some((e) => e.seq === frame.seq)) return prev
         return { jobId: activeJobId, items: [...base.slice(-199), frame] }
       })
+      if (frame.kind === 'repair_progress') {
+        setRepairProgress({
+          jobId: activeJobId,
+          current: Number(frame.payload.current ?? 0),
+          total: Number(frame.payload.total ?? 0),
+          fixed: Number(frame.payload.fixed ?? 0),
+          blockId: String(frame.payload.block_id ?? ''),
+        })
+        void qc.invalidateQueries({ queryKey: queryKeys.job(activeJobId) })
+        void qc.invalidateQueries({ queryKey: queryKeys.issues(activeJobId) })
+      } else if (frame.kind === 'repair_finished') {
+        const attempted = Number(frame.payload.attempted ?? 0)
+        const fixed = Number(frame.payload.fixed ?? 0)
+        const remaining = Number(frame.payload.remaining ?? 0)
+        setRepairProgress(null)
+        setLastRepairResult({ jobId: activeJobId, attempted, fixed, remaining })
+        void qc.invalidateQueries({ queryKey: queryKeys.job(activeJobId) })
+        void qc.invalidateQueries({ queryKey: queryKeys.issues(activeJobId) })
+        void qc.invalidateQueries({ queryKey: queryKeys.jobs })
+        if (frame.seq > seenRepairFinishSeqRef.current) {
+          seenRepairFinishSeqRef.current = frame.seq
+          if (remaining === 0) {
+            toast.push(
+              isZh
+                ? `自动重译完成：全部 ${attempted} 个告警块已通过门禁！`
+                : `Auto-repair complete: all ${attempted} block(s) passed!`,
+              'success'
+            )
+          } else {
+            toast.push(
+              isZh
+                ? `自动重译已完成：已修复 ${fixed} 块，仍有 ${remaining} 块未能自动通过，建议前往审校工作台微调或强制导出`
+                : `Auto-repair finished: fixed ${fixed}, ${remaining} still need manual review`,
+              'info'
+            )
+          }
+        }
+      } else if (frame.kind === 'job_status' || frame.kind === 'work_completed') {
+        void qc.invalidateQueries({ queryKey: queryKeys.job(activeJobId) })
+        void qc.invalidateQueries({ queryKey: queryKeys.issues(activeJobId) })
+        void qc.invalidateQueries({ queryKey: queryKeys.jobs })
+      }
     })
-  }, [activeJobId])
+  }, [activeJobId, jobStatus, isZh, qc, toast])
 
   const events = useMemo(
     () => (eventLog.jobId === activeJobId ? eventLog.items : []),
@@ -445,10 +522,39 @@ export function MissionControl() {
                   <Progress value={executionPct} className="h-2" />
                 </div>
 
+                {isRunning ? (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-500/30 bg-blue-500/5 px-3 py-2.5 text-xs text-blue-800 dark:text-blue-300">
+                    <div className="flex items-start gap-2">
+                      <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin" />
+                      <div>
+                        <p className="font-medium">
+                          {activeRepairProgress
+                            ? isZh
+                              ? `正在逐块单块修复告警块：${activeRepairProgress.current}/${activeRepairProgress.total}（已通过 ${activeRepairProgress.fixed} 块 · 当前 ${activeRepairProgress.blockId}）`
+                              : `Repairing flagged blocks: ${activeRepairProgress.current}/${activeRepairProgress.total} (${activeRepairProgress.fixed} fixed · ${activeRepairProgress.blockId})`
+                            : summary.completed_work_units >= summary.total_work_units &&
+                                summary.total_work_units > 0
+                              ? isZh
+                                ? '正在后台逐块重译告警块并重新校验门禁，请稍候…'
+                                : 'Re-translating flagged blocks individually in the background…'
+                              : isZh
+                                ? `翻译流水线执行中：已完成 ${summary.completed_work_units}/${summary.total_work_units} 个工作单元…`
+                                : `Translation pipeline running: ${summary.completed_work_units}/${summary.total_work_units} work units…`}
+                        </p>
+                        <p className="mt-0.5 opacity-85">
+                          {isZh
+                            ? '运行期间已锁定重复提交，完成后将自动刷新结果并提示。'
+                            : 'Duplicate triggers are locked while running; results will refresh automatically.'}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                ) : null}
+
                 {summary.job.status === 'verifying' ? (
                   <div
                     className={cn(
-                      'mt-3 flex flex-wrap items-start justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs',
+                      'mt-3 flex flex-wrap items-start justify-between gap-3 rounded-lg border px-3 py-2.5 text-xs',
                       summary.open_critical_issues > 0 || summary.open_major_issues > 0
                         ? 'border-amber-500/30 bg-amber-500/5 text-amber-800 dark:text-amber-300'
                         : 'border-emerald-500/30 bg-emerald-500/5 text-emerald-800 dark:text-emerald-300'
@@ -463,57 +569,96 @@ export function MissionControl() {
                       <div>
                         <p className="font-medium">
                           {summary.open_critical_issues > 0 || summary.open_major_issues > 0
-                            ? isZh
-                              ? `翻译已全部执行完毕（${summary.completed_work_units}/${summary.total_work_units} 单元），当前等待审校或导出`
-                              : `Translation finished (${summary.completed_work_units}/${summary.total_work_units} units) — awaiting review or export`
+                            ? activeRepairResult
+                              ? isZh
+                                ? `自动重译已结束：已修复 ${activeRepairResult.fixed}/${activeRepairResult.attempted} 块，仍有 ${summary.needs_review_blocks + summary.pending_blocks} 块需人工审校或强制导出`
+                                : `Auto-repair finished: fixed ${activeRepairResult.fixed}/${activeRepairResult.attempted}, ${summary.needs_review_blocks + summary.pending_blocks} block(s) still require review`
+                              : isZh
+                                ? `翻译已全部执行完毕（${summary.completed_work_units}/${summary.total_work_units} 单元），当前等待审校或导出`
+                                : `Translation finished (${summary.completed_work_units}/${summary.total_work_units} units) — awaiting review or export`
                             : isZh
                               ? '翻译与硬不变量校验全部通过（100%），可直接编译导出成品'
                               : 'All blocks translated and verified (100%) — ready to compile deliverables'}
                         </p>
                         {summary.open_critical_issues > 0 || summary.open_major_issues > 0 ? (
                           <p className="mt-0.5 opacity-90">
-                            {isZh
-                              ? `检出 ${summary.open_critical_issues} 项严重 / ${summary.open_major_issues} 项重要告警${
-                                  summary.pending_blocks > 0
-                                    ? `（含 ${summary.pending_blocks} 个漏译块）`
-                                    : ''
-                                }。可点击右侧「一键重译告警块」自动单块修复，前往审校工作台手动微调，或勾选强制导出。`
-                              : `${summary.open_critical_issues} critical / ${summary.open_major_issues} major finding(s)${
-                                  summary.pending_blocks > 0
-                                    ? ` (${summary.pending_blocks} untranslated)`
-                                    : ''
-                                }. Auto-repair flagged blocks, edit in Review Workbench, or force export below.`}
+                            {activeRepairResult
+                              ? isZh
+                                ? `剩余 ${summary.open_critical_issues} 项严重 / ${summary.open_major_issues} 项重要告警属于模型单块重译仍无法自动通过的硬门禁项，建议直接前往审校工作台微调，或在下方勾选强制导出。`
+                                : `Remaining ${summary.open_critical_issues} critical / ${summary.open_major_issues} major issue(s) could not be resolved automatically. Review manually or force export below.`
+                              : isZh
+                                ? `检出 ${summary.open_critical_issues} 项严重 / ${summary.open_major_issues} 项重要告警${
+                                    summary.pending_blocks > 0
+                                      ? `（含 ${summary.pending_blocks} 个漏译块）`
+                                      : ''
+                                  }。可点击右侧「一键重译告警块」自动单块修复，前往审校工作台手动微调，或勾选强制导出。`
+                                : `${summary.open_critical_issues} critical / ${summary.open_major_issues} major finding(s)${
+                                    summary.pending_blocks > 0
+                                      ? ` (${summary.pending_blocks} untranslated)`
+                                      : ''
+                                  }. Auto-repair flagged blocks, edit in Review Workbench, or force export below.`}
                           </p>
                         ) : null}
                       </div>
                     </div>
                     {summary.needs_review_blocks > 0 || summary.pending_blocks > 0 ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="h-7 shrink-0 border-amber-500/40 bg-background text-xs"
-                        disabled={runMutation.isPending}
-                        onClick={() =>
-                          runMutation.mutate(
-                            { dryRun: false, repairFlagged: true },
-                            {
-                              onSuccess: () =>
-                                toast.push(
-                                  isZh
-                                    ? '已启动单块重译，正在自动修复告警块…'
-                                    : 'Started single-block repair for flagged blocks…',
-                                  'success'
-                                ),
-                              onError: (err) => toast.push(err.message, 'error'),
-                            }
-                          )
-                        }
-                      >
-                        <Sparkles className="size-3.5" />
-                        {isZh
-                          ? `一键重译告警块 (${summary.needs_review_blocks + summary.pending_blocks})`
-                          : `Auto-repair (${summary.needs_review_blocks + summary.pending_blocks})`}
-                      </Button>
+                      <div className="flex shrink-0 flex-wrap items-center gap-2">
+                        {activeRepairResult ? (
+                          <Button size="sm" className="h-7 text-xs" asChild>
+                            <Link to={`/jobs/${encodeURIComponent(summary.job.job_id)}/review`}>
+                              <SplitSquareVertical className="size-3.5" />
+                              {isZh ? '去审校工作台修复' : 'Open Review'}
+                            </Link>
+                          </Button>
+                        ) : null}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 border-amber-500/40 bg-background text-xs"
+                          disabled={runMutation.isPending || isRunning}
+                          onClick={() => {
+                            setLastRepairResult(null)
+                            runMutation.mutate(
+                              { dryRun: false, repairFlagged: true },
+                              {
+                                onSuccess: (res) => {
+                                  if (res.already_running) {
+                                    toast.push(
+                                      isZh ? '重译任务已在运行中，请稍候…' : 'Repair is already running…',
+                                      'info'
+                                    )
+                                  } else {
+                                    toast.push(
+                                      isZh
+                                        ? `已启动单块重译（共 ${summary.needs_review_blocks + summary.pending_blocks} 块），请等待进度完成…`
+                                        : `Started single-block repair (${summary.needs_review_blocks + summary.pending_blocks} blocks)…`,
+                                      'success'
+                                    )
+                                  }
+                                },
+                                onError: (err) => toast.push(err.message, 'error'),
+                              }
+                            )
+                          }}
+                        >
+                          {runMutation.isPending || isRunning ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <Sparkles className="size-3.5" />
+                          )}
+                          {runMutation.isPending || isRunning
+                            ? isZh
+                              ? '重译修复中…'
+                              : 'Repairing…'
+                            : activeRepairResult
+                              ? isZh
+                                ? `再次重译 (${summary.needs_review_blocks + summary.pending_blocks})`
+                                : `Retry (${summary.needs_review_blocks + summary.pending_blocks})`
+                              : isZh
+                                ? `一键重译告警块 (${summary.needs_review_blocks + summary.pending_blocks})`
+                                : `Auto-repair (${summary.needs_review_blocks + summary.pending_blocks})`}
+                        </Button>
+                      </div>
                     ) : null}
                   </div>
                 ) : null}

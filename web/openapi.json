@@ -641,9 +641,7 @@
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  },
+                  "additionalProperties": true,
                   "title": "Response Run Job Api Jobs  Job Id  Run Post"
                 }
               }

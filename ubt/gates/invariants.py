@@ -55,6 +55,9 @@ _AUTHOR_PREFIX_RE = re.compile(
     r"|[A-Z][A-Za-z'\u2019.-]+(?:,[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*(?:[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*){1,3})+)"
     r",?[\s\xa0]+and[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*(?:[\s\xa0]+[A-Z][A-Za-z'\u2019.-]*){1,3}[.,]"
 )
+_ACK_NAMES_RE = re.compile(
+    r"(?i)^(?:we\s+(?:thank|would\s+like\s+to\s+thank|gratefully\s+acknowledge)|acknowledg(?:e)?ments?)\b"
+)
 _MATH_SYMBOL_RE = re.compile(r"[=≥≤∈∑≈→≠∞∇∂∀∃×±λωθαβσ]")
 _PROSE_FUNCTION_WORDS = frozenset(
     {
@@ -113,6 +116,9 @@ def _is_non_prose_or_reference(src: str) -> bool:
     if not text:
         return True
     if _BIB_MARKER_RE.search(text) or _AUTHOR_PREFIX_RE.match(text):
+        return True
+    # Acknowledgments listing many English person names legitimately have low CJK ratio
+    if _ACK_NAMES_RE.match(text) and text.count(",") >= 4:
         return True
 
     # Strip math/code/URLs before inspecting natural-language prose density
@@ -246,7 +252,7 @@ def check_completeness_and_language(
                     evidence={"target_lang": target_lang, "sample": trg[:80]},
                 )
             )
-        elif alpha_chars >= 60:
+        elif alpha_chars >= 60 and not isinstance(block.payload, TablePayload):
             prose_only = _INLINE_CODE_RE.sub(
                 "", _INLINE_MATH_RE.sub("", _DISPLAY_MATH_RE.sub("", trg))
             )

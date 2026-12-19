@@ -725,18 +725,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dry_run: bool = False,
         provider: str | None = None,
         repair_flagged: bool = False,
-    ) -> dict[str, str]:
+    ) -> dict[str, Any]:
         _validate_job_id(job_id)
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        existing = active_tasks.get(job_id)
+        if existing is not None and not existing.done():
+            return {"job_id": job_id, "status": "running", "already_running": True}
+        detail = (
+            "Repairing flagged blocks individually"
+            if repair_flagged
+            else "Running translation worker"
+        )
+        await engine.store.run(engine.store.set_job_status, job_id, "running", detail=detail)
         started = _schedule_job_background(
             job_id,
             dry_run=dry_run,
             provider_name=provider,
             repair_flagged=repair_flagged,
         )
-        return {"job_id": job_id, "status": "queued" if started else "running"}
+        return {
+            "job_id": job_id,
+            "status": "running",
+            "already_running": not started,
+        }
 
     @router.get("/jobs/{job_id}/events")
     async def stream_job_events(

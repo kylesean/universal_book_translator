@@ -305,6 +305,8 @@ export function subscribeJobEvents(
     'work_claimed',
     'work_completed',
     'block_updated',
+    'repair_progress',
+    'repair_finished',
     'artifact_exported',
   ]
   es.onmessage = handle
@@ -382,7 +384,7 @@ export const api = {
     const q = new URLSearchParams({ dry_run: String(dryRun) })
     if (provider?.trim()) q.set('provider', provider.trim())
     if (repairFlagged) q.set('repair_flagged', 'true')
-    return requestJson<{ job_id: string; status: string }>(
+    return requestJson<{ job_id: string; status: string; already_running?: boolean }>(
       `/api/jobs/${encodeURIComponent(jobId)}/run?${q.toString()}`,
       { method: 'POST' }
     )

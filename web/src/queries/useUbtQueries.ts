@@ -1,5 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { api, type ExportFormat, type LayoutVariant, type PdfParserMode } from '@/api/client'
+import {
+  api,
+  type ExportFormat,
+  type JobSummary,
+  type LayoutVariant,
+  type PdfParserMode,
+} from '@/api/client'
 
 export const queryKeys = {
   health: ['health'] as const,
@@ -104,7 +110,7 @@ export function useJobSummary(jobId: string | undefined) {
     queryKey: queryKeys.job(jobId ?? ''),
     queryFn: () => api.getJob(jobId!),
     enabled: Boolean(jobId),
-    refetchInterval: (q) => (q.state.data?.job.status === 'running' ? 2000 : false),
+    refetchInterval: (q) => (q.state.data?.job.status === 'running' ? 1500 : false),
   })
 }
 
@@ -203,6 +209,10 @@ export function useRunJob(jobId: string) {
       return api.runJob(jobId, Boolean(arg.dryRun), arg.provider, Boolean(arg.repairFlagged))
     },
     onSuccess: () => {
+      // Optimistically flip cached job status to 'running' so polling & button locking engage at T=0
+      qc.setQueryData<JobSummary | undefined>(queryKeys.job(jobId), (prev) =>
+        prev ? { ...prev, job: { ...prev.job, status: 'running' } } : prev
+      )
       void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
       void qc.invalidateQueries({ queryKey: queryKeys.jobs })
       void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
