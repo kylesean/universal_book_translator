@@ -1125,6 +1125,7 @@ def run_server(
     host: str | None = None,
     port: int | None = None,
     auth_token: str | None = None,
+    reload: bool = False,
 ) -> None:
     """Start the UBT uvicorn server with Security-by-Default host/token enforcement."""
     cfg = Settings()
@@ -1132,6 +1133,19 @@ def run_server(
     resolved_port = port or cfg.api_port
     resolved_token = auth_token or (cfg.api_token.get_secret_value() if cfg.api_token else None)
     assert_safe_bind(resolved_host, resolved_token)
+    if reload:
+        if auth_token:
+            os.environ["UBT_API_TOKEN"] = auth_token
+        pkg_dir = str(Path(__file__).resolve().parents[1])
+        uvicorn.run(
+            "ubt.api.app:create_app",
+            factory=True,
+            host=resolved_host,
+            port=resolved_port,
+            reload=True,
+            reload_dirs=[pkg_dir],
+        )
+        return
     if auth_token:
         from pydantic import SecretStr
 

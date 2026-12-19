@@ -270,10 +270,13 @@ def serve_command(
     auth_token: Annotated[
         str | None, typer.Option("--auth-token", help="API bearer token.")
     ] = None,
+    reload: Annotated[
+        bool, typer.Option("--reload", help="Auto-reload server when Python files change.")
+    ] = False,
 ) -> None:
     """Start the UBT REST + SSE server and Web Console."""
     try:
-        run_server(host=host, port=port, auth_token=auth_token)
+        run_server(host=host, port=port, auth_token=auth_token, reload=reload)
     except RuntimeError as exc:
         console.print(f"[bold red]Refused to start:[/] {rich_escape(str(exc))}")
         raise typer.Exit(code=1) from exc
