@@ -387,7 +387,22 @@ class TranslationEngine:
                 source_text=blk.source_text,
                 target_text=translated_text,
             )
+        self._sync_job_readiness(job_id)
         return BlockEditResult(block=rec, gate_report=rep)
+
+    def _sync_job_readiness(self, job_id: str) -> None:
+        summary = self._store.get_job_summary(job_id)
+        if summary is None or summary.job.status in {"cancelled", "failed", "completed"}:
+            return
+        if summary.completed_work_units < summary.total_work_units:
+            return
+        detail = (
+            f"{summary.needs_review_blocks} block(s) need review"
+            if summary.needs_review_blocks > 0 or summary.open_critical_issues > 0
+            else "All blocks verified; ready to export"
+        )
+        if summary.job.status != "verifying":
+            self._store.set_job_status(job_id, "verifying", detail=detail)
 
     # --- 3. Built-in Concurrent LLM Worker (Same WorkUnit Protocol!) -------
 
@@ -458,6 +473,7 @@ class TranslationEngine:
                     current_failed = next_failed
 
         await asyncio.gather(*(_worker_loop(i) for i in range(workers)))
+        await self._store.run(self._sync_job_readiness, job_id)
         summary = await self._store.run(self._store.get_job_summary, job_id)
         assert summary is not None
         return summary

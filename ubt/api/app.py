@@ -281,9 +281,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if suffix not in SUPPORTED_SUFFIXES:
             raise HTTPException(status_code=400, detail=f"Unsupported file extension: {suffix!r}")
         safe_stem = _SAFE_FILENAME_RE.sub("_", Path(raw_name).stem).strip("._") or "document"
-        upload_dir = cfg.data_dir / "uploads"
+        upload_dir = cfg.data_dir / "uploads" / uuid.uuid4().hex[:8]
         upload_dir.mkdir(parents=True, exist_ok=True)
-        dest = upload_dir / f"{uuid.uuid4().hex[:8]}_{safe_stem}{suffix}"
+        dest = upload_dir / f"{safe_stem}{suffix}"
         content = await file.read()
         if not content:
             raise HTTPException(status_code=400, detail="Uploaded file is empty")
@@ -473,8 +473,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     # Serve prebuilt Web Console bundle when present (built at package/Docker build time)
     static_dir = Path(__file__).parent / "static"
-    if static_dir.is_dir() and (static_dir / "index.html").is_file():
-        app.mount("/", StaticFiles(directory=str(static_dir), html=True), name="console")
+    index_html = static_dir / "index.html"
+    if static_dir.is_dir() and index_html.is_file():
+        assets_dir = static_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="console-assets")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        async def spa_fallback(full_path: str) -> FileResponse:
+            if full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="API endpoint not found")
+            candidate = (static_dir / full_path).resolve()
+            if full_path and candidate.is_relative_to(static_dir.resolve()) and candidate.is_file():
+                return FileResponse(str(candidate))
+            return FileResponse(str(index_html))
 
     return app
 

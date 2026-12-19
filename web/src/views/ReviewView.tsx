@@ -26,7 +26,18 @@ export function ReviewView() {
 
   const handleSave = (blk: BlockRecord) => {
     const nextText = drafts[blk.block_id] ?? blk.translated_text ?? ''
-    editMutation.mutate({ blockId: blk.block_id, translatedText: nextText })
+    editMutation.mutate(
+      { blockId: blk.block_id, translatedText: nextText },
+      {
+        onSuccess: () => {
+          setDrafts((prev) => {
+            const next = { ...prev }
+            delete next[blk.block_id]
+            return next
+          })
+        },
+      },
+    )
   }
 
   return (

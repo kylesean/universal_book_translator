@@ -101,7 +101,10 @@ export function useEditBlock(jobId: string) {
     mutationFn: ({ blockId, translatedText }: { blockId: string; translatedText: string }) =>
       api.editBlock(jobId, blockId, translatedText),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: ['v2', 'jobs', jobId] })
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
+      void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
+      void qc.invalidateQueries({ queryKey: queryKeys.jobs })
     },
   })
 }
