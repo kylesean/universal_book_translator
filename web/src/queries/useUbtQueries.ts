@@ -8,7 +8,6 @@ import {
 } from '@/api/client'
 
 export const queryKeys = {
-  health: ['health'] as const,
   systemInfo: ['systemInfo'] as const,
   providers: ['providers'] as const,
   jobs: ['jobs'] as const,
@@ -18,15 +17,6 @@ export const queryKeys = {
   glossaries: ['glossaries'] as const,
   tm: (q: string) => ['tm', q] as const,
   doctor: ['doctor'] as const,
-}
-
-export function useHealth() {
-  return useQuery({
-    queryKey: queryKeys.health,
-    queryFn: api.checkHealth,
-    refetchInterval: 10000,
-    retry: false,
-  })
 }
 
 export function useSystemInfo() {

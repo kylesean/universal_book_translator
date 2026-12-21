@@ -44,8 +44,8 @@ repos:
         stages: [pre-push]
 
       - id: console-lint-build
-        name: console lint & build (oxlint + tsc + vite)
-        entry: sh -c 'cd web && bun run lint && bun run build'
+        name: console lint, test & build (oxlint + bun test + tsc + vite)
+        entry: sh -c 'cd web && bun run lint && bun run test && bun run build'
         language: system
         pass_filenames: false
         always_run: true

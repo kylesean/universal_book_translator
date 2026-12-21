@@ -25,13 +25,13 @@ from rich.table import Table
 from ubt import __version__
 from ubt.api.app import collect_doctor_report, run_server
 from ubt.engine import (
-    MockLlmClient,
     OpenAICompatibleClient,
     Settings,
     TranslationEngine,
 )
 from ubt.formats import ExportFormat, LayoutVariant, PdfParserMode
 from ubt.mcp.server import mcp
+from ubt.store import JobSummary
 
 console = Console()
 
@@ -77,6 +77,10 @@ def translate_command(
     pdf_password: Annotated[
         str | None, typer.Option("--pdf-password", help="Password for encrypted PDF.")
     ] = None,
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", help="Named provider from SQLite store (defaults to default)."),
+    ] = None,
 ) -> None:
     """Parse, translate, verify hard invariants, and export a book."""
     settings = Settings()
@@ -95,17 +99,18 @@ def translate_command(
             f"in {summary.total_work_units} work unit(s)."
         )
 
-        client = (
-            MockLlmClient(target_lang=to)
-            if dry_run
-            else OpenAICompatibleClient(
-                model=settings.model,
-                api_base=settings.api_base,
-                api_key=settings.api_key.get_secret_value() if settings.api_key else "",
-                timeout_s=settings.request_timeout_s,
-            )
+        client, max_conc = engine.resolve_llm_client(
+            target_lang=to, dry_run=dry_run, provider_name=provider
         )
-        done = asyncio.run(engine.run_llm_worker(job_id, llm_client=client))
+
+        async def _run() -> JobSummary:
+            try:
+                return await engine.run_llm_worker(job_id, llm_client=client, concurrency=max_conc)
+            finally:
+                if isinstance(client, OpenAICompatibleClient):
+                    await client.aclose()
+
+        done = asyncio.run(_run())
         console.print(
             f"Verified: [green]{done.verified_blocks}/{done.translatable_blocks}[/] | "
             f"Critical: {done.open_critical_issues} | Major: {done.open_major_issues}"

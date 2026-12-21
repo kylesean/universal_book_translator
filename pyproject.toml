@@ -3,17 +3,10 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-# The operator console is a prebuilt Vite bundle copied into ubt/api/static by
-# scripts/build_console_assets.py. It ships inside the ``ubt`` package, so
-# ``packages = ["ubt"]`` already includes it and a `pip install`ed wheel serves
-# the console with no Node.js/pnpm on the end-user machine.
-#
-# There is deliberately NO ``force-include`` for ubt/api/static: it would add
-# every static file to the archive a *second* time (already covered by
-# ``packages``), and hatchling aborts the build with "A second file is being
-# added to the wheel archive at the same path: ubt/api/static/favicon.svg".
-# Run ``scripts/build_console_assets.py`` before packaging; a source tree
-# without a built frontend has nothing to embed.
+# The operator console is a prebuilt Vite bundle (`web/dist`) mapped into
+# `ubt/api/static` at wheel-build time by `hatch_build.py` (when present).
+# A `pip install`ed wheel built from CI/Docker serves the console with no
+# Node.js/Bun on the end-user machine.
 packages = ["ubt"]
 
 # The fetched, digest-pinned font set is a build input, not committed source.
@@ -110,28 +103,11 @@ dev = [
     # Kept in lockstep with the `mcp` extra below on purpose —
     # optional-dependencies cannot reference another extra.
     "mcp>=2.0.0,<3",
-    # Fixture PDFs are written with pypdf (tests/pdf_builders.py) — a
-    # deliberately independent, permissive writer so the extraction tests
-    # are not also testing the extraction engine under test. Runtime pypdf
-    # was retired when pdf_oxide replaced it.
-    "pypdf>=4.0.0",
-    # Runs the local git hooks in `.pre-commit-config.yaml` (lint/format on
-    # commit, types + fast tests on push). This is the gate while remote CI is
-    # held minimal on purpose: CI must repeat a gate that already passes locally,
-    # never be the first place it runs. Extra jobs (Windows/macOS matrix, the
-    # `pdf` extra, nightly real-model runs) are added one at a time, and only
-    # once each can stay green — a job that is red by design teaches everyone to
-    # ignore the gate.
     "pre-commit>=4.0.0",
 ]
 # Agent entry point: MCP stdio server (Cursor/Codex call ubt_* tools).
 mcp = [
     "mcp>=2.0.0,<3",
-]
-[dependency-groups]
-dev = [
-    "pytest-xdist>=3.8.0",
-    "types-psutil>=7.2.2.20260906",
 ]
 
 [tool.ruff]
@@ -161,13 +137,6 @@ indent-style = "space"
 [tool.mypy]
 python_version = "3.12"
 strict = true
-# ``tests/pdf_builders.py`` is imported as a top-level module (``from
-# pdf_builders import ...``), which is how pytest resolves it: ``tests/`` is on
-# sys.path via rootdir conftest discovery. Without this entry mypy sees the same
-# file under two module names (``pdf_builders`` and ``tests.pdf_builders``) and
-# refuses to check anything at all. This is the declared, single spelling of the
-# test-helper import path.
-mypy_path = "tests"
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
 check_untyped_defs = true
@@ -195,14 +164,9 @@ module = "defusedxml.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-# Optional extras absent from the default `uv sync --extra dev` environment.
+# Third-party packages without complete py.typed stubs.
 module = [
-    "fontTools.*",
-    "uharfbuzz.*",
     "lxml.*",
-    "pymupdf.*",
-    "fitz.*",
-    "bidi.*",
     "sqlite_vec.*",
 ]
 ignore_missing_imports = true
@@ -248,8 +212,4 @@ filterwarnings = [
     "ignore::DeprecationWarning:starlette.testclient.*",
     "ignore::DeprecationWarning:anyio._lazyimport.*",
     "ignore::starlette.exceptions.StarletteDeprecationWarning",
-    # jieba 0.42.1 imports ``pkg_resources`` at module load; the warning is in
-    # its vendored ``_compat``, not our code. Narrow to that module so a
-    # deprecation anywhere in our own tokenizer usage still surfaces.
-    "ignore:pkg_resources is deprecated as an API:UserWarning:jieba.*",
 ]

@@ -2,14 +2,14 @@
 
 from ubt.core.exceptions import (
     DocumentParseError,
-    OptionalDependencyError,
     UBTError,
     UnsupportedDocumentFormatError,
 )
+from ubt.core.pages import parse_pages_spec
 
 __all__ = [
     "DocumentParseError",
-    "OptionalDependencyError",
     "UBTError",
     "UnsupportedDocumentFormatError",
+    "parse_pages_spec",
 ]

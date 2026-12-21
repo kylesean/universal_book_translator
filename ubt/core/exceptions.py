@@ -35,13 +35,8 @@ class UnsupportedDocumentFormatError(DocumentParseError):
     """Raised when an input or export format is not supported."""
 
 
-class OptionalDependencyError(UBTError):
-    """Raised when an optional extra (such as ``[scan]``) is required but not installed."""
-
-
 __all__ = [
     "DocumentParseError",
-    "OptionalDependencyError",
     "UBTError",
     "UnsupportedDocumentFormatError",
 ]

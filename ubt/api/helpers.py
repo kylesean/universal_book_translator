@@ -7,6 +7,7 @@ import io
 import json
 import tempfile
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -14,38 +15,21 @@ from urllib.parse import urlparse
 import httpx
 from defusedxml import ElementTree as SafeET
 
+from ubt.core.pages import parse_pages_spec
 from ubt.core.text_decode import decode_markup
 from ubt.core.xml_safety import strip_doctype_declarations
 from ubt.formats import parse_document
 from ubt.ir import BlobStore
 
-_MAX_PAGE_SPEC_COUNT = 10_000
-_MAX_PAGE_NUMBER = 100_000
-
-
-def parse_pages_spec(spec: str | None) -> set[int] | None:
-    """Parse a 1-based page specification like ``'1-5, 8, 12-14'`` with DoS bounds."""
-    if not spec or not spec.strip():
-        return None
-    out: set[int] = set()
-    for part in spec.split(","):
-        token = part.strip()
-        if not token:
-            continue
-        if "-" in token:
-            lo_s, hi_s = token.split("-", 1)
-            lo, hi = int(lo_s.strip()), int(hi_s.strip())
-            if lo < 1 or hi < lo or hi > _MAX_PAGE_NUMBER or (hi - lo + 1) > _MAX_PAGE_SPEC_COUNT:
-                raise ValueError(f"Invalid or oversized page range: {token!r}")
-            out.update(range(lo, hi + 1))
-        else:
-            val = int(token)
-            if val < 1 or val > _MAX_PAGE_NUMBER:
-                raise ValueError(f"Invalid page number: {token!r}")
-            out.add(val)
-        if len(out) > _MAX_PAGE_SPEC_COUNT:
-            raise ValueError(f"Page specification exceeds {_MAX_PAGE_SPEC_COUNT} pages cap")
-    return out
+__all__ = [
+    "assess_document_file",
+    "parse_glossary_import",
+    "parse_pages_spec",
+    "parse_tm_import",
+    "probe_provider_connectivity",
+    "render_pdf_page_png",
+    "validate_provider_url",
+]
 
 
 def validate_provider_url(api_base: str) -> str:
@@ -230,16 +214,37 @@ def assess_document_file(
     }
 
 
-def render_pdf_page_png(pdf_path: Path, page_num: int, *, dpi: int = 144) -> bytes:
-    """Render a 1-based page from ``pdf_path`` into PNG bytes via PyMuPDF."""
+@lru_cache(maxsize=64)
+def _render_pdf_page_png_cached(
+    resolved_path: str,
+    mtime_ns: int,
+    size_bytes: int,
+    page_num: int,
+    clamped_dpi: int,
+) -> bytes:
+    del mtime_ns, size_bytes
     import pymupdf
 
-    with pymupdf.open(str(pdf_path)) as doc:
+    with pymupdf.open(resolved_path) as doc:
         if page_num < 1 or page_num > len(doc):
             raise IndexError(f"Page {page_num} out of range (1..{len(doc)})")
         page = doc[page_num - 1]
-        pix = page.get_pixmap(dpi=max(72, min(dpi, 200)), alpha=False)
+        pix = page.get_pixmap(dpi=clamped_dpi, alpha=False)
         return bytes(pix.tobytes("png"))
+
+
+def render_pdf_page_png(pdf_path: Path, page_num: int, *, dpi: int = 144) -> bytes:
+    """Render a 1-based page from ``pdf_path`` into PNG bytes via PyMuPDF (LRU cached)."""
+    resolved = Path(pdf_path).resolve()
+    stat = resolved.stat()
+    clamped_dpi = max(72, min(dpi, 200))
+    return _render_pdf_page_png_cached(
+        str(resolved),
+        stat.st_mtime_ns,
+        stat.st_size,
+        page_num,
+        clamped_dpi,
+    )
 
 
 async def probe_provider_connectivity(

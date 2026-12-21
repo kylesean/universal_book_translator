@@ -300,51 +300,6 @@ INLINE_VALUE_OVERRIDES: dict[str, str] = {
     "vartheta": "theta.alt",
 }
 
-#: Commands the inline converter handles with a dedicated pre-pass rather than
-#: a symbol-table entry. Kept beside the table so the renderable set is derived
-#: from one place; each name mirrors a regex in ``math_transpiler``.
-SPECIAL_LATEX_COMMANDS: frozenset[str] = frozenset(
-    {
-        # font styles -> bb()/frak()/cal()
-        "mathbb",
-        "mathfrak",
-        "mathcal",
-        # bold/italic styles -> bold()/italic(). ``math_transpiler._FONT_FN``
-        # converts these, but the gate's vocabulary had drifted and flagged a
-        # faithful ``\mathbf{z}_R`` as "hallucinated and unrenderable".
-        "mathbf",
-        "boldsymbol",
-        "bm",
-        "mathit",
-        # upright strings
-        "text",
-        "mathrm",
-        # math accents
-        "hat",
-        "tilde",
-        "vec",
-        "bar",
-        "overline",
-        "dot",
-        "ddot",
-        # explicit spacing
-        "quad",
-        "qquad",
-        "enspace",
-        "thinspace",
-        "thickspace",
-        "medspace",
-        "negthinspace",
-        # delimiter sizing modifiers and auto-sizing delimiters
-        "big",
-        "Big",
-        "bigg",
-        "Bigg",
-        "left",
-        "right",
-    }
-)
-
 
 #: N-ary operators, integral variants and accent-adjacent glyphs that LaTeX code
 #: reaches for constantly and that the tables above did not cover. Left out,
@@ -407,8 +362,3 @@ INLINE_SYMBOLS: dict[str, str] = _merged(
     _INLINE_ONLY,
     _NARY_AND_SCRIPT_SYMBOLS,
 )
-
-#: Every LaTeX command the Typst math transpiler recognises. The QE gate
-#: (``ubt.core.validators.math_guard.RENDERABLE_LATEX_COMMANDS``) imports this,
-#: so the gate and the renderer cannot disagree about what compiles.
-INLINE_RENDERABLE_COMMANDS: frozenset[str] = frozenset(INLINE_SYMBOLS) | SPECIAL_LATEX_COMMANDS

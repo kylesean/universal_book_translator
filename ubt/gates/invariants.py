@@ -22,6 +22,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from collections.abc import Sequence
+from functools import lru_cache
 from pathlib import Path
 
 from ubt.formats.protocol import parse_gfm_table
@@ -386,6 +387,11 @@ def check_table_structure(block: Block, translated_text: str) -> list[GateFindin
     return findings
 
 
+@lru_cache(maxsize=512)
+def _compiled_glossary_pattern(term: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<!\w){re.escape(term)}(?!\w)", re.IGNORECASE)
+
+
 def check_glossary_enforcement(
     block: Block,
     translated_text: str,
@@ -396,10 +402,12 @@ def check_glossary_enforcement(
     trg_lower = translated_text.lower()
     findings: list[GateFinding] = []
     for term in glossary:
-        if not term.strict or not term.source_term.strip() or not term.target_term.strip():
+        src_clean = term.source_term.strip()
+        trg_clean = term.target_term.strip()
+        if not term.strict or not src_clean or not trg_clean:
             continue
-        pat = re.compile(rf"(?<!\w){re.escape(term.source_term.strip())}(?!\w)", re.IGNORECASE)
-        if pat.search(src_lower) and term.target_term.strip().lower() not in trg_lower:
+        pat = _compiled_glossary_pattern(src_clean)
+        if pat.search(src_lower) and trg_clean.lower() not in trg_lower:
             findings.append(
                 GateFinding(
                     gate="glossary_enforcement",

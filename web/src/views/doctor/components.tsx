@@ -150,25 +150,3 @@ export function DoctorMetric({
     </div>
   )
 }
-
-export function DoctorField({
-  label,
-  hint,
-  children,
-  className,
-}: {
-  label: React.ReactNode
-  hint?: React.ReactNode
-  children: React.ReactNode
-  className?: string
-}) {
-  return (
-    <div className={cn('space-y-1.5', className)}>
-      <div className="text-xs font-medium text-foreground">{label}</div>
-      {children}
-      {hint ? (
-        <p className="text-xs leading-relaxed text-muted-foreground">{hint}</p>
-      ) : null}
-    </div>
-  )
-}

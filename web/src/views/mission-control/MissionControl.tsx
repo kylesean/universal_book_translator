@@ -46,7 +46,6 @@ import {
   type ArtifactRecord,
   type ExportFormat,
   type JobEventFrame,
-  type JobStatus,
   type LayoutVariant,
 } from '@/api/client'
 import {
@@ -66,77 +65,14 @@ import {
   isPreviewableArtifact,
 } from '@/views/quality-gate/artifactHelpers'
 import { PreviewDrawer } from '@/views/quality-gate/PreviewDrawer'
+import {
+  classifyEventLevel,
+  describeEvent,
+  statusBadgeTone,
+  type LogLevel,
+} from './eventHelpers'
 
 type QueueFilter = 'ALL' | 'ACTIVE' | 'COMPLETED' | 'FAILED'
-type LogLevel = 'ALL' | 'INFO' | 'WARN' | 'ERROR'
-
-function classifyEventLevel(ev: JobEventFrame): Exclude<LogLevel, 'ALL'> {
-  const txt = `${ev.kind} ${JSON.stringify(ev.payload)}`.toLowerCase()
-  if (txt.includes('failed') || txt.includes('error') || txt.includes('critical')) return 'ERROR'
-  if (txt.includes('needs_review') || txt.includes('warn') || txt.includes('cancelled')) return 'WARN'
-  return 'INFO'
-}
-
-function describeEvent(ev: JobEventFrame, isZh: boolean): string {
-  const p = ev.payload
-  if (ev.kind === 'job_status') {
-    const st = String(p.status ?? '')
-    const detail = p.detail ? ` — ${String(p.detail)}` : ''
-    return isZh ? `任务状态变更：${st}${detail}` : `Job status -> ${st}${detail}`
-  }
-  if (ev.kind === 'work_planned') {
-    return isZh
-      ? `规划完成：共 ${String(p.work_units ?? 0)} 个工作单元`
-      : `Planned ${String(p.work_units ?? 0)} work unit(s)`
-  }
-  if (ev.kind === 'work_claimed') {
-    return isZh
-      ? `Worker「${String(p.worker_id ?? '')}」领取单元 ${String(p.work_unit_id ?? '')}`
-      : `Worker ${String(p.worker_id ?? '')} claimed ${String(p.work_unit_id ?? '')}`
-  }
-  if (ev.kind === 'work_completed') {
-    return isZh
-      ? `完成单元 ${String(p.work_unit_id ?? '')}（${String(p.status ?? '')}）`
-      : `Completed ${String(p.work_unit_id ?? '')} (${String(p.status ?? '')})`
-  }
-  if (ev.kind === 'block_updated') {
-    return isZh
-      ? `块 ${String(p.block_id ?? '')} 已更新（${String(p.status ?? '')}）`
-      : `Block ${String(p.block_id ?? '')} updated (${String(p.status ?? '')})`
-  }
-  if (ev.kind === 'repair_progress') {
-    return isZh
-      ? `单块修复进度 ${String(p.current ?? 0)}/${String(p.total ?? 0)} · ${String(p.block_id ?? '')}（${p.passed ? '已通过' : '仍需审校'}）`
-      : `Repair ${String(p.current ?? 0)}/${String(p.total ?? 0)} · ${String(p.block_id ?? '')} (${p.passed ? 'passed' : 'needs review'})`
-  }
-  if (ev.kind === 'repair_finished') {
-    return isZh
-      ? `单块重译完成：共尝试 ${String(p.attempted ?? 0)} 块，已修复 ${String(p.fixed ?? 0)} 块，剩余 ${String(p.remaining ?? 0)} 块`
-      : `Auto-repair finished: fixed ${String(p.fixed ?? 0)}/${String(p.attempted ?? 0)}, remaining ${String(p.remaining ?? 0)}`
-  }
-  if (ev.kind === 'artifact_exported') {
-    return isZh
-      ? `已编译成品：${String(p.format ?? '').toUpperCase()} (${String(p.layout ?? '')})`
-      : `Exported ${String(p.format ?? '').toUpperCase()} (${String(p.layout ?? '')})`
-  }
-  return JSON.stringify(p)
-}
-
-function statusBadgeTone(status: JobStatus): string {
-  switch (status) {
-    case 'completed':
-      return 'border-emerald-600/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-    case 'running':
-      return 'border-blue-600/25 bg-blue-500/10 text-blue-700 dark:text-blue-400'
-    case 'verifying':
-      return 'border-amber-600/25 bg-amber-500/10 text-amber-700 dark:text-amber-400'
-    case 'failed':
-    case 'cancelled':
-      return 'border-destructive/25 bg-destructive/10 text-destructive'
-    default:
-      return 'border-border bg-secondary text-foreground'
-  }
-}
 
 export function MissionControl() {
   const { t, language } = useI18n()

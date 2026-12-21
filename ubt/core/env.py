@@ -1,9 +1,7 @@
-"""Host-environment probes and the environment handed to child processes.
+"""Subprocess environment sanitizer for UBT external binary invocations.
 
-Lives in ``core`` (not the adapters) so callers such as the advisor can probe without
-importing a PDF adapter — ``docling_adapter`` pulled in the whole Docling/torch
-import graph just to answer "is there a GPU". The probe itself is pure torch and
-must stay import-cheap, which is also why :func:`subprocess_env` is stdlib-only.
+Lives in ``core`` (leaf layer, stdlib-only) so any renderer or tool runner can
+strip parent credentials before spawning third-party binaries such as ``typst``.
 """
 
 from __future__ import annotations

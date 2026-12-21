@@ -10,17 +10,25 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import logging
+import re
 import shutil
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
 from ubt.engine.config import Settings
-from ubt.engine.llm import LlmClient, build_cacheable_system_prefix
+from ubt.engine.llm import (
+    LlmClient,
+    MockLlmClient,
+    OpenAICompatibleClient,
+    build_cacheable_system_prefix,
+)
 from ubt.formats import (
     EXPORT_FORMAT_SUFFIX,
     ExportFormat,
@@ -63,6 +71,14 @@ class WorkBlockItem(BaseModel):
     source_text: str
 
 
+class TmHint(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    source_text: str
+    target_text: str
+    similarity: float
+
+
 class ClaimedWorkPackage(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -75,6 +91,8 @@ class ClaimedWorkPackage(BaseModel):
     context_before: tuple[str, ...] = ()
     blocks: tuple[WorkBlockItem, ...] = ()
     glossary: tuple[GlossaryTerm, ...] = ()
+    tm_hints: tuple[TmHint, ...] = ()
+    attempt: int = 1
 
 
 class SubmitWorkResult(BaseModel):
@@ -92,6 +110,14 @@ class BlockEditResult(BaseModel):
 
     block: BlockRecord
     gate_report: BlockGateReport
+
+
+class GlossaryCandidate(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    term: str
+    occurrences: int
+    sample_block_id: str
 
 
 class ExportResult(BaseModel):
@@ -124,6 +150,47 @@ class TranslationEngine:
 
     def blob_store(self, job_id: str) -> BlobStore:
         return BlobStore(self._settings.blobs_dir(job_id))
+
+    def resolve_llm_client(
+        self,
+        *,
+        target_lang: str,
+        dry_run: bool = False,
+        provider_name: str | None = None,
+    ) -> tuple[LlmClient, int | None]:
+        """Resolve canonical LLM client across Web API, CLI, and MCP.
+
+        Checks the named provider (or default provider) persisted in SQLite first,
+        falling back to ``Settings`` environment configuration.
+        """
+        if dry_run:
+            return MockLlmClient(target_lang=target_lang), None
+        prov = (
+            self._store.get_provider(provider_name)
+            if provider_name
+            else self._store.get_default_provider()
+        )
+        if prov is not None:
+            return (
+                OpenAICompatibleClient(
+                    model=prov.model,
+                    api_base=prov.api_base,
+                    api_key=prov.api_key,
+                    timeout_s=prov.timeout_s,
+                ),
+                prov.max_concurrency,
+            )
+        return (
+            OpenAICompatibleClient(
+                model=self._settings.model,
+                api_base=self._settings.api_base,
+                api_key=(
+                    self._settings.api_key.get_secret_value() if self._settings.api_key else ""
+                ),
+                timeout_s=self._settings.request_timeout_s,
+            ),
+            None,
+        )
 
     def delete_job(self, job_id: str) -> bool:
         """Delete job metadata from SQLite and purge its on-disk directory."""
@@ -187,22 +254,24 @@ class TranslationEngine:
             config={"pdf_parser": parser_mode},
         )
 
-        # Prefill exact TM matches so already-translated blocks cost 0 tokens.
+        # Prefill exact TM matches in bulk + single atomic transaction (0 tokens).
         source_lang = doc.source_lang or "auto"
-        prefilled_ids: set[str] = set()
-        for blk in doc.translatable_blocks:
-            hit = self._store.lookup_tm_exact(
-                source_lang=source_lang,
-                target_lang=target_lang,
-                source_text=blk.source_text,
-            )
+        translatable = doc.translatable_blocks
+        tm_by_hash = self._store.lookup_tm_exact_many(
+            source_lang=source_lang,
+            target_lang=target_lang,
+            source_texts=[blk.source_text for blk in translatable],
+        )
+        prefill_map: dict[str, str] = {}
+        for blk in translatable:
+            sh = hashlib.sha256(blk.source_text.strip().encode("utf-8")).hexdigest()
+            hit = tm_by_hash.get(sh)
             if hit is not None:
-                self._store.update_block_translation(
-                    jid, blk.block_id, hit.target_text, status="verified"
-                )
-                prefilled_ids.add(blk.block_id)
+                prefill_map[blk.block_id] = hit.target_text
+        if prefill_map:
+            self._store.prefill_block_translations_atomic(jid, prefill_map, status="verified")
 
-        pending_blocks = [b for b in doc.translatable_blocks if b.block_id not in prefilled_ids]
+        pending_blocks = [b for b in translatable if b.block_id not in prefill_map]
         max_chars = work_unit_max_chars or self._settings.work_unit_max_chars
         units = _plan_work_units(jid, pending_blocks, max_chars=max_chars)
         self._store.save_work_units(jid, units)
@@ -223,10 +292,10 @@ class TranslationEngine:
         """Claim pending work units with cacheable prefix, context, and matched glossary."""
         job = self._store.get_job(job_id)
         doc = self._store.get_document(job_id)
-        if job is None or doc is None:
+        block_by_id = self._store.get_document_block_map(job_id)
+        if job is None or doc is None or block_by_id is None:
             raise KeyError(f"Job not found: {job_id}")
 
-        block_by_id = {b.block_id: b for b in doc.blocks}
         glossary = self._store.list_glossary_terms(scope=job_id)
         system_prefix = build_cacheable_system_prefix(
             title=job.title,
@@ -235,6 +304,7 @@ class TranslationEngine:
             glossary=glossary,
         )
         tmap = self._store.get_translations_map(job_id)
+        source_lang = job.source_lang or "auto"
         claimed = self._store.claim_work_units(
             job_id, worker_id=worker_id, limit=limit, lease_seconds=lease_seconds
         )
@@ -249,6 +319,30 @@ class TranslationEngine:
                 for b in doc.blocks[max(0, first_order - 2) : first_order]
                 if b.source_text.strip()
             ]
+            # Collect up to 3 high-similarity fuzzy TM reference pairs for this unit
+            seen_hints: set[str] = set()
+            tm_hints: list[TmHint] = []
+            for blk in wu_blocks:
+                if len(tm_hints) >= 3 or len(blk.source_text.strip()) < 20:
+                    break
+                for entry, sim in self._store.lookup_tm_fuzzy(
+                    source_lang=source_lang,
+                    target_lang=job.target_lang,
+                    source_text=blk.source_text,
+                    limit=2,
+                    min_similarity=0.78,
+                ):
+                    if entry.source_hash not in seen_hints:
+                        seen_hints.add(entry.source_hash)
+                        tm_hints.append(
+                            TmHint(
+                                source_text=entry.source_text,
+                                target_text=entry.target_text,
+                                similarity=sim,
+                            )
+                        )
+                    if len(tm_hints) >= 3:
+                        break
             items = tuple(
                 WorkBlockItem(
                     block_id=b.block_id,
@@ -269,6 +363,8 @@ class TranslationEngine:
                     context_before=tuple(preceding),
                     blocks=items,
                     glossary=tuple(glossary),
+                    tm_hints=tuple(tm_hints),
+                    attempt=wu.attempt,
                 )
             )
         return packages
@@ -281,21 +377,23 @@ class TranslationEngine:
         claim_token: str,
         translations: dict[str, str],
     ) -> SubmitWorkResult:
-        """Idempotently persist submitted translations, run hard-invariant gates, and close lease."""
+        """Atomically persist submitted translations, run hard-invariant gates, and close lease."""
         job = self._store.get_job(job_id)
-        doc = self._store.get_document(job_id)
-        if job is None or doc is None:
+        block_by_id = self._store.get_document_block_map(job_id)
+        if job is None or block_by_id is None:
             raise KeyError(f"Job not found: {job_id}")
 
-        block_by_id = {b.block_id: b for b in doc.blocks}
         glossary = self._store.list_glossary_terms(scope=job_id)
         source_lang = job.source_lang or "auto"
 
-        # Validate lease ownership strictly BEFORE mutating any blocks, gates, or TM
+        # Validate lease ownership strictly BEFORE running gates or mutating state
         wu = self._store.verify_work_unit_lease(job_id, work_unit_id, claim_token)
 
         accepted: list[str] = []
         failed: dict[str, list[GateFinding]] = {}
+        block_updates: list[tuple[str, str, BlockState]] = []
+        gate_updates: dict[str, list[GateResultRecord]] = {}
+        tm_updates: list[tuple[str, str, str, str]] = []
 
         for bid in wu.block_ids:
             blk = block_by_id.get(bid)
@@ -311,31 +409,27 @@ class TranslationEngine:
                     block_id=bid,
                 )
                 failed[bid] = [missing_finding]
-                self._store.replace_block_gate_results(
-                    job_id,
-                    bid,
-                    [
-                        GateResultRecord(
-                            job_id=job_id,
-                            block_id=bid,
-                            revision=0,
-                            gate=missing_finding.gate,
-                            severity=missing_finding.severity,
-                            passed=False,
-                            message=missing_finding.message,
-                        )
-                    ],
-                )
+                gate_updates[bid] = [
+                    GateResultRecord(
+                        job_id=job_id,
+                        block_id=bid,
+                        revision=0,
+                        gate=missing_finding.gate,
+                        severity=missing_finding.severity,
+                        passed=False,
+                        message=missing_finding.message,
+                    )
+                ]
                 continue
 
             rep = verify_block(blk, trg, target_lang=job.target_lang, glossary=glossary)
             new_status: BlockState = "verified" if rep.passed else "needs_review"
-            rec = self._store.update_block_translation(job_id, bid, trg, status=new_status)
-            gate_records = [
+            block_updates.append((bid, trg, new_status))
+            gate_updates[bid] = [
                 GateResultRecord(
                     job_id=job_id,
                     block_id=bid,
-                    revision=rec.revision,
+                    revision=0,
                     gate=f.gate,
                     severity=f.severity,
                     passed=f.passed,
@@ -344,21 +438,21 @@ class TranslationEngine:
                 )
                 for f in rep.findings
             ]
-            self._store.replace_block_gate_results(job_id, bid, gate_records)
             if rep.passed:
                 accepted.append(bid)
-                self._store.put_tm_entry(
-                    source_lang=source_lang,
-                    target_lang=job.target_lang,
-                    source_text=blk.source_text,
-                    target_text=trg,
-                )
+                tm_updates.append((source_lang, job.target_lang, blk.source_text, trg))
             else:
                 failed[bid] = list(rep.failures)
 
         wu_status: WorkUnitState = "verified" if not failed else "submitted"
-        updated_wu = self._store.complete_work_unit(
-            job_id, work_unit_id, claim_token, status=wu_status
+        updated_wu = self._store.submit_work_unit_atomic(
+            job_id=job_id,
+            work_unit_id=work_unit_id,
+            claim_token=claim_token,
+            block_updates=block_updates,
+            gate_updates=gate_updates,
+            tm_updates=tm_updates,
+            work_unit_status=wu_status,
         )
         return SubmitWorkResult(
             job_id=job_id,
@@ -378,10 +472,10 @@ class TranslationEngine:
     ) -> BlockEditResult:
         """Directly update a block translation (Review Workbench / MCP) and re-verify gates."""
         job = self._store.get_job(job_id)
-        doc = self._store.get_document(job_id)
-        if job is None or doc is None:
+        block_by_id = self._store.get_document_block_map(job_id)
+        if job is None or block_by_id is None:
             raise KeyError(f"Job not found: {job_id}")
-        blk = next((b for b in doc.blocks if b.block_id == block_id), None)
+        blk = block_by_id.get(block_id)
         if blk is None:
             raise KeyError(f"Block {block_id!r} not found in job {job_id!r}")
 
@@ -447,10 +541,12 @@ class TranslationEngine:
         repair_cap = (
             self._settings.max_repair_rounds if max_repair_rounds is None else max_repair_rounds
         )
+        stop_event = asyncio.Event()
+        fatal_error: list[Exception] = []
 
         async def _worker_loop(worker_idx: int) -> None:
             worker_name = f"llm-worker-{worker_idx}"
-            while True:
+            while not stop_event.is_set():
                 job = await self._store.run(self._store.get_job, job_id)
                 if job is None or job.status == "cancelled":
                     return
@@ -461,24 +557,59 @@ class TranslationEngine:
                     return
                 pkg = pkgs[0]
                 pairs = [(b.block_id, b.source_text) for b in pkg.blocks]
-                translations = await llm_client.translate_batch(
-                    system_prefix=pkg.system_prefix,
-                    blocks=pairs,
-                    context_before=pkg.context_before,
-                )
-                result = await self._store.run(
-                    self.submit_work,
-                    job_id,
-                    work_unit_id=pkg.work_unit_id,
-                    claim_token=pkg.claim_token,
-                    translations=translations,
-                )
+                ctx_before = list(pkg.context_before)
+                if pkg.tm_hints:
+                    hint_lines = [
+                        f"[TM reference ({h.similarity:.0%})] {h.source_text} => {h.target_text}"
+                        for h in pkg.tm_hints
+                    ]
+                    ctx_before = [*hint_lines, *ctx_before]
+
+                try:
+                    translations = await llm_client.translate_batch(
+                        system_prefix=pkg.system_prefix,
+                        blocks=pairs,
+                        context_before=ctx_before,
+                    )
+                    result = await self._store.run(
+                        self.submit_work,
+                        job_id,
+                        work_unit_id=pkg.work_unit_id,
+                        claim_token=pkg.claim_token,
+                        translations=translations,
+                    )
+                except Exception as exc:  # noqa: BLE001 - isolate unit error and release lease cleanly
+                    is_auth_err = (
+                        isinstance(exc, httpx.HTTPStatusError)
+                        and exc.response is not None
+                        and exc.response.status_code in {401, 403}
+                    )
+                    await self._store.run(
+                        self._store.release_work_unit_lease,
+                        job_id,
+                        pkg.work_unit_id,
+                        pkg.claim_token,
+                        mark_failed=(not is_auth_err and pkg.attempt >= 3),
+                        error=str(exc),
+                    )
+                    logger.warning(
+                        "Worker %s failed on %s (attempt %d): %s",
+                        worker_name,
+                        pkg.work_unit_id,
+                        pkg.attempt,
+                        exc,
+                    )
+                    if is_auth_err:
+                        fatal_error.append(exc)
+                        stop_event.set()
+                        return
+                    continue
 
                 # Targeted repair rounds for blocks that tripped hard-invariant gates
                 src_by_id = {b.block_id: b.source_text for b in pkg.blocks}
                 current_failed = result.failed_blocks
                 for _round in range(repair_cap):
-                    if not current_failed:
+                    if not current_failed or stop_event.is_set():
                         break
                     retry_pairs = [
                         (b.block_id, b.source_text)
@@ -488,24 +619,32 @@ class TranslationEngine:
                     feedback = {
                         bid: [f.message for f in flist] for bid, flist in current_failed.items()
                     }
-                    repaired = await llm_client.translate_batch(
-                        system_prefix=pkg.system_prefix,
-                        blocks=retry_pairs,
-                        context_before=pkg.context_before,
-                        repair_feedback=feedback,
-                    )
+                    try:
+                        repaired = await llm_client.translate_batch(
+                            system_prefix=pkg.system_prefix,
+                            blocks=retry_pairs,
+                            context_before=ctx_before,
+                            repair_feedback=feedback,
+                        )
+                    except Exception as exc:  # noqa: BLE001 - fall back to single-block rescue later
+                        logger.warning("Repair batch failed on %s: %s", pkg.work_unit_id, exc)
+                        break
                     next_failed: dict[str, list[GateFinding]] = {}
                     for bid, orig_findings in current_failed.items():
                         new_text = repaired.get(bid)
                         if new_text is None and bid in src_by_id:
                             # Single-block fallback prevents batch ID-shift drops
-                            single = await llm_client.translate_batch(
-                                system_prefix=pkg.system_prefix,
-                                blocks=[(bid, src_by_id[bid])],
-                                context_before=pkg.context_before,
-                                repair_feedback={bid: [f.message for f in orig_findings]},
-                            )
-                            new_text = single.get(bid)
+                            try:
+                                single = await llm_client.translate_batch(
+                                    system_prefix=pkg.system_prefix,
+                                    blocks=[(bid, src_by_id[bid])],
+                                    context_before=ctx_before,
+                                    repair_feedback={bid: [f.message for f in orig_findings]},
+                                )
+                                new_text = single.get(bid)
+                            except Exception as exc:  # noqa: BLE001 - handled by rescue pass
+                                logger.warning("Single-block fallback failed on %s: %s", bid, exc)
+                                new_text = None
                         if new_text is None:
                             next_failed[bid] = list(orig_findings)
                             continue
@@ -517,6 +656,8 @@ class TranslationEngine:
                     current_failed = next_failed
 
         await asyncio.gather(*(_worker_loop(i) for i in range(workers)))
+        if fatal_error:
+            raise fatal_error[0]
 
         # Rescue any remaining pending translatable blocks (e.g. dropped during a prior batch),
         # and when repair_flagged=True also re-translate needs_review blocks individually so
@@ -563,48 +704,66 @@ class TranslationEngine:
                         issues_by_block.setdefault(iss.block_id, []).append(iss.message)
 
                 attempts = max(1, repair_cap)
-                fixed_count = 0
                 total_targets = len(rescue_targets)
-                for idx, blk in enumerate(rescue_targets, start=1):
-                    current_job = await self._store.run(self._store.get_job, job_id)
-                    if current_job is None or current_job.status == "cancelled":
-                        break
-                    fb_msgs = issues_by_block.get(blk.block_id, [])
-                    block_passed = False
-                    for _attempt in range(attempts):
-                        single = await llm_client.translate_batch(
-                            system_prefix=prefix,
-                            blocks=[(blk.block_id, blk.source_text)],
-                            repair_feedback={blk.block_id: fb_msgs} if fb_msgs else None,
-                        )
-                        new_text = single.get(blk.block_id)
-                        if new_text is None:
-                            continue
-                        edit_res = await self._store.run(
-                            self.edit_block,
+                sem = asyncio.Semaphore(workers)
+                progress_lock = asyncio.Lock()
+                completed_count = 0
+                fixed_count = 0
+
+                async def _rescue_one(blk: BlockRecord) -> None:
+                    nonlocal completed_count, fixed_count
+                    async with sem:
+                        current_job = await self._store.run(self._store.get_job, job_id)
+                        if current_job is None or current_job.status == "cancelled":
+                            return
+                        fb_msgs = list(issues_by_block.get(blk.block_id, []))
+                        block_passed = False
+                        for _attempt in range(attempts):
+                            try:
+                                single = await llm_client.translate_batch(
+                                    system_prefix=prefix,
+                                    blocks=[(blk.block_id, blk.source_text)],
+                                    repair_feedback={blk.block_id: fb_msgs} if fb_msgs else None,
+                                )
+                            except Exception as exc:  # noqa: BLE001 - isolate single-block failure
+                                logger.warning(
+                                    "Rescue attempt failed for %s: %s", blk.block_id, exc
+                                )
+                                continue
+                            new_text = single.get(blk.block_id)
+                            if new_text is None:
+                                continue
+                            edit_res = await self._store.run(
+                                self.edit_block,
+                                job_id,
+                                blk.block_id,
+                                new_text,
+                                sync_readiness=False,
+                            )
+                            if edit_res.gate_report.passed:
+                                block_passed = True
+                                break
+                            fb_msgs = [f.message for f in edit_res.gate_report.failures]
+                        async with progress_lock:
+                            completed_count += 1
+                            if block_passed:
+                                fixed_count += 1
+                            cur_idx = completed_count
+                            cur_fixed = fixed_count
+                        await self._store.run(
+                            self._store.append_event,
                             job_id,
-                            blk.block_id,
-                            new_text,
-                            sync_readiness=False,
+                            "repair_progress",
+                            {
+                                "current": cur_idx,
+                                "total": total_targets,
+                                "block_id": blk.block_id,
+                                "passed": block_passed,
+                                "fixed": cur_fixed,
+                            },
                         )
-                        if edit_res.gate_report.passed:
-                            block_passed = True
-                            break
-                        fb_msgs = [f.message for f in edit_res.gate_report.failures]
-                    if block_passed:
-                        fixed_count += 1
-                    await self._store.run(
-                        self._store.append_event,
-                        job_id,
-                        "repair_progress",
-                        {
-                            "current": idx,
-                            "total": total_targets,
-                            "block_id": blk.block_id,
-                            "passed": block_passed,
-                            "fixed": fixed_count,
-                        },
-                    )
+
+                await asyncio.gather(*(_rescue_one(blk) for blk in rescue_targets))
                 await self._store.run(
                     self._store.append_event,
                     job_id,
@@ -681,6 +840,31 @@ class TranslationEngine:
         summary = self._store.get_job_summary(job_id)
         assert summary is not None
         return summary
+
+    def suggest_glossary_candidates(
+        self,
+        job_id: str,
+        *,
+        limit: int = 30,
+        min_occurrences: int = 2,
+    ) -> list[GlossaryCandidate]:
+        """Deterministically mine recurring technical terms/acronyms from the job AST.
+
+        Filters out common English stopwords and terms already present in the
+        job/global glossary so operators or agents can lock terminology before translating.
+        """
+        doc = self._store.get_document(job_id)
+        if doc is None:
+            raise KeyError(f"Job not found: {job_id}")
+        existing = {
+            t.source_term.strip().lower() for t in self._store.list_glossary_terms(scope=job_id)
+        }
+        return _mine_glossary_candidates(
+            doc.translatable_blocks,
+            existing_lower=existing,
+            limit=max(1, min(limit, 100)),
+            min_occurrences=max(1, min_occurrences),
+        )
 
     # --- 4. Verify & Export ------------------------------------------------
 
@@ -813,11 +997,102 @@ def _plan_work_units(
     return units
 
 
+_GLOSSARY_STOPWORDS = frozenset(
+    {
+        "the",
+        "and",
+        "for",
+        "with",
+        "this",
+        "that",
+        "from",
+        "into",
+        "table",
+        "figure",
+        "section",
+        "chapter",
+        "appendix",
+        "introduction",
+        "conclusion",
+        "abstract",
+        "references",
+        "however",
+        "therefore",
+        "although",
+        "because",
+        "where",
+        "which",
+        "while",
+        "when",
+        "what",
+        "these",
+        "those",
+        "their",
+        "there",
+    }
+)
+_ACRONYM_RE = re.compile(r"\b[A-Z][A-Z0-9-]{1,10}\b")
+_CAMEL_TERM_RE = re.compile(r"\b[A-Z][a-z]+[A-Z][A-Za-z0-9]*\b")
+_TITLE_PHRASE_RE = re.compile(
+    r"\b(?:[A-Z][a-z]+(?:-[A-Za-z]+)?)(?:\s+[A-Z][a-z]+(?:-[A-Za-z]+)?){1,3}\b"
+)
+
+
+def _mine_glossary_candidates(
+    blocks: Sequence[Block],
+    *,
+    existing_lower: set[str],
+    limit: int,
+    min_occurrences: int,
+) -> list[GlossaryCandidate]:
+    counts: dict[str, int] = {}
+    canonical: dict[str, str] = {}
+    first_block: dict[str, str] = {}
+
+    for blk in blocks:
+        text = blk.source_text
+        if not text:
+            continue
+        found: list[str] = []
+        found.extend(_TITLE_PHRASE_RE.findall(text))
+        found.extend(_CAMEL_TERM_RE.findall(text))
+        found.extend(_ACRONYM_RE.findall(text))
+        for raw in found:
+            term = raw.strip(" -")
+            key = term.lower()
+            if (
+                len(term) < 2
+                or key in existing_lower
+                or key in _GLOSSARY_STOPWORDS
+                or term.isdigit()
+            ):
+                continue
+            counts[key] = counts.get(key, 0) + 1
+            canonical.setdefault(key, term)
+            first_block.setdefault(key, blk.block_id)
+
+    ranked = sorted(
+        (
+            GlossaryCandidate(
+                term=canonical[k],
+                occurrences=cnt,
+                sample_block_id=first_block[k],
+            )
+            for k, cnt in counts.items()
+            if cnt >= min_occurrences
+        ),
+        key=lambda c: (-c.occurrences, -len(c.term), c.term.lower()),
+    )
+    return ranked[:limit]
+
+
 __all__ = [
     "BlockEditResult",
     "ClaimedWorkPackage",
     "ExportResult",
+    "GlossaryCandidate",
     "SubmitWorkResult",
+    "TmHint",
     "TranslationEngine",
     "WorkBlockItem",
 ]

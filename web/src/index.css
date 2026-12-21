@@ -83,18 +83,15 @@
     --ring: 240 4.9% 83.9%;
 
     color-scheme: dark;
-  }
-  .dark {
     --sidebar-background: 240 5.9% 10%;
     --sidebar-foreground: 240 4.8% 95.9%;
     --sidebar-primary: 0 0% 98%;
-    --sidebar-primary-foreground: 0 0% 100%;
+    --sidebar-primary-foreground: 240 5.9% 10%;
     --sidebar-accent: 240 3.7% 15.9%;
     --sidebar-accent-foreground: 240 4.8% 95.9%;
     --sidebar-border: 240 3.7% 18%;
     --sidebar-ring: 240 4.9% 83.9%;
   }
-
 }
 
 body {
@@ -139,16 +136,6 @@ samp {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: hsl(var(--muted-foreground) / 0.5);
-}
-
-/* Typography */
-.type-group {
-  font-size: 12px;
-  line-height: 1.4;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: hsl(var(--muted-foreground));
-  font-weight: 600;
 }
 
 .reading-segment {

@@ -924,6 +924,73 @@
         }
       }
     },
+    "/api/jobs/{job_id}/glossary-candidates": {
+      "get": {
+        "summary": "List Glossary Candidates",
+        "operationId": "list_glossary_candidates_api_jobs__job_id__glossary_candidates_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100,
+              "minimum": 1,
+              "default": 30,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "min_occurrences",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 50,
+              "minimum": 1,
+              "default": 2,
+              "title": "Min Occurrences"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GlossaryCandidate"
+                  },
+                  "title": "Response List Glossary Candidates Api Jobs  Job Id  Glossary Candidates Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}/work/claim": {
       "post": {
         "summary": "Claim Work",
@@ -2163,6 +2230,19 @@
             "type": "array",
             "title": "Glossary",
             "default": []
+          },
+          "tm_hints": {
+            "items": {
+              "$ref": "#/components/schemas/TmHint"
+            },
+            "type": "array",
+            "title": "Tm Hints",
+            "default": []
+          },
+          "attempt": {
+            "type": "integer",
+            "title": "Attempt",
+            "default": 1
           }
         },
         "type": "object",
@@ -2500,6 +2580,29 @@
           "message"
         ],
         "title": "GateResultRecord"
+      },
+      "GlossaryCandidate": {
+        "properties": {
+          "term": {
+            "type": "string",
+            "title": "Term"
+          },
+          "occurrences": {
+            "type": "integer",
+            "title": "Occurrences"
+          },
+          "sample_block_id": {
+            "type": "string",
+            "title": "Sample Block Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "term",
+          "occurrences",
+          "sample_block_id"
+        ],
+        "title": "GlossaryCandidate"
       },
       "GlossaryTerm": {
         "properties": {
@@ -3013,6 +3116,29 @@
           "updated_at"
         ],
         "title": "TmEntry"
+      },
+      "TmHint": {
+        "properties": {
+          "source_text": {
+            "type": "string",
+            "title": "Source Text"
+          },
+          "target_text": {
+            "type": "string",
+            "title": "Target Text"
+          },
+          "similarity": {
+            "type": "number",
+            "title": "Similarity"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_text",
+          "target_text",
+          "similarity"
+        ],
+        "title": "TmHint"
       },
       "UpsertGlossaryRequest": {
         "properties": {

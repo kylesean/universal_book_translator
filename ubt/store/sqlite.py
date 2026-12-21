@@ -5,16 +5,18 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import secrets
 import sqlite3
 import threading
-from collections.abc import Callable, Sequence
+from collections import OrderedDict
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, TypeVar
 
-from ubt.ir import Document
+from ubt.ir import Block, Document
 from ubt.store.models import (
     ArtifactRecord,
     BlockRecord,
@@ -31,10 +33,14 @@ from ubt.store.models import (
     WorkUnitRecord,
     WorkUnitState,
 )
+from ubt.store.tm_vectors import TM_VEC_DIM, embed_text_bytes, embed_text_vector
+
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
 SCHEMA_VERSION = 2
+_DOC_CACHE_MAX = 32
 
 _DDL = """
 PRAGMA journal_mode = WAL;
@@ -193,6 +199,9 @@ class SqliteJobStore:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ubt-store")
+        self._doc_cache: OrderedDict[str, tuple[Document, dict[str, Block]]] = OrderedDict()
+        self._event_listeners: list[Callable[[str], None]] = []
+        self._vec_enabled = False
         self._conn = sqlite3.connect(
             str(self._db_path),
             check_same_thread=False,
@@ -205,6 +214,82 @@ class SqliteJobStore:
                 "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('version', ?)",
                 (str(SCHEMA_VERSION),),
             )
+            self._init_vec_extension_unlocked()
+        if str(self._db_path) != ":memory:":
+            try:
+                self._db_path.chmod(0o600)
+            except OSError:  # non-POSIX or read-only mount may reject chmod
+                logger.debug("Could not restrict permissions on %s", self._db_path)
+
+    def _init_vec_extension_unlocked(self) -> None:
+        try:
+            import sqlite_vec
+
+            self._conn.enable_load_extension(True)
+            try:
+                sqlite_vec.load(self._conn)
+            finally:
+                self._conn.enable_load_extension(False)
+            self._conn.execute(
+                f"CREATE VIRTUAL TABLE IF NOT EXISTS tm_vec USING vec0("
+                f"tm_id INTEGER PRIMARY KEY, embedding float[{TM_VEC_DIM}] distance_metric=cosine)"
+            )
+            self._vec_enabled = True
+            # Backfill any pre-existing TM entries that predate tm_vec creation
+            missing = self._conn.execute(
+                """
+                SELECT e.id, e.source_text FROM tm_entries e
+                LEFT JOIN tm_vec v ON v.tm_id = e.id
+                WHERE v.tm_id IS NULL
+                """
+            ).fetchall()
+            for r in missing:
+                self._upsert_tm_vec_unlocked(int(r["id"]), str(r["source_text"]))
+        except Exception as exc:  # noqa: BLE001 - graceful fallback when sqlite-vec is unavailable
+            logger.debug("sqlite-vec extension unavailable; using Python TM similarity: %s", exc)
+            self._vec_enabled = False
+
+    def _upsert_tm_vec_unlocked(self, tm_id: int, source_text: str) -> None:
+        if not self._vec_enabled:
+            return
+        self._conn.execute("DELETE FROM tm_vec WHERE tm_id = ?", (tm_id,))
+        self._conn.execute(
+            "INSERT INTO tm_vec(tm_id, embedding) VALUES (?, ?)",
+            (tm_id, embed_text_bytes(source_text)),
+        )
+
+    def _cache_document_unlocked(
+        self, job_id: str, doc: Document
+    ) -> tuple[Document, dict[str, Block]]:
+        entry = (doc, {b.block_id: b for b in doc.blocks})
+        self._doc_cache[job_id] = entry
+        self._doc_cache.move_to_end(job_id)
+        while len(self._doc_cache) > _DOC_CACHE_MAX:
+            self._doc_cache.popitem(last=False)
+        return entry
+
+    def add_event_listener(self, listener: Callable[[str], None]) -> None:
+        with self._lock:
+            if listener not in self._event_listeners:
+                self._event_listeners.append(listener)
+
+    def remove_event_listener(self, listener: Callable[[str], None]) -> None:
+        with self._lock:
+            if listener in self._event_listeners:
+                self._event_listeners.remove(listener)
+
+    def _notify_event_listeners(self, job_id: str) -> None:
+        with self._lock:
+            listeners = list(self._event_listeners)
+        for fn in listeners:
+            try:
+                fn(job_id)
+            except Exception:  # noqa: BLE001 - listener failures must never break store writes
+                logger.debug("Event listener raised for job %s", job_id, exc_info=True)
+
+    @property
+    def vec_enabled(self) -> bool:
+        return self._vec_enabled
 
     @property
     def db_path(self) -> Path:
@@ -213,6 +298,8 @@ class SqliteJobStore:
     def close(self) -> None:
         self._writer.shutdown(wait=True)
         with self._lock:
+            self._doc_cache.clear()
+            self._event_listeners.clear()
             self._conn.close()
 
     async def run(self, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
@@ -292,9 +379,11 @@ class SqliteJobStore:
                     job_id, "job_created", {"title": document.title, "blocks": len(document.blocks)}
                 )
                 self._conn.execute("COMMIT")
+                self._cache_document_unlocked(job_id, document)
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+        self._notify_event_listeners(job_id)
         job = self.get_job(job_id)
         assert job is not None
         return job
@@ -327,21 +416,41 @@ class SqliteJobStore:
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+        self._notify_event_listeners(job_id)
 
     def delete_job(self, job_id: str) -> bool:
         with self._lock, self._conn:
+            self._doc_cache.pop(job_id, None)
             self._conn.execute("DELETE FROM glossary_terms WHERE scope = ?", (job_id,))
             cur = self._conn.execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+        if deleted:
+            self._notify_event_listeners(job_id)
+        return deleted
 
     def get_document(self, job_id: str) -> Document | None:
+        entry = self._get_document_entry(job_id)
+        return entry[0] if entry is not None else None
+
+    def get_document_block_map(self, job_id: str) -> dict[str, Block] | None:
+        """Return cached ``{block_id: Block}`` index for the immutable Document AST."""
+        entry = self._get_document_entry(job_id)
+        return entry[1] if entry is not None else None
+
+    def _get_document_entry(self, job_id: str) -> tuple[Document, dict[str, Block]] | None:
         with self._lock:
+            cached = self._doc_cache.get(job_id)
+            if cached is not None:
+                self._doc_cache.move_to_end(job_id)
+                return cached
             row = self._conn.execute(
                 "SELECT ast_json FROM documents WHERE job_id = ?", (job_id,)
             ).fetchone()
         if row is None:
             return None
-        return Document.model_validate_json(str(row["ast_json"]))
+        doc = Document.model_validate_json(str(row["ast_json"]))
+        with self._lock:
+            return self._cache_document_unlocked(job_id, doc)
 
     # --- Blocks ------------------------------------------------------------
 
@@ -411,9 +520,48 @@ class SqliteJobStore:
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+        self._notify_event_listeners(job_id)
         blk = self.get_block(job_id, block_id)
         assert blk is not None
         return blk
+
+    def prefill_block_translations_atomic(
+        self,
+        job_id: str,
+        translations: dict[str, str],
+        *,
+        status: BlockState = "verified",
+    ) -> int:
+        """Atomically prefill multiple blocks from TM in a single SQLite transaction."""
+        if not translations:
+            return 0
+        now = _utc_now()
+        updated = 0
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                for block_id, translated_text in translations.items():
+                    cur = self._conn.execute(
+                        """
+                        UPDATE blocks
+                        SET translated_text = ?, status = ?, revision = revision + 1, updated_at = ?
+                        WHERE job_id = ? AND block_id = ?
+                        """,
+                        (translated_text, status, now, job_id, block_id),
+                    )
+                    updated += int(cur.rowcount)
+                if updated > 0:
+                    self._conn.execute(
+                        "UPDATE jobs SET updated_at = ? WHERE job_id = ?", (now, job_id)
+                    )
+                    self._append_event_unlocked(job_id, "tm_prefilled", {"blocks": updated})
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        if updated > 0:
+            self._notify_event_listeners(job_id)
+        return updated
 
     # --- Work Units (Unified Lease Protocol) -------------------------------
 
@@ -452,6 +600,7 @@ class SqliteJobStore:
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+        self._notify_event_listeners(job_id)
 
     def list_work_units(self, job_id: str) -> list[WorkUnitRecord]:
         with self._lock:
@@ -527,6 +676,8 @@ class SqliteJobStore:
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+        if claimed:
+            self._notify_event_listeners(job_id)
         return claimed
 
     def verify_work_unit_lease(
@@ -596,10 +747,181 @@ class SqliteJobStore:
                     "SELECT * FROM work_units WHERE work_unit_id = ?", (work_unit_id,)
                 ).fetchone()
                 assert final is not None
-                return _row_to_work_unit(final)
+                result = _row_to_work_unit(final)
             except Exception:
                 self._conn.execute("ROLLBACK")
                 raise
+        self._notify_event_listeners(job_id)
+        return result
+
+    def release_work_unit_lease(
+        self,
+        job_id: str,
+        work_unit_id: str,
+        claim_token: str,
+        *,
+        mark_failed: bool = False,
+        error: str | None = None,
+    ) -> bool:
+        """Release an active lease back to ``pending`` (or ``failed``) on worker error."""
+        tok_hash = _hash_token(claim_token)
+        next_status: WorkUnitState = "failed" if mark_failed else "pending"
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT status, claim_token_hash FROM work_units WHERE job_id = ? AND work_unit_id = ?",
+                    (job_id, work_unit_id),
+                ).fetchone()
+                if row is None or row["status"] != "claimed" or not row["claim_token_hash"]:
+                    self._conn.execute("ROLLBACK")
+                    return False
+                if not secrets.compare_digest(str(row["claim_token_hash"]), tok_hash):
+                    self._conn.execute("ROLLBACK")
+                    return False
+                self._conn.execute(
+                    """
+                    UPDATE work_units
+                    SET status = ?, worker_id = NULL, claim_token_hash = NULL, lease_expires_at = NULL
+                    WHERE work_unit_id = ?
+                    """,
+                    (next_status, work_unit_id),
+                )
+                self._append_event_unlocked(
+                    job_id,
+                    "work_released",
+                    {
+                        "work_unit_id": work_unit_id,
+                        "status": next_status,
+                        "error": (error or "")[:300],
+                    },
+                )
+                self._conn.execute("COMMIT")
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        self._notify_event_listeners(job_id)
+        return True
+
+    def submit_work_unit_atomic(
+        self,
+        *,
+        job_id: str,
+        work_unit_id: str,
+        claim_token: str,
+        block_updates: Sequence[tuple[str, str, BlockState]],
+        gate_updates: Mapping[str, Sequence[GateResultRecord]],
+        tm_updates: Sequence[tuple[str, str, str, str]],
+        work_unit_status: WorkUnitState,
+    ) -> WorkUnitRecord:
+        """Validate lease and commit blocks, gates, TM, and work-unit status in ONE transaction."""
+        tok_hash = _hash_token(claim_token)
+        now = _utc_now()
+        with self._lock:
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = self._conn.execute(
+                    "SELECT * FROM work_units WHERE job_id = ? AND work_unit_id = ?",
+                    (job_id, work_unit_id),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(f"WorkUnit {work_unit_id!r} not found in job {job_id!r}")
+                expected_hash = row["claim_token_hash"]
+                if row["status"] != "claimed" or not expected_hash:
+                    raise PermissionError(f"WorkUnit {work_unit_id!r} is not actively claimed")
+                if not secrets.compare_digest(str(expected_hash), tok_hash):
+                    raise PermissionError(f"Invalid claim token for work unit {work_unit_id!r}")
+                expires = row["lease_expires_at"]
+                if expires is not None and str(expires) < now:
+                    raise PermissionError(f"Lease expired for work unit {work_unit_id!r}")
+
+                revisions: dict[str, int] = {}
+                for bid, translated_text, blk_status in block_updates:
+                    cur = self._conn.execute(
+                        """
+                        UPDATE blocks
+                        SET translated_text = ?, status = ?, revision = revision + 1, updated_at = ?
+                        WHERE job_id = ? AND block_id = ?
+                        """,
+                        (translated_text, blk_status, now, job_id, bid),
+                    )
+                    if cur.rowcount == 0:
+                        raise KeyError(f"Block {bid!r} not found in job {job_id!r}")
+                    rev_row = self._conn.execute(
+                        "SELECT revision FROM blocks WHERE job_id = ? AND block_id = ?",
+                        (job_id, bid),
+                    ).fetchone()
+                    revisions[bid] = int(rev_row["revision"]) if rev_row is not None else 0
+
+                for bid, findings in gate_updates.items():
+                    self._conn.execute(
+                        "DELETE FROM gate_results WHERE job_id = ? AND block_id = ?",
+                        (job_id, bid),
+                    )
+                    rev = revisions.get(bid, 0)
+                    for res in findings:
+                        self._conn.execute(
+                            """
+                            INSERT INTO gate_results(
+                                job_id, block_id, revision, gate, severity, passed, message, evidence_json
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                job_id,
+                                res.block_id,
+                                rev,
+                                res.gate,
+                                res.severity,
+                                1 if res.passed else 0,
+                                res.message,
+                                json.dumps(res.evidence, ensure_ascii=False),
+                            ),
+                        )
+
+                for src_lang, trg_lang, src_text, trg_text in tm_updates:
+                    sh = _text_hash(src_text)
+                    self._conn.execute(
+                        """
+                        INSERT INTO tm_entries(source_lang, target_lang, source_hash, source_text, target_text, updated_at)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(source_lang, target_lang, source_hash) DO UPDATE SET
+                            target_text = excluded.target_text,
+                            updated_at = excluded.updated_at
+                        """,
+                        (src_lang, trg_lang, sh, src_text.strip(), trg_text.strip(), now),
+                    )
+                    tm_row = self._conn.execute(
+                        "SELECT id FROM tm_entries WHERE source_lang = ? AND target_lang = ? AND source_hash = ?",
+                        (src_lang, trg_lang, sh),
+                    ).fetchone()
+                    if tm_row is not None:
+                        self._upsert_tm_vec_unlocked(int(tm_row["id"]), src_text)
+
+                self._conn.execute(
+                    "UPDATE work_units SET status = ? WHERE work_unit_id = ?",
+                    (work_unit_status, work_unit_id),
+                )
+                self._conn.execute("UPDATE jobs SET updated_at = ? WHERE job_id = ?", (now, job_id))
+                self._append_event_unlocked(
+                    job_id,
+                    "work_completed",
+                    {
+                        "work_unit_id": work_unit_id,
+                        "status": work_unit_status,
+                        "blocks": len(block_updates),
+                    },
+                )
+                self._conn.execute("COMMIT")
+                final = self._conn.execute(
+                    "SELECT * FROM work_units WHERE work_unit_id = ?", (work_unit_id,)
+                ).fetchone()
+                assert final is not None
+                result = _row_to_work_unit(final)
+            except Exception:
+                self._conn.execute("ROLLBACK")
+                raise
+        self._notify_event_listeners(job_id)
+        return result
 
     # --- Gate Results ------------------------------------------------------
 
@@ -738,6 +1060,7 @@ class SqliteJobStore:
                 (source_lang, target_lang, sh),
             ).fetchone()
             assert row is not None
+            self._upsert_tm_vec_unlocked(int(row["id"]), source_text)
             return _row_to_tm(row)
 
     def lookup_tm_exact(
@@ -754,6 +1077,97 @@ class SqliteJobStore:
                 (source_lang, target_lang, sh),
             ).fetchone()
         return _row_to_tm(row) if row is not None else None
+
+    def lookup_tm_exact_many(
+        self,
+        *,
+        source_lang: str,
+        target_lang: str,
+        source_texts: Sequence[str],
+    ) -> dict[str, TmEntry]:
+        """Batch-lookup exact TM matches, returning ``{source_hash: TmEntry}``."""
+        hashes = list(dict.fromkeys(_text_hash(t) for t in source_texts if t.strip()))
+        if not hashes:
+            return {}
+        out: dict[str, TmEntry] = {}
+        chunk_size = 400
+        with self._lock:
+            for i in range(0, len(hashes), chunk_size):
+                batch = hashes[i : i + chunk_size]
+                placeholders = ",".join("?" for _ in batch)
+                rows = self._conn.execute(
+                    f"""
+                    SELECT * FROM tm_entries
+                    WHERE source_lang = ? AND target_lang = ?
+                      AND source_hash IN ({placeholders})
+                    """,
+                    (source_lang, target_lang, *batch),
+                ).fetchall()
+                for r in rows:
+                    out[str(r["source_hash"])] = _row_to_tm(r)
+        return out
+
+    def lookup_tm_fuzzy(
+        self,
+        *,
+        source_lang: str,
+        target_lang: str,
+        source_text: str,
+        limit: int = 3,
+        min_similarity: float = 0.72,
+    ) -> list[tuple[TmEntry, float]]:
+        """Retrieve top similar TM entries using sqlite-vec cosine KNN (with Python fallback)."""
+        cleaned = source_text.strip()
+        if not cleaned or limit <= 0:
+            return []
+        query_hash = _text_hash(cleaned)
+        if self._vec_enabled:
+            q_bytes = embed_text_bytes(cleaned)
+            fetch_k = max(20, limit * 8)
+            with self._lock:
+                rows = self._conn.execute(
+                    """
+                    SELECT e.*, v.distance
+                    FROM tm_vec v
+                    JOIN tm_entries e ON e.id = v.tm_id
+                    WHERE v.embedding MATCH ? AND k = ?
+                    ORDER BY v.distance ASC
+                    """,
+                    (q_bytes, fetch_k),
+                ).fetchall()
+            matches: list[tuple[TmEntry, float]] = []
+            for r in rows:
+                if str(r["target_lang"]) != target_lang:
+                    continue
+                if source_lang != "auto" and str(r["source_lang"]) not in {source_lang, "auto"}:
+                    continue
+                if str(r["source_hash"]) == query_hash:
+                    continue
+                sim = max(0.0, min(1.0, 1.0 - float(r["distance"])))
+                if sim >= min_similarity:
+                    matches.append((_row_to_tm(r), round(sim, 4)))
+                if len(matches) >= limit:
+                    break
+            return matches
+
+        q_vec = embed_text_vector(cleaned)
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM tm_entries WHERE target_lang = ? ORDER BY updated_at DESC LIMIT 500",
+                (target_lang,),
+            ).fetchall()
+        scored: list[tuple[TmEntry, float]] = []
+        for r in rows:
+            if source_lang != "auto" and str(r["source_lang"]) not in {source_lang, "auto"}:
+                continue
+            if str(r["source_hash"]) == query_hash:
+                continue
+            cand_vec = embed_text_vector(str(r["source_text"]))
+            sim = sum(a * b for a, b in zip(q_vec, cand_vec, strict=False))
+            if sim >= min_similarity:
+                scored.append((_row_to_tm(r), round(sim, 4)))
+        scored.sort(key=lambda pair: pair[1], reverse=True)
+        return scored[:limit]
 
     def list_tm_entries(self, *, query: str | None = None, limit: int = 200) -> list[TmEntry]:
         with self._lock:
@@ -777,6 +1191,8 @@ class SqliteJobStore:
 
     def delete_tm_entry(self, tm_id: int) -> bool:
         with self._lock, self._conn:
+            if self._vec_enabled:
+                self._conn.execute("DELETE FROM tm_vec WHERE tm_id = ?", (tm_id,))
             cur = self._conn.execute("DELETE FROM tm_entries WHERE id = ?", (tm_id,))
             return cur.rowcount > 0
 
@@ -790,11 +1206,15 @@ class SqliteJobStore:
         if target_lang and target_lang.strip():
             clauses.append("target_lang = ?")
             params.append(target_lang.strip())
-        sql = "DELETE FROM tm_entries"
-        if clauses:
-            sql += " WHERE " + " AND ".join(clauses)
+        where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._lock, self._conn:
-            cur = self._conn.execute(sql, params)
+            if self._vec_enabled:
+                id_rows = self._conn.execute(
+                    f"SELECT id FROM tm_entries{where_sql}", params
+                ).fetchall()
+                for r in id_rows:
+                    self._conn.execute("DELETE FROM tm_vec WHERE tm_id = ?", (int(r["id"]),))
+            cur = self._conn.execute(f"DELETE FROM tm_entries{where_sql}", params)
             return int(cur.rowcount)
 
     # --- Model Providers ---------------------------------------------------
@@ -929,7 +1349,9 @@ class SqliteJobStore:
 
     def append_event(self, job_id: str, kind: str, payload: dict[str, Any] | None = None) -> int:
         with self._lock:
-            return self._append_event_unlocked(job_id, kind, payload or {})
+            seq = self._append_event_unlocked(job_id, kind, payload or {})
+        self._notify_event_listeners(job_id)
+        return seq
 
     def list_events(
         self, job_id: str, *, after_seq: int = 0, limit: int = 200
@@ -976,6 +1398,7 @@ class SqliteJobStore:
                 "artifact_exported",
                 {"artifact_id": art_id, "format": fmt, "layout": layout_variant, "path": str(p)},
             )
+        self._notify_event_listeners(job_id)
         return ArtifactRecord(
             artifact_id=art_id,
             job_id=job_id,

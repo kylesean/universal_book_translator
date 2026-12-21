@@ -1,5 +1,6 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   AlertTriangle,
   ArrowLeft,
@@ -118,6 +119,31 @@ export function ReviewWorkbench() {
   }, [blocks, selectedId])
 
   const activeBlock: BlockRecord | null = activeIndex >= 0 ? blocks[activeIndex] : null
+
+  const segmentListRef = useRef<HTMLDivElement | null>(null)
+  const readingFlowRef = useRef<HTMLDivElement | null>(null)
+
+  // oxlint-disable-next-line react/incompatible-library
+  const segmentVirtualizer = useVirtualizer({
+    count: viewMode === 'segments' ? blocks.length : 0,
+    getScrollElement: () => segmentListRef.current,
+    estimateSize: () => 88,
+    overscan: 10,
+  })
+
+  // oxlint-disable-next-line react/incompatible-library
+  const readingVirtualizer = useVirtualizer({
+    count: viewMode === 'reading_flow' ? blocks.length : 0,
+    getScrollElement: () => readingFlowRef.current,
+    estimateSize: () => 180,
+    overscan: 6,
+  })
+
+  useEffect(() => {
+    if (viewMode === 'segments' && activeIndex >= 0 && activeIndex < blocks.length) {
+      segmentVirtualizer.scrollToIndex(activeIndex, { align: 'auto' })
+    }
+  }, [activeIndex, blocks.length, segmentVirtualizer, viewMode])
 
   const activeDraft = activeBlock
     ? drafts[activeBlock.block_id] ?? activeBlock.translated_text ?? ''
@@ -348,101 +374,131 @@ export function ReviewWorkbench() {
           {isZh ? '当前筛选条件下没有译文块。' : 'No blocks match the current filter.'}
         </div>
       ) : viewMode === 'reading_flow' ? (
-        <div className="mx-auto w-full max-w-4xl flex-1 space-y-4 overflow-y-auto p-6">
-          {blocks.map((blk) => {
-            const tr = drafts[blk.block_id] ?? blk.translated_text ?? ''
-            const blkIssues = issuesByBlock.get(blk.block_id) ?? []
-            return (
-              <article
-                key={blk.block_id}
-                onClick={() => {
-                  setSelectedId(blk.block_id)
-                  setViewMode('segments')
-                }}
-                className="reading-segment cursor-pointer rounded-xl border border-border/60 bg-card p-4 transition-colors"
-              >
-                <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
-                  <span className="font-mono">
-                    {blk.block_id} · {blk.block_type}
-                    {blk.page ? ` · p.${blk.page}` : ''}
-                  </span>
-                  <Badge variant="outline" className="text-[10px]">
-                    {blk.status}
-                  </Badge>
-                </div>
-                <div className="grid gap-4 md:grid-cols-2">
-                  <div className="text-xs text-muted-foreground">
-                    <React.Suspense fallback={<p>{blk.source_text}</p>}>
-                      <RichText text={blk.source_text} source density="compact" />
-                    </React.Suspense>
-                  </div>
-                  <div className="font-serif text-sm text-foreground">
-                    <React.Suspense fallback={<p>{tr || '—'}</p>}>
-                      <RichText text={tr || '—'} source={false} density="compact" />
-                    </React.Suspense>
-                  </div>
-                </div>
-                {blkIssues.length > 0 ? (
-                  <p className="mt-2 text-xs text-destructive">{blkIssues.join(' · ')}</p>
-                ) : null}
-              </article>
-            )
-          })}
-        </div>
-      ) : (
-        <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
-          {/* Left Panel: Block List */}
-          <ResizablePanel defaultSize={28} minSize={20}>
-            <div className="h-full divide-y divide-border/70 overflow-y-auto bg-card/50">
-              {blocks.map((blk) => {
-                const isSelected = activeBlock?.block_id === blk.block_id
-                const blkIssues = issuesByBlock.get(blk.block_id) ?? []
-                const dirty =
-                  drafts[blk.block_id] !== undefined &&
-                  drafts[blk.block_id] !== (blk.translated_text ?? '')
-                return (
-                  <button
-                    key={blk.block_id}
-                    type="button"
-                    onClick={() => setSelectedId(blk.block_id)}
-                    className={cn(
-                      'w-full px-3.5 py-3 text-left transition-colors',
-                      isSelected ? 'bg-accent/80' : 'hover:bg-muted/35'
-                    )}
+        <div ref={readingFlowRef} className="mx-auto w-full max-w-4xl flex-1 overflow-y-auto p-6">
+          <div
+            className="relative w-full"
+            style={{ height: `${readingVirtualizer.getTotalSize()}px` }}
+          >
+            {readingVirtualizer.getVirtualItems().map((vRow) => {
+              const blk = blocks[vRow.index]
+              if (!blk) return null
+              const tr = drafts[blk.block_id] ?? blk.translated_text ?? ''
+              const blkIssues = issuesByBlock.get(blk.block_id) ?? []
+              return (
+                <div
+                  key={blk.block_id}
+                  data-index={vRow.index}
+                  ref={readingVirtualizer.measureElement}
+                  className="absolute left-0 top-0 w-full pb-4"
+                  style={{ transform: `translateY(${vRow.start}px)` }}
+                >
+                  <article
+                    onClick={() => {
+                      setSelectedId(blk.block_id)
+                      setViewMode('segments')
+                    }}
+                    className="reading-segment cursor-pointer rounded-xl border border-border/60 bg-card p-4 transition-colors"
                   >
-                    <div className="flex items-center justify-between gap-2 text-[11px]">
-                      <span className="font-mono text-muted-foreground">
+                    <div className="mb-2 flex items-center justify-between text-[11px] text-muted-foreground">
+                      <span className="font-mono">
                         {blk.block_id} · {blk.block_type}
                         {blk.page ? ` · p.${blk.page}` : ''}
                       </span>
-                      <div className="flex items-center gap-1.5">
-                        {dirty ? (
-                          <span className="size-2 rounded-full bg-amber-500" title="Unsaved" />
-                        ) : null}
-                        <Badge
-                          variant="outline"
-                          className={cn(
-                            'text-[10px]',
-                            blk.status === 'verified'
-                              ? 'border-emerald-600/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                              : blk.status === 'needs_review'
-                                ? 'border-amber-600/25 bg-amber-500/10 text-amber-700 dark:text-amber-400'
-                                : ''
-                          )}
-                        >
-                          {blk.status}
-                        </Badge>
+                      <Badge variant="outline" className="text-[10px]">
+                        {blk.status}
+                      </Badge>
+                    </div>
+                    <div className="grid gap-4 md:grid-cols-2">
+                      <div className="text-xs text-muted-foreground">
+                        <React.Suspense fallback={<p>{blk.source_text}</p>}>
+                          <RichText text={blk.source_text} source density="compact" />
+                        </React.Suspense>
+                      </div>
+                      <div className="font-serif text-sm text-foreground">
+                        <React.Suspense fallback={<p>{tr || '—'}</p>}>
+                          <RichText text={tr || '—'} source={false} density="compact" />
+                        </React.Suspense>
                       </div>
                     </div>
-                    <p className="mt-1.5 line-clamp-2 text-xs text-foreground">{blk.source_text}</p>
                     {blkIssues.length > 0 ? (
-                      <p className="mt-1 line-clamp-1 text-[11px] text-destructive">
-                        {blkIssues[0]}
-                      </p>
+                      <p className="mt-2 text-xs text-destructive">{blkIssues.join(' · ')}</p>
                     ) : null}
-                  </button>
-                )
-              })}
+                  </article>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      ) : (
+        <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
+          {/* Left Panel: Virtualized Block List */}
+          <ResizablePanel defaultSize={28} minSize={20}>
+            <div ref={segmentListRef} className="h-full overflow-y-auto bg-card/50">
+              <div
+                className="relative w-full"
+                style={{ height: `${segmentVirtualizer.getTotalSize()}px` }}
+              >
+                {segmentVirtualizer.getVirtualItems().map((vRow) => {
+                  const blk = blocks[vRow.index]
+                  if (!blk) return null
+                  const isSelected = activeBlock?.block_id === blk.block_id
+                  const blkIssues = issuesByBlock.get(blk.block_id) ?? []
+                  const dirty =
+                    drafts[blk.block_id] !== undefined &&
+                    drafts[blk.block_id] !== (blk.translated_text ?? '')
+                  return (
+                    <div
+                      key={blk.block_id}
+                      data-index={vRow.index}
+                      ref={segmentVirtualizer.measureElement}
+                      className="absolute left-0 top-0 w-full border-b border-border/70"
+                      style={{ transform: `translateY(${vRow.start}px)` }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => setSelectedId(blk.block_id)}
+                        className={cn(
+                          'w-full px-3.5 py-3 text-left transition-colors',
+                          isSelected ? 'bg-accent/80' : 'hover:bg-muted/35'
+                        )}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className="font-mono text-muted-foreground">
+                            {blk.block_id} · {blk.block_type}
+                            {blk.page ? ` · p.${blk.page}` : ''}
+                          </span>
+                          <div className="flex items-center gap-1.5">
+                            {dirty ? (
+                              <span className="size-2 rounded-full bg-amber-500" title="Unsaved" />
+                            ) : null}
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'text-[10px]',
+                                blk.status === 'verified'
+                                  ? 'border-emerald-600/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                                  : blk.status === 'needs_review'
+                                    ? 'border-amber-600/25 bg-amber-500/10 text-amber-700 dark:text-amber-400'
+                                    : ''
+                              )}
+                            >
+                              {blk.status}
+                            </Badge>
+                          </div>
+                        </div>
+                        <p className="mt-1.5 line-clamp-2 text-xs text-foreground">
+                          {blk.source_text}
+                        </p>
+                        {blkIssues.length > 0 ? (
+                          <p className="mt-1 line-clamp-1 text-[11px] text-destructive">
+                            {blkIssues[0]}
+                          </p>
+                        ) : null}
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
             </div>
           </ResizablePanel>
 

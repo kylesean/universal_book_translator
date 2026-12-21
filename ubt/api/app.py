@@ -10,6 +10,7 @@ import os
 import re
 import secrets
 import sys
+import threading
 import time
 import uuid
 from collections import defaultdict
@@ -51,7 +52,7 @@ from ubt.engine import (
     BlockEditResult,
     ClaimedWorkPackage,
     ExportResult,
-    MockLlmClient,
+    GlossaryCandidate,
     OpenAICompatibleClient,
     Settings,
     SubmitWorkResult,
@@ -239,12 +240,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings()
     engine = TranslationEngine(cfg)
     active_tasks: dict[str, asyncio.Task[None]] = {}
+    waiters_lock = threading.Lock()
+    event_waiters: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = defaultdict(
+        set
+    )
+
+    def _on_store_event(job_id: str) -> None:
+        with waiters_lock:
+            subs = list(event_waiters.get(job_id, ()))
+        for loop, ev in subs:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(ev.set)
+
+    engine.store.add_event_listener(_on_store_event)
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
         try:
             yield
         finally:
+            engine.store.remove_event_listener(_on_store_event)
             pending = list(active_tasks.values())
             for task in pending:
                 task.cancel()
@@ -370,30 +385,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
             return
-        max_conc: int | None = None
-        if dry_run:
-            client: Any = MockLlmClient(target_lang=job.target_lang)
-        else:
-            prov = (
-                await engine.store.run(engine.store.get_provider, provider_name)
-                if provider_name
-                else await engine.store.run(engine.store.get_default_provider)
-            )
-            if prov is not None:
-                client = OpenAICompatibleClient(
-                    model=prov.model,
-                    api_base=prov.api_base,
-                    api_key=prov.api_key,
-                    timeout_s=prov.timeout_s,
-                )
-                max_conc = prov.max_concurrency
-            else:
-                client = OpenAICompatibleClient(
-                    model=cfg.model,
-                    api_base=cfg.api_base,
-                    api_key=cfg.api_key.get_secret_value() if cfg.api_key else "",
-                    timeout_s=cfg.request_timeout_s,
-                )
+        client, max_conc = await engine.store.run(
+            engine.resolve_llm_client,
+            target_lang=job.target_lang,
+            dry_run=dry_run,
+            provider_name=provider_name,
+        )
         try:
             await engine.run_llm_worker(
                 job_id,
@@ -403,6 +400,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except Exception as exc:  # noqa: BLE001 - background worker must record failure status
             await engine.store.run(engine.store.set_job_status, job_id, "failed", detail=str(exc))
+        finally:
+            if isinstance(client, OpenAICompatibleClient):
+                await client.aclose()
 
     def _validate_local_source(raw_path: str) -> Path:
         resolved = Path(raw_path).expanduser().resolve()
@@ -770,33 +770,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def _gen() -> AsyncIterator[str]:
             nonlocal cursor
             last_ping = time.monotonic()
-            while True:
-                events = await engine.store.run(engine.store.list_events, job_id, after_seq=cursor)
-                for ev in events:
-                    cursor = max(cursor, ev.seq)
-                    yield (
-                        f"id: {ev.seq}\n"
-                        f"event: {ev.kind}\n"
-                        f"data: {json.dumps(ev.model_dump(mode='json'), ensure_ascii=False)}\n\n"
+            loop = asyncio.get_running_loop()
+            wake_event = asyncio.Event()
+            sub = (loop, wake_event)
+            with waiters_lock:
+                event_waiters[job_id].add(sub)
+            try:
+                while True:
+                    wake_event.clear()
+                    events = await engine.store.run(
+                        engine.store.list_events, job_id, after_seq=cursor
                     )
-                    last_ping = time.monotonic()
+                    for ev in events:
+                        cursor = max(cursor, ev.seq)
+                        yield (
+                            f"id: {ev.seq}\n"
+                            f"event: {ev.kind}\n"
+                            f"data: {json.dumps(ev.model_dump(mode='json'), ensure_ascii=False)}\n\n"
+                        )
+                        last_ping = time.monotonic()
 
-                cur_job = await engine.store.run(engine.store.get_job, job_id)
-                if cur_job is None or cur_job.status != "running":
-                    end_payload = json.dumps(
-                        {"job_id": job_id, "status": cur_job.status if cur_job else "deleted"}
-                    )
-                    yield f"event: stream_end\ndata: {end_payload}\n\n"
-                    return
+                    cur_job = await engine.store.run(engine.store.get_job, job_id)
+                    if cur_job is None or cur_job.status != "running":
+                        end_payload = json.dumps(
+                            {"job_id": job_id, "status": cur_job.status if cur_job else "deleted"}
+                        )
+                        yield f"event: stream_end\ndata: {end_payload}\n\n"
+                        return
 
-                if await request.is_disconnected():
-                    return
+                    if await request.is_disconnected():
+                        return
 
-                if time.monotonic() - last_ping >= 15.0:
-                    yield ": keepalive\n\n"
-                    last_ping = time.monotonic()
+                    if time.monotonic() - last_ping >= 15.0:
+                        yield ": keepalive\n\n"
+                        last_ping = time.monotonic()
 
-                await asyncio.sleep(0.5)
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(wake_event.wait(), timeout=2.0)
+            finally:
+                with waiters_lock:
+                    bucket = event_waiters.get(job_id)
+                    if bucket is not None:
+                        bucket.discard(sub)
+                        if not bucket:
+                            event_waiters.pop(job_id, None)
 
         return StreamingResponse(
             _gen(),
@@ -872,6 +889,23 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @router.get("/jobs/{job_id}/issues", response_model=list[GateResultRecord])
     async def list_issues(job_id: str) -> list[GateResultRecord]:
         return await engine.store.run(engine.store.list_gate_results, job_id, only_failed=True)
+
+    @router.get("/jobs/{job_id}/glossary-candidates", response_model=list[GlossaryCandidate])
+    async def list_glossary_candidates(
+        job_id: str,
+        limit: int = Query(default=30, ge=1, le=100),
+        min_occurrences: int = Query(default=2, ge=1, le=50),
+    ) -> list[GlossaryCandidate]:
+        _validate_job_id(job_id)
+        try:
+            return await engine.store.run(
+                engine.suggest_glossary_candidates,
+                job_id,
+                limit=limit,
+                min_occurrences=min_occurrences,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     # --- Unified WorkUnit Endpoints ----------------------------------------
 

@@ -2,179 +2,37 @@
  * Typed UBT REST + SSE client speaking exclusively to ``/api``.
  */
 
+import type { components } from './generated-types'
 import { useUiStore } from '@/store/uiStore'
 
-export type JobStatus =
-  | 'created'
-  | 'planned'
-  | 'running'
-  | 'paused'
-  | 'verifying'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
+type Schemas = components['schemas']
 
-export type BlockState = 'pending' | 'translated' | 'verified' | 'needs_review' | 'skipped'
-export type GateSeverity = 'info' | 'major' | 'critical'
+export type ArtifactRecord = Schemas['ArtifactRecord']
+export type AssessResponse = Schemas['AssessResponse']
+export type BlockRecord = Schemas['BlockRecord']
+export type DoctorCheckItem = Schemas['DoctorCheckItem']
+export type DoctorReport = Schemas['DoctorReport']
+export type ExportResult = Schemas['ExportResult']
+export type GateResultRecord = Schemas['GateResultRecord']
+export type GlossaryTerm = Schemas['GlossaryTerm']
+export type JobRecord = Schemas['JobRecord']
+export type JobSummary = Schemas['JobSummary']
+export type ProviderProbeResult = Schemas['ProviderProbeResult']
+export type ProviderRecord = Schemas['ProviderRecord']
+export type SystemInfo = Schemas['SystemInfoResponse']
+export type TmEntry = Schemas['TmEntry']
+export type TmHint = Schemas['TmHint']
+
+export type JobStatus = JobRecord['status']
+export type BlockState = BlockRecord['status']
+export type GateSeverity = GateResultRecord['severity']
 export type ExportFormat = 'pdf' | 'epub' | 'html' | 'markdown' | 'docx'
 export type LayoutVariant = 'single' | 'two-col' | 'bilingual'
-export type PdfParserMode = 'auto' | 'vision' | 'fast'
+export type PdfParserMode = AssessResponse['recommended_parser']
 
 export interface HealthResponse {
   status: string
   version: string
-}
-
-export interface SystemInfo {
-  version: string
-  auth_enabled: boolean
-  data_dir?: string | null
-  model?: string | null
-  api_base?: string | null
-  api_key_configured?: boolean | null
-  pdf_parser_default?: PdfParserMode | null
-}
-
-export interface JobRecord {
-  job_id: string
-  status: JobStatus
-  title: string
-  source_path: string
-  source_sha256: string
-  source_format: string
-  source_lang: string | null
-  target_lang: string
-  profile: string
-  created_at: string
-  updated_at: string
-  error: string | null
-}
-
-export interface ArtifactRecord {
-  artifact_id: string
-  job_id: string
-  format: string
-  layout_variant: string
-  path: string
-  sha256: string
-  size_bytes: number
-  created_at: string
-}
-
-export interface JobSummary {
-  job: JobRecord
-  total_blocks: number
-  translatable_blocks: number
-  verified_blocks: number
-  needs_review_blocks: number
-  pending_blocks: number
-  total_work_units: number
-  completed_work_units: number
-  open_critical_issues: number
-  open_major_issues: number
-  artifacts: ArtifactRecord[]
-}
-
-export interface BlockRecord {
-  job_id: string
-  block_id: string
-  section_id: string
-  order_index?: number
-  seq?: number
-  block_type: string
-  translatable: boolean
-  source_text: string
-  translated_text: string | null
-  status: BlockState
-  revision: number
-  updated_at: string
-  page?: number | null
-}
-
-export interface ProviderRecord {
-  name: string
-  api_base: string
-  model: string
-  api_key_set: boolean
-  api_key_hint: string
-  timeout_s: number
-  max_concurrency: number
-  is_default: boolean
-  updated_at: string
-}
-
-export interface ProviderProbeResult {
-  ok: boolean
-  status_code: number | null
-  latency_ms: number
-  detail: string
-}
-
-export interface AssessResponse {
-  filename: string
-  format: string
-  page_count: number | null
-  estimated_blocks: number
-  estimated_chars: number
-  estimated_tokens: number
-  encrypted: boolean
-  recommended_parser: PdfParserMode
-}
-
-export interface GateResultRecord {
-  id: number
-  job_id: string
-  block_id: string | null
-  revision: number
-  gate: string
-  severity: GateSeverity
-  passed: boolean
-  message: string
-  evidence: Record<string, unknown>
-  created_at: string
-}
-
-export interface GlossaryTerm {
-  id: number
-  scope: string
-  source_term: string
-  target_term: string
-  strict: boolean
-  notes: string
-  created_at: string
-}
-
-export interface TmEntry {
-  id: number
-  source_lang: string
-  target_lang: string
-  source_hash: string
-  source_text: string
-  target_text: string
-  updated_at: string
-}
-
-export interface DoctorCheckItem {
-  name: string
-  ok: boolean
-  detail: string
-}
-
-export interface DoctorReport {
-  version: string
-  ok: boolean
-  checks: DoctorCheckItem[]
-}
-
-export interface ExportResult {
-  job_id: string
-  artifact: ArtifactRecord
-  gate_report: {
-    job_id: string
-    passed: boolean
-    critical_count: number
-    major_count: number
-  }
 }
 
 export interface JobEventFrame {
@@ -301,9 +159,11 @@ export function subscribeJobEvents(
   const eventNames = [
     'job_created',
     'job_status',
+    'tm_prefilled',
     'work_planned',
     'work_claimed',
     'work_completed',
+    'work_released',
     'block_updated',
     'repair_progress',
     'repair_finished',

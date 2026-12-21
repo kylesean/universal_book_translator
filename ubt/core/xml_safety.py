@@ -29,15 +29,6 @@ the parser ever sees the bytes.
 
 from __future__ import annotations
 
-from pathlib import Path
-from typing import IO, cast
-from xml.etree.ElementTree import Element
-
-from defusedxml.common import DefusedXmlException
-from defusedxml.ElementTree import ParseError
-from defusedxml.ElementTree import fromstring as _fromstring
-from defusedxml.ElementTree import parse as _parse
-
 
 class UnsafeXMLError(ValueError):
     """The XML is malformed, or uses a forbidden DTD / entity / external reference."""
@@ -190,26 +181,8 @@ def assert_no_doctype(data: str | bytes, *, context: str) -> None:
             )
 
 
-def parse_xml(text: str | bytes) -> Element:
-    """Parse XML from a string or bytes, refusing DTDs, entities and external refs."""
-    try:
-        return cast(Element, _fromstring(text))
-    except (ParseError, DefusedXmlException) as exc:
-        raise UnsafeXMLError(str(exc)) from exc
-
-
-def parse_xml_file(source: str | Path | IO[bytes]) -> Element:
-    """Parse XML from a path or file object, refusing DTDs, entities and external refs."""
-    try:
-        return cast(Element, _parse(source).getroot())
-    except (ParseError, DefusedXmlException, OSError) as exc:
-        raise UnsafeXMLError(str(exc)) from exc
-
-
 __all__ = [
     "UnsafeXMLError",
     "assert_no_doctype",
-    "parse_xml",
-    "parse_xml_file",
     "strip_doctype_declarations",
 ]

@@ -94,12 +94,12 @@ _ENVS_DROP_OPTIONAL_ARG: frozenset[str] = frozenset(
 def has_latex_environments(latex: str) -> bool:
     """Fast check whether the string contains a LaTeX ``\\begin{...}`` environment.
 
-    The extractors emit a *spaced* dialect — ``\\begin { pmatrix }`` — so a
-    literal ``\\begin{`` test misses the production spelling. Accept whitespace
-    between ``\\begin`` and its opening brace, which is valid LaTeX and the
-    exact shape Docling emits. (``typstify_math`` also normalizes before this
-    gate, but the check stays permissive so it cannot silently skip an
-    environment if the call order ever changes.)
+    The extractors may emit a *spaced* dialect — ``\\begin { pmatrix }`` — so a
+    literal ``\\begin{`` test misses that spelling. Accept whitespace
+    between ``\\begin`` and its opening brace, which is valid LaTeX.
+    (``typstify_math`` also normalizes before this gate, but the check stays
+    permissive so it cannot silently skip an environment if the call order ever
+    changes.)
     """
     return re.search(r"\\begin\s*\{", latex) is not None
 

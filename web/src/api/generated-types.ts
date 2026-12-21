@@ -331,6 +331,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{job_id}/glossary-candidates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Glossary Candidates */
+        get: operations["list_glossary_candidates_api_jobs__job_id__glossary_candidates_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{job_id}/work/claim": {
         parameters: {
             query?: never;
@@ -812,6 +829,16 @@ export interface components {
              * @default []
              */
             glossary: components["schemas"]["GlossaryTerm"][];
+            /**
+             * Tm Hints
+             * @default []
+             */
+            tm_hints: components["schemas"]["TmHint"][];
+            /**
+             * Attempt
+             * @default 1
+             */
+            attempt: number;
         };
         /** CreateJobRequest */
         CreateJobRequest: {
@@ -961,6 +988,15 @@ export interface components {
             evidence?: {
                 [key: string]: unknown;
             };
+        };
+        /** GlossaryCandidate */
+        GlossaryCandidate: {
+            /** Term */
+            term: string;
+            /** Occurrences */
+            occurrences: number;
+            /** Sample Block Id */
+            sample_block_id: string;
         };
         /** GlossaryTerm */
         GlossaryTerm: {
@@ -1190,6 +1226,15 @@ export interface components {
             target_text: string;
             /** Updated At */
             updated_at: string;
+        };
+        /** TmHint */
+        TmHint: {
+            /** Source Text */
+            source_text: string;
+            /** Target Text */
+            target_text: string;
+            /** Similarity */
+            similarity: number;
         };
         /** UpsertGlossaryRequest */
         UpsertGlossaryRequest: {
@@ -1953,6 +1998,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GateResultRecord"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_glossary_candidates_api_jobs__job_id__glossary_candidates_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                min_occurrences?: number;
+            };
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryCandidate"][];
                 };
             };
             /** @description Validation Error */

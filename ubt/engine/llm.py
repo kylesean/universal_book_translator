@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import logging
 from collections.abc import Sequence
 from typing import Any, Protocol
 
@@ -18,8 +17,6 @@ from pydantic import BaseModel, ConfigDict
 
 from ubt.core.text_decode import sanitize_xml_text
 from ubt.store.models import GlossaryTerm
-
-logger = logging.getLogger(__name__)
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
@@ -126,7 +123,7 @@ class MockLlmClient:
 
 
 class OpenAICompatibleClient:
-    """Async OpenAI-compatible structured-outputs client with automatic fallback."""
+    """Async OpenAI-compatible structured-outputs client with connection pooling & fallback."""
 
     def __init__(
         self,
@@ -140,6 +137,36 @@ class OpenAICompatibleClient:
         self._api_base = api_base.rstrip("/")
         self._api_key = api_key
         self._timeout_s = timeout_s
+        self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        loop = asyncio.get_running_loop()
+        if (
+            self._client is None
+            or self._client.is_closed
+            or (self._client_loop is not None and self._client_loop is not loop)
+        ):
+            self._client = httpx.AsyncClient(
+                timeout=self._timeout_s,
+                trust_env=False,
+                limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+            )
+            self._client_loop = loop
+        return self._client
+
+    async def aclose(self) -> None:
+        """Close the pooled HTTP client cleanly."""
+        if self._client is not None and not self._client.is_closed:
+            await self._client.aclose()
+        self._client = None
+        self._client_loop = None
+
+    async def __aenter__(self) -> OpenAICompatibleClient:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        await self.aclose()
 
     async def translate_batch(
         self,
@@ -177,39 +204,39 @@ class OpenAICompatibleClient:
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
 
-        async with httpx.AsyncClient(timeout=self._timeout_s, trust_env=False) as client:
-            last_exc: Exception | None = None
-            data: dict[str, Any] | None = None
-            for attempt in range(4):
-                try:
+        client = self._get_client()
+        last_exc: Exception | None = None
+        data: dict[str, Any] | None = None
+        for attempt in range(4):
+            try:
+                resp = await client.post(
+                    f"{self._api_base}/chat/completions", headers=headers, json=body
+                )
+                if resp.status_code == 400 and body["response_format"]["type"] == "json_schema":
+                    body["response_format"] = {"type": "json_object"}
                     resp = await client.post(
                         f"{self._api_base}/chat/completions", headers=headers, json=body
                     )
-                    if resp.status_code == 400 and body["response_format"]["type"] == "json_schema":
-                        body["response_format"] = {"type": "json_object"}
-                        resp = await client.post(
-                            f"{self._api_base}/chat/completions", headers=headers, json=body
-                        )
-                    if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < 3:
-                        retry_after = resp.headers.get("retry-after", "").strip()
-                        delay = (
-                            float(retry_after)
-                            if retry_after.isdigit()
-                            else min(8.0, 0.5 * (2**attempt))
-                        )
-                        await asyncio.sleep(min(delay, 30.0))
-                        continue
-                    resp.raise_for_status()
-                    data = resp.json()
-                    break
-                except (httpx.TimeoutException, httpx.TransportError) as exc:
-                    last_exc = exc
-                    if attempt < 3:
-                        await asyncio.sleep(min(8.0, 0.5 * (2**attempt)))
-                        continue
-                    raise
-            if data is None:
-                raise RuntimeError(f"LLM request failed after retries: {last_exc}")
+                if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < 3:
+                    retry_after = resp.headers.get("retry-after", "").strip()
+                    delay = (
+                        float(retry_after)
+                        if retry_after.isdigit()
+                        else min(8.0, 0.5 * (2**attempt))
+                    )
+                    await asyncio.sleep(min(delay, 30.0))
+                    continue
+                resp.raise_for_status()
+                data = resp.json()
+                break
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt < 3:
+                    await asyncio.sleep(min(8.0, 0.5 * (2**attempt)))
+                    continue
+                raise
+        if data is None:
+            raise RuntimeError(f"LLM request failed after retries: {last_exc}")
 
         choice = data["choices"][0]
         if str(choice.get("finish_reason") or "") == "length":

@@ -13,6 +13,7 @@ import io
 import json
 import os
 import re
+import threading
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -305,6 +306,30 @@ class StructuredVlmDriver:
             os.environ.get("UBT_ALLOW_PAGE_UPLOAD", "").strip().lower() in {"1", "true", "yes"}
         )
         self.timeout_s = timeout_s
+        self._tls = threading.local()
+        self._clients_lock = threading.Lock()
+        self._clients: list[httpx.Client] = []
+
+    def _thread_client(self) -> httpx.Client:
+        client: httpx.Client | None = getattr(self._tls, "client", None)
+        if client is None or client.is_closed:
+            client = httpx.Client(
+                timeout=self.timeout_s,
+                trust_env=False,
+                limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+            )
+            self._tls.client = client
+            with self._clients_lock:
+                self._clients.append(client)
+        return client
+
+    def close(self) -> None:
+        with self._clients_lock:
+            clients = list(self._clients)
+            self._clients.clear()
+        for client in clients:
+            if not client.is_closed:
+                client.close()
 
     def recognize(
         self,
@@ -321,7 +346,7 @@ class StructuredVlmDriver:
             )
 
         buf = io.BytesIO()
-        image.convert("RGB").save(buf, format="PNG", optimize=True)
+        image.convert("RGB").save(buf, format="PNG", compress_level=1)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
         payload: dict[str, Any] = {
@@ -345,10 +370,10 @@ class StructuredVlmDriver:
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        with httpx.Client(timeout=self.timeout_s, trust_env=False) as client:
-            resp = client.post(f"{self.endpoint}/chat/completions", headers=headers, json=payload)
-            resp.raise_for_status()
-            data = resp.json()
+        client = self._thread_client()
+        resp = client.post(f"{self.endpoint}/chat/completions", headers=headers, json=payload)
+        resp.raise_for_status()
+        data = resp.json()
 
         choice = data["choices"][0]
         truncated = str(choice.get("finish_reason") or "") == "length"

@@ -1,0 +1,155 @@
+import { describe, expect, it } from 'bun:test'
+import {
+  ApiError,
+  artifactDownloadUrl,
+  sourcePageImageUrl,
+  type ArtifactRecord,
+  type JobEventFrame,
+} from '@/api/client'
+import {
+  checkInlineAnchors,
+  hasInlineAnchors,
+  parseAnchorBadgeToken,
+  prepareInlineAnchorsForMarkdown,
+} from '@/lib/inlineAnchors'
+import {
+  classifyEventLevel,
+  describeEvent,
+  statusBadgeTone,
+} from '@/views/mission-control/eventHelpers'
+import {
+  artifactFilename,
+  formatArtifactSize,
+  isPreviewableArtifact,
+} from '@/views/quality-gate/artifactHelpers'
+import { formatFileSize } from '@/views/wizard/wizardHelpers'
+import { toneForStatus } from '@/views/doctor/status'
+
+describe('MissionControl eventHelpers', () => {
+  it('renders plural work_unit_ids for work_claimed events in both languages', () => {
+    const ev: JobEventFrame = {
+      seq: 10,
+      job_id: 'job_0123456789ab',
+      kind: 'work_claimed',
+      payload: {
+        worker_id: 'llm-worker-0',
+        work_unit_ids: ['job_0123456789ab_wu_0000', 'job_0123456789ab_wu_0001'],
+      },
+      created_at: '2026-12-21T00:00:00Z',
+    }
+    expect(describeEvent(ev, true)).toContain('job_0123456789ab_wu_0000, job_0123456789ab_wu_0001')
+    expect(describeEvent(ev, false)).toBe(
+      'Worker llm-worker-0 claimed job_0123456789ab_wu_0000, job_0123456789ab_wu_0001'
+    )
+    expect(classifyEventLevel(ev)).toBe('INFO')
+  })
+
+  it('describes tm_prefilled and classifies work_released as WARN', () => {
+    const prefill: JobEventFrame = {
+      seq: 2,
+      job_id: 'job_0123456789ab',
+      kind: 'tm_prefilled',
+      payload: { blocks: 14 },
+      created_at: '2026-12-21T00:00:00Z',
+    }
+    expect(describeEvent(prefill, true)).toContain('14')
+    expect(describeEvent(prefill, false)).toContain('14')
+
+    const released: JobEventFrame = {
+      seq: 3,
+      job_id: 'job_0123456789ab',
+      kind: 'work_released',
+      payload: { work_unit_id: 'wu_0001', status: 'pending', error: 'timeout' },
+      created_at: '2026-12-21T00:00:00Z',
+    }
+    expect(classifyEventLevel(released)).toBe('ERROR')
+    expect(describeEvent(released, false)).toContain('wu_0001')
+
+    const releasedNoErr: JobEventFrame = {
+      seq: 4,
+      job_id: 'job_0123456789ab',
+      kind: 'work_released',
+      payload: { work_unit_id: 'wu_0002', status: 'pending' },
+      created_at: '2026-12-21T00:00:00Z',
+    }
+    expect(classifyEventLevel(releasedNoErr)).toBe('WARN')
+  })
+
+  it('maps job statuses to distinct badge tones', () => {
+    expect(statusBadgeTone('completed')).toContain('emerald')
+    expect(statusBadgeTone('running')).toContain('blue')
+    expect(statusBadgeTone('verifying')).toContain('amber')
+    expect(statusBadgeTone('failed')).toContain('destructive')
+    expect(statusBadgeTone('planned')).toContain('secondary')
+  })
+})
+
+describe('inlineAnchors', () => {
+  it('detects missing rigid anchors and unbalanced paired tags', () => {
+    const src = 'See equation <f1/> and note <n2/> with <b1>bold</b1>.'
+    expect(hasInlineAnchors(src)).toBe(true)
+    expect(hasInlineAnchors('Plain text')).toBe(false)
+
+    const ok = checkInlineAnchors(src, '见公式 <f1/> 和注释 <n2/> 与 <b1>粗体</b1>。')
+    expect(ok.missingRigid).toEqual([])
+    expect(ok.unpairedTags).toEqual([])
+
+    const broken = checkInlineAnchors(src, '见公式 <f1/> 与 <b1>未闭合')
+    expect(broken.missingRigid).toEqual(['<n2/>'])
+    expect(broken.unpairedTags).toEqual(['<b1>'])
+  })
+
+  it('prepares anchors for markdown and parses badge tokens', () => {
+    const md = prepareInlineAnchorsForMarkdown('Formula <f3/> and <b1><i2>hi</i2></b1>')
+    expect(md).toContain('**')
+    expect(md).toContain('⟦UBT_ANCHOR:f3⟧')
+    expect(parseAnchorBadgeToken('⟦UBT_ANCHOR:f3⟧')).toEqual({
+      kind: 'f',
+      id: 'f3',
+      rawTag: '<f3/>',
+    })
+    expect(parseAnchorBadgeToken('not-a-token')).toBeNull()
+  })
+})
+
+describe('artifact, wizard, doctor, and API URL helpers', () => {
+  const sampleArt: ArtifactRecord = {
+    artifact_id: 'art_1',
+    job_id: 'job_0123456789ab',
+    format: 'pdf',
+    layout_variant: 'bilingual',
+    path: '/data/jobs/job_0123456789ab/artifacts/paper_zh_bilingual.pdf',
+    sha256: 'a'.repeat(64),
+    size_bytes: 2 * 1024 * 1024,
+    created_at: '2026-12-21T00:00:00Z',
+  }
+
+  it('handles artifact helpers accurately', () => {
+    expect(isPreviewableArtifact(sampleArt)).toBe(true)
+    expect(isPreviewableArtifact({ ...sampleArt, format: 'epub' })).toBe(false)
+    expect(formatArtifactSize(512)).toBe('512 B')
+    expect(formatArtifactSize(2048)).toBe('2.0 KB')
+    expect(formatArtifactSize(sampleArt.size_bytes)).toBe('2.00 MB')
+    expect(artifactFilename(sampleArt)).toBe('paper_zh_bilingual.pdf')
+  })
+
+  it('validates wizard helpers, doctor tones, and API URLs', () => {
+    expect(formatFileSize(900)).toBe('900 B')
+    expect(formatFileSize(1536)).toBe('2 KB')
+    expect(formatFileSize(3 * 1024 * 1024)).toBe('3.0 MB')
+
+    expect(toneForStatus('FAIL')).toBe('fail')
+    expect(toneForStatus('WARN')).toBe('warn')
+    expect(toneForStatus('SKIP')).toBe('skip')
+    expect(toneForStatus('PASS')).toBe('ok')
+
+    expect(artifactDownloadUrl('job_1', 'art_1')).toBe('/api/jobs/job_1/artifacts/art_1')
+    expect(artifactDownloadUrl('job_1', 'art_1', { inline: true })).toBe(
+      '/api/jobs/job_1/artifacts/art_1?inline=1'
+    )
+    expect(sourcePageImageUrl('job_1', 3, 120)).toBe('/api/jobs/job_1/pages/3/image?dpi=120')
+    const err = new ApiError(409, 'Conflict')
+    expect(err.status).toBe(409)
+    expect(err.message).toBe('Conflict')
+  })
+})
