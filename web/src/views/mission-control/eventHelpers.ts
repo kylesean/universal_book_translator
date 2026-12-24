@@ -16,6 +16,15 @@ export function classifyEventLevel(ev: JobEventFrame): Exclude<LogLevel, 'ALL'> 
   return 'INFO'
 }
 
+function safeNonNegCount(value: unknown): number {
+  if (typeof value === 'number' && Number.isFinite(value)) return Math.max(0, Math.trunc(value))
+  if (typeof value === 'string' && value.trim() !== '') {
+    const parsed = Number(value)
+    if (Number.isFinite(parsed)) return Math.max(0, Math.trunc(parsed))
+  }
+  return 0
+}
+
 export function describeEvent(ev: JobEventFrame, isZh: boolean): string {
   const p = ev.payload
   if (ev.kind === 'job_status') {
@@ -29,10 +38,11 @@ export function describeEvent(ev: JobEventFrame, isZh: boolean): string {
       : `TM prefill reused ${String(p.blocks ?? 0)} verified block(s)`
   }
   if (ev.kind === 'book_memory_updated') {
-    const src = String(p.source ?? 'unknown')
-    const rev = String(p.revision ?? 0)
-    const chapters = String(p.chapters ?? 0)
-    const entities = String(p.entities ?? 0)
+    const rawSrc = typeof p.source === 'string' ? p.source.trim() : ''
+    const src = rawSrc || 'unknown'
+    const rev = safeNonNegCount(p.revision)
+    const chapters = safeNonNegCount(p.chapters)
+    const entities = safeNonNegCount(p.entities)
     return isZh
       ? `全书记忆已更新（${src} · v${rev}）：${chapters} 个章节，${entities} 个实体`
       : `Book memory updated (${src}, v${rev}): ${chapters} chapter(s), ${entities} entity(ies)`

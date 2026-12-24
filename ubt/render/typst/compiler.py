@@ -213,7 +213,9 @@ def build_typst_source(
             "]"
         )
         if columns == 2:
-            body.append(f'#place(top, scope: "parent", float: true, {title_block})')
+            body.append(
+                f'#place(top, scope: "parent", float: true, {title_block.removeprefix("#")})'
+            )
         else:
             body.append(title_block)
 

@@ -335,14 +335,48 @@ class TranslationEngine:
     ) -> BookMemoryRecord:
         """Update selected fields of ``job_id``'s Book Memory atomically."""
         current = self.get_book_memory(job_id)
+        cleaned_chapters = current.chapters
+        if chapters is not None:
+            dedup_ch: dict[str, ChapterMemory] = {}
+            for ch in chapters:
+                sid = ch.section_id.strip()
+                if not sid:
+                    continue
+                dedup_ch[sid] = ChapterMemory(
+                    section_id=sid,
+                    title=ch.title.strip() or sid,
+                    summary=ch.summary.strip(),
+                    key_terms=tuple(
+                        dict.fromkeys(t.strip() for t in ch.key_terms if t and t.strip())
+                    ),
+                )
+            cleaned_chapters = tuple(dedup_ch.values())
+
+        cleaned_entities = current.entities
+        if entities is not None:
+            dedup_ent: dict[str, EntityEntry] = {}
+            for ent in entities:
+                src = ent.source.strip()
+                if not src:
+                    continue
+                dedup_ent[src.lower()] = ent.model_copy(
+                    update={
+                        "source": src,
+                        "target": ent.target.strip(),
+                        "notes": ent.notes.strip(),
+                        "occurrences": max(1, ent.occurrences),
+                    }
+                )
+            cleaned_entities = tuple(dedup_ent.values())
+
         updated = current.model_copy(
             update={
                 "book_summary": current.book_summary
                 if book_summary is None
                 else book_summary.strip(),
                 "style_guide": current.style_guide if style_guide is None else style_guide.strip(),
-                "chapters": current.chapters if chapters is None else tuple(chapters),
-                "entities": current.entities if entities is None else tuple(entities),
+                "chapters": cleaned_chapters,
+                "entities": cleaned_entities,
                 "source": source,
             }
         )
@@ -698,8 +732,16 @@ class TranslationEngine:
             self._settings.enable_book_memory_prescan if prescan_memory is None else prescan_memory
         )
         if should_prescan and hasattr(llm_client, "analyze_book_memory"):
-            cur_job = await self._store.run(self._store.get_job, job_id)
-            if cur_job is not None and cur_job.status != "cancelled":
+            cur_summary = await self._store.run(self._store.get_job_summary, job_id)
+            has_pending_units = (
+                cur_summary is not None
+                and cur_summary.completed_work_units < cur_summary.total_work_units
+            )
+            if (
+                cur_summary is not None
+                and cur_summary.job.status != "cancelled"
+                and (prescan_memory is True or has_pending_units)
+            ):
                 cur_mem = await self._store.run(self.get_book_memory, job_id)
                 if cur_mem.source == "heuristic":
                     await self._store.run(

@@ -98,6 +98,34 @@ describe('MissionControl eventHelpers', () => {
     }
     expect(describeEvent(emptyEv, true)).toContain('unknown · v0')
     expect(describeEvent(emptyEv, false)).toContain('unknown, v0')
+
+    const malformedEv: JobEventFrame = {
+      seq: 7,
+      job_id: 'job_0123456789ab',
+      kind: 'book_memory_updated',
+      payload: {
+        source: '   ',
+        revision: 'bad',
+        chapters: -3,
+        entities: { unexpected: true },
+      },
+      created_at: '2026-12-24T00:00:00Z',
+    }
+    expect(describeEvent(malformedEv, true)).toBe('全书记忆已更新（unknown · v0）：0 个章节，0 个实体')
+    expect(describeEvent(malformedEv, false)).toBe(
+      'Book memory updated (unknown, v0): 0 chapter(s), 0 entity(ies)'
+    )
+
+    const trimmedEv: JobEventFrame = {
+      seq: 8,
+      job_id: 'job_0123456789ab',
+      kind: 'book_memory_updated',
+      payload: { source: ' agent ', revision: '3', chapters: 2.9, entities: '7' },
+      created_at: '2026-12-24T00:00:00Z',
+    }
+    expect(describeEvent(trimmedEv, false)).toBe(
+      'Book memory updated (agent, v3): 2 chapter(s), 7 entity(ies)'
+    )
   })
 
   it('maps job statuses to distinct badge tones', () => {

@@ -282,6 +282,17 @@ def test_mitex_compile_complex_latex_fallback_and_gate(tmp_path: Path) -> None:
     assert out_pdf.is_file()
     assert out_pdf.stat().st_size > 2000
 
+    # Two-column layout with title block + MiTeX must also compile cleanly
+    out_twocol = compile_document_to_pdf(
+        doc,
+        {},
+        BlobStore(tmp_path / "blobs"),
+        tmp_path / "mitex_twocol.pdf",
+        ExportOptions(target_lang="zh", layout="two-col"),
+    )
+    assert out_twocol.is_file()
+    assert out_twocol.stat().st_size > 2000
+
 
 # ---------------------------------------------------------------------------
 # 3. Book Memory Pre-Translation Scanner (LLM + MCP + API Shared)
@@ -508,8 +519,8 @@ def test_book_memory_shared_between_mcp_agent_llm_and_rest_api(
     assert mol_keep["target"] == "分子网络基准"
     assert mol_keep["locked"] is True
 
-    # Explicitly setting override_locked=True via MCP updates the locked entry and lock state
-    mem_over = asyncio.run(
+    # Explicitly setting override_locked=True via MCP without `locked` preserves locked=True
+    mem_over_keep_lock = asyncio.run(
         ubt_book_memory(
             jid,
             action="upsert_entities",
@@ -517,16 +528,35 @@ def test_book_memory_shared_between_mcp_agent_llm_and_rest_api(
                 {
                     "source": "MoleculeNet",
                     "target": "分子网络基准数据集",
-                    "category": "org",
-                    "locked": True,
+                    "category": "term",
                 }
             ],
             override_locked=True,
         )
     )
-    mol_over = next(e for e in mem_over["entities"] if e["source"] == "MoleculeNet")
+    mol_over = next(e for e in mem_over_keep_lock["entities"] if e["source"] == "MoleculeNet")
     assert mol_over["target"] == "分子网络基准数据集"
+    assert mol_over["category"] == "term"
     assert mol_over["locked"] is True
+
+    # Explicitly setting override_locked=True with locked=False via MCP unlocks the entry
+    mem_unlock = asyncio.run(
+        ubt_book_memory(
+            jid,
+            action="upsert_entities",
+            entities=[
+                {
+                    "source": "MoleculeNet",
+                    "target": "临时解锁译名",
+                    "locked": False,
+                }
+            ],
+            override_locked=True,
+        )
+    )
+    mol_unlock = next(e for e in mem_unlock["entities"] if e["source"] == "MoleculeNet")
+    assert mol_unlock["target"] == "临时解锁译名"
+    assert mol_unlock["locked"] is False
 
     # Restore original locked target via override_locked=True so downstream REST assertion checks it
     mem_restore = asyncio.run(
@@ -546,6 +576,7 @@ def test_book_memory_shared_between_mcp_agent_llm_and_rest_api(
     )
     mol_restore = next(e for e in mem_restore["entities"] if e["source"] == "MoleculeNet")
     assert mol_restore["target"] == "分子网络基准"
+    assert mol_restore["locked"] is True
 
     # 3. MCP claims WorkUnit #1 and submits WITH a newly discovered entity
     claimed1 = ubt_claim_work(jid, worker_id="mcp-agent-1", limit=1)
@@ -860,6 +891,49 @@ def test_book_memory_hardening_nulls_digest_budget_locks_and_legacy(tmp_path: Pa
         assert any(
             e.source == "Quantum Graphs" and e.target == "量子图" for e in mem_legacy.entities
         )
+
+        # update_book_memory drops blank-source entries and deduplicates case-insensitively
+        updated_clean = eng.update_book_memory(
+            jid_legacy,
+            entities=[
+                EntityEntry(source="   ", target="ignored"),
+                EntityEntry(source="Beta", target="旧贝塔"),
+                EntityEntry(source="beta", target="新贝塔", occurrences=0),
+            ],
+        )
+        assert len(updated_clean.entities) == 1
+        assert updated_clean.entities[0].source == "beta"
+        assert updated_clean.entities[0].target == "新贝塔"
+        assert updated_clean.entities[0].occurrences == 1
+
+        # 100% TM-prefilled job (0 pending work units) skips auto LLM pre-scan to avoid wasted calls
+        tm_book = tmp_path / "tm_book.md"
+        tm_book.write_text("# TM Book\n\nCached paragraph text for TM prefill.\n", encoding="utf-8")
+        jid_tm1 = eng.create_job(tm_book, target_lang="zh").job.job_id
+        asyncio.run(eng.run_llm_worker(jid_tm1, llm_client=MockLlmClient("zh")))
+        sum_tm2 = eng.create_job(tm_book, target_lang="zh")
+        assert sum_tm2.total_work_units == 0
+        tm_prescan_calls = 0
+
+        class _TmSpyClient(MockLlmClient):
+            async def analyze_book_memory(
+                self, *, target_lang: str, profile: str, digest: dict[str, Any]
+            ) -> dict[str, Any]:
+                nonlocal tm_prescan_calls
+                tm_prescan_calls += 1
+                return await super().analyze_book_memory(
+                    target_lang=target_lang, profile=profile, digest=digest
+                )
+
+        asyncio.run(eng.run_llm_worker(sum_tm2.job.job_id, llm_client=_TmSpyClient("zh")))
+        assert tm_prescan_calls == 0
+        # Explicit prescan_memory=True still runs pre-scan on demand
+        asyncio.run(
+            eng.run_llm_worker(
+                sum_tm2.job.job_id, llm_client=_TmSpyClient("zh"), prescan_memory=True
+            )
+        )
+        assert tm_prescan_calls == 1
     finally:
         eng.close()
 

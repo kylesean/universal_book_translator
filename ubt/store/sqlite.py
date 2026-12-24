@@ -1801,12 +1801,16 @@ class SqliteJobStore:
                         }
                     )
                     continue
+                category_explicit = "category" in item.model_fields_set
+                locked_explicit = "locked" in item.model_fields_set
                 merged[key] = EntityEntry(
                     source=prev.source,
                     target=item.target.strip() or prev.target,
-                    category=item.category if item.category != "term" else prev.category,
+                    category=item.category
+                    if (category_explicit or item.category != "term")
+                    else prev.category,
                     notes=item.notes.strip() or prev.notes,
-                    locked=item.locked,
+                    locked=item.locked if locked_explicit else prev.locked,
                     occurrences=max(prev.occurrences, item.occurrences),
                 )
             ordered = tuple(
