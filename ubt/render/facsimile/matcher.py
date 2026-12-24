@@ -21,6 +21,8 @@ from ubt.ir import Document
 
 _BABELDOC_PLACEHOLDER_RE = re.compile(r"</?b\d+>|\{v\d+\}")
 _BABELDOC_OPEN_FORMULA_RE = re.compile(r"<b\d+>|\{v\d+\}")
+_CITATION_BRACKET_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?。！？;；])\s*")
 _DISPLAY_MATH_RE = re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", re.DOTALL)
 _INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$")
 _CURRENCY_RE = re.compile(
@@ -50,6 +52,7 @@ def normalize_for_match(text: str) -> str:
     s = unicodedata.normalize("NFKC", text)
     s = _BABELDOC_PLACEHOLDER_RE.sub(" ", s)
     s = _strip_math_spans(s)
+    s = _CITATION_BRACKET_RE.sub(" ", s)
     s = _HYPHEN_BREAK_RE.sub(r"\1\2", s)
     s = _WS_RE.sub(" ", s).strip().lower()
     return s
@@ -222,18 +225,25 @@ class UbtTranslationIndex:
         q_tokens = frozenset(_TOKEN_RE.findall(norm))
         candidate_indices = self._rank_candidates(q_tokens)
 
-        # Stage 3: high-similarity fuzzy match with dynamic quick_ratio pruning
-        # (checked before composite when query length matches top candidate closely)
+        # Stage 3: composite match FIRST when BabelDOC merges 2+ UBT blocks into one box
+        # (e.g. a multi-block Abstract) so fuzzy matching never drops the leading/trailing block.
+        composite = self._match_composite(norm, akey, candidate_indices)
+        if composite is not None:
+            self.stats.composite_hits += 1
+            return reconcile_babeldoc_placeholders(text, composite)
+
+        # Stage 4: high-similarity fuzzy match with dynamic quick_ratio pruning
         fuzzy = self._match_fuzzy(norm, q_tokens, candidate_indices)
         if fuzzy is not None:
             self.stats.fuzzy_hits += 1
             return reconcile_babeldoc_placeholders(text, fuzzy)
 
-        # Stage 4: composite match when BabelDOC merges 2+ UBT blocks into one box
-        composite = self._match_composite(norm, akey, candidate_indices)
-        if composite is not None:
-            self.stats.composite_hits += 1
-            return reconcile_babeldoc_placeholders(text, composite)
+        # Stage 4b: proportional sub-block slice when BabelDOC splits ONE UBT paragraph
+        # into 2+ smaller boxes (e.g. around inline citations/italics).
+        sliced = self._match_subblock_slice(norm, q_tokens, candidate_indices)
+        if sliced is not None:
+            self.stats.fuzzy_hits += 1
+            return reconcile_babeldoc_placeholders(text, sliced)
 
         # Stage 5: optional live fallback or safe passthrough
         if self._fallback_fn is not None:
@@ -313,9 +323,12 @@ class UbtTranslationIndex:
         q_len = len(norm_query)
         if q_len < 8:
             return None
+        # Stricter guard on short headings/titles so broken font fragments never overwrite a full title
+        min_len_ratio = 0.72 if q_len < 60 else 0.55
+        min_ratio = 0.80 if q_len < 60 else self._fuzzy_threshold
         best_ratio = 0.0
         best_translation: str | None = None
-        cutoff = self._fuzzy_threshold
+        cutoff = min_ratio
         q_tok_len = len(q_tokens)
         sm = SequenceMatcher(None, norm_query, "")
         for idx in candidate_indices:
@@ -324,7 +337,7 @@ class UbtTranslationIndex:
             if e_len == 0:
                 continue
             len_ratio = (q_len / e_len) if q_len < e_len else (e_len / q_len)
-            if len_ratio < 0.55:
+            if len_ratio < min_len_ratio:
                 continue
             if q_tok_len >= 4 and ent.tokens:
                 shared = len(q_tokens & ent.tokens)
@@ -341,9 +354,73 @@ class UbtTranslationIndex:
                     cutoff = best_ratio
                 if best_ratio >= 0.96:
                     break
-        if best_ratio >= self._fuzzy_threshold and best_translation is not None:
+        if best_ratio >= min_ratio and best_translation is not None:
             return best_translation
         return None
+
+    def _match_subblock_slice(
+        self, norm_query: str, q_tokens: frozenset[str], candidate_indices: list[int]
+    ) -> str | None:
+        """Align a BabelDOC sub-paragraph split against a larger containing UBT block."""
+        q_len = len(norm_query)
+        if q_len < 40 or len(q_tokens) < 5:
+            return None
+        for idx in candidate_indices:
+            ent = self._entries[idx]
+            e_len = len(ent.norm_source)
+            if e_len <= q_len:
+                continue
+            # Require high containment of query tokens inside the larger UBT block
+            shared = len(q_tokens & ent.tokens)
+            if shared / len(q_tokens) < 0.78:
+                continue
+            pos = ent.norm_source.find(norm_query)
+            if pos >= 0:
+                start_frac = pos / e_len
+                end_frac = (pos + q_len) / e_len
+            else:
+                # Approximate start/end using first and last matching 24-char anchors
+                head = norm_query[: min(24, q_len)]
+                tail = norm_query[max(0, q_len - 24) :]
+                p_start = ent.norm_source.find(head)
+                p_end = ent.norm_source.find(tail)
+                if p_start < 0 and p_end < 0:
+                    continue
+                if p_start >= 0 and p_end >= p_start:
+                    start_frac = p_start / e_len
+                    end_frac = min(1.0, (p_end + len(tail)) / e_len)
+                elif p_start >= 0:
+                    start_frac = p_start / e_len
+                    end_frac = min(1.0, (p_start + q_len) / e_len)
+                else:
+                    end_frac = min(1.0, (p_end + len(tail)) / e_len)
+                    start_frac = max(0.0, end_frac - q_len / e_len)
+            return _slice_translation_proportionally(ent.translation, start_frac, end_frac)
+        return None
+
+
+def _slice_translation_proportionally(translated: str, start_frac: float, end_frac: float) -> str:
+    """Slice ``translated`` cleanly along sentence boundaries matching ``[start_frac, end_frac]``."""
+    text = translated.strip()
+    if not text or (start_frac <= 0.05 and end_frac >= 0.95):
+        return text
+    sentences = [s for s in _SENTENCE_SPLIT_RE.split(text) if s.strip()]
+    if len(sentences) >= 2:
+        total_chars = sum(len(s) for s in sentences)
+        picked: list[str] = []
+        acc = 0
+        for sent in sentences:
+            mid_frac = (acc + len(sent) * 0.5) / max(1, total_chars)
+            acc += len(sent)
+            if start_frac - 0.03 <= mid_frac <= end_frac + 0.03:
+                picked.append(sent)
+        if picked:
+            return " ".join(picked).strip()
+    # Character fallback for single long sentence without internal punctuation
+    n = len(text)
+    s_idx = max(0, min(n - 1, int(n * start_frac)))
+    e_idx = max(s_idx + 1, min(n, int(n * end_frac)))
+    return text[s_idx:e_idx].strip()
 
 
 __all__ = [

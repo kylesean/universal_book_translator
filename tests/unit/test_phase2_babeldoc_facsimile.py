@@ -205,6 +205,47 @@ def test_ubt_translation_index_matching_cascade_and_placeholders() -> None:
     assert res_short == "[FB]Running Header 2026"
     assert fallback_calls == ["Running Header 2026"]
 
+    # 7. Sub-block proportional slice when BabelDOC splits a multi-sentence UBT paragraph
+    long_doc = Document(
+        doc_id="pdf_split",
+        source_format="pdf",
+        source_sha256="b" * 64,
+        source_lang="en",
+        title="Split Test",
+        sections=(Section(section_id="sec_0000", title="Intro", level=1, order=0),),
+        blocks=(
+            Block(
+                block_id="blk_long",
+                section_id="sec_0000",
+                order=0,
+                payload=ParagraphPayload(
+                    text=(
+                        "As inference deployments move to the edge [43, 45], looped architectures "
+                        "keep parameter count fixed. However, they still create KV-caches at each "
+                        "recurrence, causing memory overhead to grow linearly."
+                    )
+                ),
+            ),
+        ),
+    )
+    long_idx = UbtTranslationIndex(
+        long_doc,
+        {
+            "blk_long": (
+                "随着推理部署向边缘迁移，循环架构能够保持参数量固定。"
+                "然而，它们仍会在每次循环中创建 KV 缓存，导致内存开销线性增长。"
+            )
+        },
+    )
+    part_a = long_idx.lookup(
+        "As inference deployments move to the edge <b1>, looped architectures keep parameter count fixed."
+    )
+    part_b = long_idx.lookup(
+        "However, they still create KV-caches at each recurrence, causing memory overhead to grow linearly."
+    )
+    assert "参数量固定" in part_a and "线性增长" not in part_a
+    assert "线性增长" in part_b and "参数量固定" not in part_b
+
     assert idx.stats.exact_hits >= 2
     assert idx.stats.alnum_hits >= 1
     assert idx.stats.composite_hits >= 1
