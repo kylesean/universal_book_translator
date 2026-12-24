@@ -1,13 +1,14 @@
-"""UBT CLI: 8 crisp, orthogonal commands backed by TranslationEngine.
+"""UBT CLI: 9 crisp, orthogonal commands backed by TranslationEngine.
 
 1. ``ubt translate`` — parse, translate (LLM or dry-run), verify, and export
 2. ``ubt status`` — inspect jobs or single-job progress/issues/artifacts
 3. ``ubt export`` — re-export an existing job into PDF/EPUB/HTML/Markdown/DOCX
-4. ``ubt glossary`` — manage global or job-scoped terminology
-5. ``ubt serve`` — launch Security-by-Default REST + SSE API & Web Console
-6. ``ubt mcp`` — start the 11-tool MCP stdio server for external Agents
-7. ``ubt config`` — inspect or initialize settings
-8. ``ubt doctor`` — verify Python, PyMuPDF, Typst, optional scan extra, and API config
+4. ``ubt qe`` — run tiered semantic Quality Estimation (QE) & list riskiest blocks
+5. ``ubt glossary`` — manage global or job-scoped terminology
+6. ``ubt serve`` — launch Security-by-Default REST + SSE API & Web Console
+7. ``ubt mcp`` — start the 12-tool MCP stdio server for external Agents
+8. ``ubt config`` — inspect or initialize settings
+9. ``ubt doctor`` — verify Python, PyMuPDF, Typst, MiTeX, BabelDOC, QE, and API config
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any, Literal
 
 import typer
 from rich.console import Console
@@ -213,6 +214,93 @@ def export_command(
         )
     except Exception as exc:
         console.print(f"[bold red]Export failed:[/] {rich_escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        engine.close()
+
+
+@app.command("qe")
+def qe_command(
+    job_id: Annotated[str, typer.Argument(help="Existing job ID to score for semantic quality.")],
+    backend: Annotated[
+        Literal["auto", "heuristic", "metricx", "cometkiwi", "xcomet", "llm_critique", "hybrid"],
+        typer.Option(
+            "--backend",
+            "-b",
+            help="QE backend: auto|heuristic|metricx|cometkiwi|xcomet|llm_critique|hybrid",
+        ),
+    ] = "auto",
+    top_k: Annotated[
+        int, typer.Option("--top-k", help="Top-K riskiest blocks for LLM critique.")
+    ] = 5,
+    limit: Annotated[int, typer.Option("--limit", help="Max riskiest blocks to display.")] = 15,
+    provider: Annotated[str | None, typer.Option("--provider")] = None,
+    dry_run: Annotated[bool, typer.Option("--dry-run")] = False,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Run tiered semantic Quality Estimation (QE) and list the riskiest blocks."""
+    engine = TranslationEngine(Settings())
+    try:
+        job = engine.store.get_job(job_id)
+        if job is None:
+            console.print(f"[red]Job not found:[/] {rich_escape(job_id)}")
+            raise typer.Exit(code=1)
+        client: Any | None = None
+        if backend in {"llm_critique", "hybrid"}:
+            client, _ = engine.resolve_llm_client(
+                target_lang=job.target_lang, dry_run=dry_run, provider_name=provider
+            )
+
+        async def _run() -> Any:
+            try:
+                return await engine.score_job_qe(
+                    job_id,
+                    backend=backend,
+                    llm_client=client,
+                    critique_top_k=top_k,
+                )
+            finally:
+                if isinstance(client, OpenAICompatibleClient):
+                    await client.aclose()
+
+        summary = asyncio.run(_run())
+        scores = engine.store.list_qe_scores(job_id, sort_by_risk=True, limit=max(1, limit))
+        if as_json:
+            typer.echo(
+                json.dumps(
+                    {
+                        "summary": summary.model_dump(mode="json"),
+                        "top_risk": [s.model_dump(mode="json") for s in scores],
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return
+        console.print(
+            f"[bold]QE Summary ({summary.backend})[/] — scored {summary.scored_blocks}/{summary.total_translatable} | "
+            f"avg={summary.avg_score:.3f} | critical={summary.critical_risk_blocks} high={summary.high_risk_blocks} "
+            f"medium={summary.medium_risk_blocks} low={summary.low_risk_blocks}"
+        )
+        tbl = Table(title="Highest-Risk Blocks")
+        tbl.add_column("Block")
+        tbl.add_column("Score")
+        tbl.add_column("Risk")
+        tbl.add_column("Spans")
+        tbl.add_column("Summary")
+        for s in scores:
+            tbl.add_row(
+                s.block_id,
+                f"{s.score:.2f}",
+                s.risk_level,
+                str(len(s.error_spans)),
+                s.summary[:80],
+            )
+        console.print(tbl)
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        console.print(f"[bold red]QE failed:[/] {rich_escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     finally:
         engine.close()

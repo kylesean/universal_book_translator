@@ -21,6 +21,57 @@ WorkUnitState = Literal["pending", "claimed", "submitted", "verified", "failed"]
 GateSeverity = Literal["info", "major", "critical"]
 BookMemorySource = Literal["heuristic", "llm", "agent", "hybrid"]
 EntityCategory = Literal["term", "person", "place", "org", "concept", "symbol"]
+QeBackendKind = Literal["heuristic", "metricx", "cometkiwi", "xcomet", "llm_critique", "hybrid"]
+QeRiskLevel = Literal["low", "medium", "high", "critical"]
+QeSpanSeverity = Literal["minor", "major", "critical"]
+
+
+class QeErrorSpan(BaseModel):
+    """Character-level defect span detected in a block's translated text."""
+
+    model_config = ConfigDict(frozen=True)
+
+    start: int = Field(ge=0)
+    end: int = Field(ge=0)
+    text: str = ""
+    category: str = "accuracy"
+    severity: QeSpanSeverity = "major"
+    note: str = ""
+
+
+class QeScoreRecord(BaseModel):
+    """Per-block semantic Quality Estimation (QE) score & error spans."""
+
+    model_config = ConfigDict(frozen=True)
+
+    job_id: str
+    block_id: str
+    revision: int = 0
+    score: float = Field(ge=0.0, le=1.0)
+    risk_score: float = Field(ge=0.0, le=1.0)
+    risk_level: QeRiskLevel = "low"
+    backend: QeBackendKind = "heuristic"
+    model_name: str = "layer0-signals"
+    summary: str = ""
+    error_spans: tuple[QeErrorSpan, ...] = ()
+    updated_at: str = ""
+
+
+class QeSummary(BaseModel):
+    """Job-wide QE risk distribution & average quality score."""
+
+    model_config = ConfigDict(frozen=True)
+
+    job_id: str
+    scored_blocks: int = 0
+    total_translatable: int = 0
+    avg_score: float = 1.0
+    critical_risk_blocks: int = 0
+    high_risk_blocks: int = 0
+    medium_risk_blocks: int = 0
+    low_risk_blocks: int = 0
+    backend: str = "heuristic"
+    model_name: str = ""
 
 
 class JobRecord(BaseModel):
@@ -55,6 +106,11 @@ class BlockRecord(BaseModel):
     revision: int = 0
     updated_at: str
     page: int | None = None
+    qe_score: float | None = None
+    qe_risk_level: QeRiskLevel | None = None
+    qe_backend: QeBackendKind | None = None
+    qe_summary: str = ""
+    qe_error_spans: tuple[QeErrorSpan, ...] = ()
 
 
 class WorkUnitRecord(BaseModel):
@@ -227,6 +283,12 @@ __all__ = [
     "JobSummary",
     "ProviderRecord",
     "ProviderSecretRecord",
+    "QeBackendKind",
+    "QeErrorSpan",
+    "QeRiskLevel",
+    "QeScoreRecord",
+    "QeSpanSeverity",
+    "QeSummary",
     "TmEntry",
     "WorkUnitRecord",
     "WorkUnitState",

@@ -31,6 +31,11 @@ import {
   isPdfSourceName,
 } from '@/views/wizard/wizardHelpers'
 import { toneForStatus } from '@/views/doctor/status'
+import {
+  qeRiskBadgeTone,
+  qeSpanCategoryLabel,
+  sliceHighlightedSegments,
+} from '@/views/review/qeHelpers'
 
 describe('MissionControl eventHelpers', () => {
   it('renders plural work_unit_ids for work_claimed events in both languages', () => {
@@ -229,5 +234,30 @@ describe('artifact, wizard, doctor, and API URL helpers', () => {
     const err = new ApiError(409, 'Conflict')
     expect(err.status).toBe(409)
     expect(err.message).toBe('Conflict')
+  })
+
+  it('handles QE risk helpers, span slicing, and qe_scored SSE descriptions', () => {
+    const qeEv: JobEventFrame = {
+      seq: 9,
+      job_id: 'job_0123456789ab',
+      kind: 'qe_scored',
+      payload: { backend: 'hybrid', scored_blocks: 20, high_risk_blocks: 3, avg_score: 0.91 },
+      created_at: '2026-12-25T00:00:00Z',
+    }
+    expect(describeEvent(qeEv, true)).toContain('已评 20 块，高风险 3 块，均分 91')
+    expect(describeEvent(qeEv, false)).toContain('QE scored 20 block(s) via hybrid')
+
+    expect(qeRiskBadgeTone('critical')).toContain('destructive')
+    expect(qeRiskBadgeTone('high')).toContain('amber')
+    expect(qeRiskBadgeTone('low')).toContain('emerald')
+    expect(qeSpanCategoryLabel('untranslate', true)).toBe('未译残留')
+    expect(qeSpanCategoryLabel('terminology', false)).toBe('Terminology')
+
+    const segments = sliceHighlightedSegments('Hello world test', [
+      { start: 6, end: 11, text: 'world', category: 'mistranslation', severity: 'major', note: 'bad' },
+      { start: 8, end: 12, text: 'overlap', category: 'fluency', severity: 'minor', note: 'ignored' },
+    ])
+    expect(segments.map((s) => s.text)).toEqual(['Hello ', 'world', ' test'])
+    expect(segments[1]?.span?.category).toBe('mistranslation')
   })
 })

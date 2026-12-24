@@ -24,7 +24,11 @@
     4. `artifact_integrity` — verifies compiled PDF/EPUB/DOCX/HTML/MD deliverables (XML well-formedness, embedded images, non-empty output).
     - Plus user-configured `glossary_enforcement` for explicit `strict=True` terms.
   - **Non-Blocking Advisories (`info`)**: Target-script absence on long blocks and `reference_conservation` (citations, footnotes, inline code, numbers) surface without false-positive export blocks.
-- **Editorial Web Operator Console**: Full-featured React 19 + shadcn/ui console with Chinese/English localization, multi-provider management, live SSE telemetry, side-by-side PDF page review, and one-click artifact preview.
+- **Tiered Quality Estimation (QE) & Review Loop**:
+  - **Layer 0 (Built-in, zero extra dependencies)**: Millisecond semantic-signal scorer catching untranslated source leakage, Book Memory/glossary drift, missing numbers/citations, length anomalies, and repetition loops with character-level error spans.
+  - **Layer 1 (Optional local neural QE, `uv sync --extra qe`)**: Commercial-safe **MetricX-24-Hybrid** (Apache-2.0) plus BYO-Weights **COMETKiwi** / **XCOMET-XL** (word-level error spans).
+  - **Layer 2 (Cloud Top-K LLM MQM Critique & Refine)**: Structured MQM critique over the riskiest Top-K blocks + one-click **AI Refine** right inside `ReviewWorkbench`, alongside risk-descending sorting and inline error-span highlighting.
+- **Editorial Web Operator Console**: Full-featured React 19 + shadcn/ui console with Chinese/English localization, multi-provider management, live SSE telemetry, side-by-side PDF page review, risk-ranked QE workbench, and one-click artifact preview.
 - **Security-by-Default**: Loopback-only binding unless `UBT_API_TOKEN` is configured, revocable `HttpOnly` session cookies with login rate limiting, `Origin` CSRF & TrustedHost guards, CSP-sandboxed inline previews, XML/ZIP bomb defenses, and `UBT_ALLOWED_DIRS` local-path sandboxing.
 
 ---
@@ -73,6 +77,9 @@ uv sync --extra dev
 
 # Optional: enable BabelDOC original-layout facsimile PDF engine (facsimile / facsimile-bilingual)
 uv sync --extra dev --extra facsimile
+
+# Optional: enable local neural QE models (MetricX-24-Hybrid Apache-2.0)
+uv sync --extra dev --extra qe
 
 # Verify Python, PyMuPDF, Typst, Vision VLM, and LLM configuration
 uv run ubt doctor
@@ -148,12 +155,13 @@ uv run ubt doctor --json
 
 ---
 
-## MCP Agent Server (11 Tools)
+## MCP Agent Server (12 Tools)
 
-External AI Agents can operate UBT directly over stdio (`uv run ubt mcp`) using 11 orthogonal tools:
+External AI Agents can operate UBT directly over stdio (`uv run ubt mcp`) using 12 orthogonal tools:
 
 - **Job Lifecycle**: `ubt_create_job`, `ubt_run_llm_job`, `ubt_list_jobs`, `ubt_job_status`
 - **Shared Book Memory**: `ubt_book_memory` (inspect, LLM pre-scan, update summaries/style guide, or dynamically upsert entities/terms shared with LLM workers)
+- **Tiered QE Review**: `ubt_qe_review` (run Layer 0/1/2 semantic QE scoring, inspect riskiest blocks, or AI-refine high-risk blocks)
 - **Lease-Protected Translation Loop**: `ubt_claim_work`, `ubt_submit_work`
 - **Review & Verification**: `ubt_list_issues`, `ubt_edit_block`, `ubt_verify_and_export`
 - **Terminology**: `ubt_glossary`

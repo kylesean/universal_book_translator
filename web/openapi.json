@@ -737,6 +737,20 @@
               ],
               "title": "Status Filter"
             }
+          },
+          {
+            "name": "sort_by",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "seq",
+                "risk"
+              ],
+              "type": "string",
+              "default": "seq",
+              "title": "Sort By"
+            }
           }
         ],
         "responses": {
@@ -864,6 +878,235 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BlockEditResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/blocks/{block_id}/refine": {
+      "post": {
+        "summary": "Refine Block",
+        "operationId": "refine_block_api_jobs__job_id__blocks__block_id__refine_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "block_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Block Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RefineBlockRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockRefineResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/qe": {
+      "get": {
+        "summary": "Get Qe Summary",
+        "operationId": "get_qe_summary_api_jobs__job_id__qe_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QeSummary"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/qe/scores": {
+      "get": {
+        "summary": "List Qe Scores",
+        "operationId": "list_qe_scores_api_jobs__job_id__qe_scores_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "min_risk",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Min Risk"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QeScoreRecord"
+                  },
+                  "title": "Response List Qe Scores Api Jobs  Job Id  Qe Scores Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/qe/score": {
+      "post": {
+        "summary": "Score Job Qe",
+        "operationId": "score_job_qe_api_jobs__job_id__qe_score_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ScoreQeRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QeSummary"
                 }
               }
             }
@@ -2146,6 +2389,66 @@
               }
             ],
             "title": "Page"
+          },
+          "qe_score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qe Score"
+          },
+          "qe_risk_level": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "low",
+                  "medium",
+                  "high",
+                  "critical"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qe Risk Level"
+          },
+          "qe_backend": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "heuristic",
+                  "metricx",
+                  "cometkiwi",
+                  "xcomet",
+                  "llm_critique",
+                  "hybrid"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qe Backend"
+          },
+          "qe_summary": {
+            "type": "string",
+            "title": "Qe Summary",
+            "default": ""
+          },
+          "qe_error_spans": {
+            "items": {
+              "$ref": "#/components/schemas/QeErrorSpan"
+            },
+            "type": "array",
+            "title": "Qe Error Spans",
+            "default": []
           }
         },
         "type": "object",
@@ -2160,6 +2463,48 @@
           "updated_at"
         ],
         "title": "BlockRecord"
+      },
+      "BlockRefineResult": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "block_id": {
+            "type": "string",
+            "title": "Block Id"
+          },
+          "qe_score": {
+            "$ref": "#/components/schemas/QeScoreRecord"
+          },
+          "revised_translation": {
+            "type": "string",
+            "title": "Revised Translation"
+          },
+          "applied": {
+            "type": "boolean",
+            "title": "Applied",
+            "default": false
+          },
+          "block": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BlockRecord"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "block_id",
+          "qe_score",
+          "revised_translation"
+        ],
+        "title": "BlockRefineResult"
       },
       "Body_assess_upload_api_jobs_assess_post": {
         "properties": {
@@ -3415,6 +3760,277 @@
         "title": "ProviderRecord",
         "description": "Public provider configuration (never exposes raw API key)."
       },
+      "QeErrorSpan": {
+        "properties": {
+          "start": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Start"
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "End"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text",
+            "default": ""
+          },
+          "category": {
+            "type": "string",
+            "title": "Category",
+            "default": "accuracy"
+          },
+          "severity": {
+            "type": "string",
+            "enum": [
+              "minor",
+              "major",
+              "critical"
+            ],
+            "title": "Severity",
+            "default": "major"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "QeErrorSpan",
+        "description": "Character-level defect span detected in a block's translated text."
+      },
+      "QeScoreRecord": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "block_id": {
+            "type": "string",
+            "title": "Block Id"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision",
+            "default": 0
+          },
+          "score": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Score"
+          },
+          "risk_score": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Risk Score"
+          },
+          "risk_level": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ],
+            "title": "Risk Level",
+            "default": "low"
+          },
+          "backend": {
+            "type": "string",
+            "enum": [
+              "heuristic",
+              "metricx",
+              "cometkiwi",
+              "xcomet",
+              "llm_critique",
+              "hybrid"
+            ],
+            "title": "Backend",
+            "default": "heuristic"
+          },
+          "model_name": {
+            "type": "string",
+            "title": "Model Name",
+            "default": "layer0-signals"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary",
+            "default": ""
+          },
+          "error_spans": {
+            "items": {
+              "$ref": "#/components/schemas/QeErrorSpan"
+            },
+            "type": "array",
+            "title": "Error Spans",
+            "default": []
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "block_id",
+          "score",
+          "risk_score"
+        ],
+        "title": "QeScoreRecord",
+        "description": "Per-block semantic Quality Estimation (QE) score & error spans."
+      },
+      "QeSummary": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "scored_blocks": {
+            "type": "integer",
+            "title": "Scored Blocks",
+            "default": 0
+          },
+          "total_translatable": {
+            "type": "integer",
+            "title": "Total Translatable",
+            "default": 0
+          },
+          "avg_score": {
+            "type": "number",
+            "title": "Avg Score",
+            "default": 1.0
+          },
+          "critical_risk_blocks": {
+            "type": "integer",
+            "title": "Critical Risk Blocks",
+            "default": 0
+          },
+          "high_risk_blocks": {
+            "type": "integer",
+            "title": "High Risk Blocks",
+            "default": 0
+          },
+          "medium_risk_blocks": {
+            "type": "integer",
+            "title": "Medium Risk Blocks",
+            "default": 0
+          },
+          "low_risk_blocks": {
+            "type": "integer",
+            "title": "Low Risk Blocks",
+            "default": 0
+          },
+          "backend": {
+            "type": "string",
+            "title": "Backend",
+            "default": "heuristic"
+          },
+          "model_name": {
+            "type": "string",
+            "title": "Model Name",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "title": "QeSummary",
+        "description": "Job-wide QE risk distribution & average quality score."
+      },
+      "RefineBlockRequest": {
+        "properties": {
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          },
+          "apply": {
+            "type": "boolean",
+            "title": "Apply",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "RefineBlockRequest"
+      },
+      "ScoreQeRequest": {
+        "properties": {
+          "backend": {
+            "type": "string",
+            "enum": [
+              "auto",
+              "heuristic",
+              "metricx",
+              "cometkiwi",
+              "xcomet",
+              "llm_critique",
+              "hybrid"
+            ],
+            "title": "Backend",
+            "default": "auto"
+          },
+          "model_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Model Name"
+          },
+          "critique_top_k": {
+            "type": "integer",
+            "maximum": 30.0,
+            "minimum": 1.0,
+            "title": "Critique Top K",
+            "default": 5
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "ScoreQeRequest"
+      },
       "SubmitWorkRequest": {
         "properties": {
           "work_unit_id": {
@@ -3576,6 +4192,28 @@
               }
             ],
             "title": "Facsimile Available"
+          },
+          "qe_local_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qe Local Available"
+          },
+          "comet_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comet Available"
           }
         },
         "type": "object",

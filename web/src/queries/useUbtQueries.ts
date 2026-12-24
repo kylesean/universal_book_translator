@@ -1,11 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   api,
+  type BlockSortMode,
   type ExportFormat,
   type JobSummary,
   type LayoutVariant,
   type PdfParserMode,
   type PdfRenderMode,
+  type QeBackend,
 } from '@/api/client'
 
 export const queryKeys = {
@@ -13,7 +15,9 @@ export const queryKeys = {
   providers: ['providers'] as const,
   jobs: ['jobs'] as const,
   job: (jobId: string) => ['jobs', jobId] as const,
-  blocks: (jobId: string, filter: string) => ['jobs', jobId, 'blocks', filter] as const,
+  blocks: (jobId: string, filter: string, sortBy: BlockSortMode = 'seq') =>
+    ['jobs', jobId, 'blocks', filter, sortBy] as const,
+  qeSummary: (jobId: string) => ['jobs', jobId, 'qe'] as const,
   issues: (jobId: string) => ['jobs', jobId, 'issues'] as const,
   glossaries: (scope?: string) => (scope ? (['glossaries', scope] as const) : (['glossaries'] as const)),
   tm: (q: string) => ['tm', q] as const,
@@ -113,11 +117,60 @@ export function useJobSummary(jobId: string | undefined) {
   })
 }
 
-export function useJobBlocks(jobId: string | undefined, filter = 'all') {
+export function useJobBlocks(
+  jobId: string | undefined,
+  filter = 'all',
+  sortBy: BlockSortMode = 'seq'
+) {
   return useQuery({
-    queryKey: queryKeys.blocks(jobId ?? '', filter),
-    queryFn: () => api.listBlocks(jobId!, filter),
+    queryKey: queryKeys.blocks(jobId ?? '', filter, sortBy),
+    queryFn: () => api.listBlocks(jobId!, filter, sortBy),
     enabled: Boolean(jobId),
+  })
+}
+
+export function useQeSummary(jobId: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.qeSummary(jobId ?? ''),
+    queryFn: () => api.getQeSummary(jobId!),
+    enabled: Boolean(jobId),
+  })
+}
+
+export function useScoreJobQe(jobId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: {
+      backend?: QeBackend
+      critique_top_k?: number
+      provider?: string
+      dry_run?: boolean
+    } = {}) => api.scoreJobQe(jobId, payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
+      void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
+    },
+  })
+}
+
+export function useRefineBlock(jobId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({
+      blockId,
+      apply = false,
+      dryRun = false,
+    }: {
+      blockId: string
+      apply?: boolean
+      dryRun?: boolean
+    }) => api.refineBlock(jobId, blockId, { apply, dry_run: dryRun }),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
+      void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
+      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
+    },
   })
 }
 
@@ -250,6 +303,7 @@ export function useEditBlock(jobId: string) {
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
       void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
       void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
       void qc.invalidateQueries({ queryKey: queryKeys.jobs })
     },

@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   AlertTriangle,
+  ArrowDownWideNarrow,
   ArrowLeft,
   BookOpen,
   Check,
@@ -13,7 +14,11 @@ import {
   FileImage,
   FileOutput,
   List,
+  Loader2,
+  RotateCcw,
   Save,
+  ShieldAlert,
+  Sparkles,
   SplitSquareVertical,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -26,7 +31,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/components/ui/useToast'
 import { cn } from '@/lib/utils'
-import { sourcePageImageUrl, type BlockRecord } from '@/api/client'
+import { sourcePageImageUrl, type BlockRecord, type BlockSortMode } from '@/api/client'
 import {
   useEditBlock,
   useExportJob,
@@ -34,10 +39,19 @@ import {
   useJobBlocks,
   useJobIssues,
   useJobSummary,
+  useQeSummary,
+  useRefineBlock,
+  useScoreJobQe,
 } from '@/queries/useUbtQueries'
 import { type BlockFilter, useUiStore } from '@/store/uiStore'
 import { useI18n } from '@/i18n/useI18n'
 import { AnchorIntegrityNotice } from './AnchorIntegrityNotice'
+import {
+  qeRiskBadgeTone,
+  qeSpanCategoryLabel,
+  qeSpanHighlightClass,
+  sliceHighlightedSegments,
+} from './qeHelpers'
 
 const RichText = React.lazy(() =>
   import('@/components/content/RichText').then((m) => ({ default: m.RichText }))
@@ -70,17 +84,23 @@ export function ReviewWorkbench() {
   const blockFilter = useUiStore((s) => s.blockFilter)
   const setBlockFilter = useUiStore((s) => s.setBlockFilter)
 
+  const [sortBy, setSortBy] = useState<BlockSortMode>('seq')
   const { data: summary } = useJobSummary(jobId)
-  const { data: blocks = [], isLoading } = useJobBlocks(jobId, blockFilter)
+  const { data: blocks = [], isLoading } = useJobBlocks(jobId, blockFilter, sortBy)
+  const { data: qeSummary } = useQeSummary(jobId)
   const { data: issues = [] } = useJobIssues(jobId)
   const { data: glossary = [] } = useGlossaries(jobId || undefined)
   const editMutation = useEditBlock(jobId)
   const exportMutation = useExportJob(jobId)
+  const scoreQeMutation = useScoreJobQe(jobId)
+  const refineMutation = useRefineBlock(jobId)
 
   const [viewMode, setViewMode] = useState<'segments' | 'reading_flow'>('segments')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showRichPreview, setShowRichPreview] = useState(true)
   const [showSourcePage, setShowSourcePage] = useState(true)
+  const [undoBeforeRefine, setUndoBeforeRefine] = useState<Record<string, string>>({})
+  const [refineCritiqueNote, setRefineCritiqueNote] = useState<Record<string, string>>({})
   const [draftsByJob, setDraftsByJob] = useState<Record<string, Record<string, string>>>(() => ({
     [jobId]: readDrafts(jobId),
   }))
@@ -308,6 +328,90 @@ export function ReviewWorkbench() {
             </button>
           </div>
 
+          {/* Sort Mode Toggle: Document Order vs QE Risk Descending */}
+          <div className="flex items-center gap-0.5 rounded-lg border border-border/70 bg-background p-0.5">
+            <button
+              type="button"
+              onClick={() => setSortBy('seq')}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                sortBy === 'seq'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              {isZh ? '原文顺序' : 'Order'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setSortBy('risk')}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                sortBy === 'risk'
+                  ? 'bg-amber-600 text-white'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+              title={isZh ? '将风险最高、评分最低的译文块置顶' : 'Sort highest-risk blocks to the top'}
+            >
+              <ArrowDownWideNarrow className="size-3" />
+              {isZh ? '风险排序' : 'Risk ↓'}
+            </button>
+          </div>
+
+          {/* QE Summary Pill + One-Click QE Scan */}
+          {qeSummary && qeSummary.scored_blocks > 0 ? (
+            <button
+              type="button"
+              onClick={() => setSortBy('risk')}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-muted/40 px-2 py-1 text-[11px] font-mono hover:bg-muted"
+              title={
+                isZh
+                  ? `QE 均分 ${Math.round(qeSummary.avg_score * 100)} (${qeSummary.backend}) · 点击按风险置顶`
+                  : `QE avg ${Math.round(qeSummary.avg_score * 100)} (${qeSummary.backend}) · click to sort by risk`
+              }
+            >
+              <ShieldAlert className="size-3 text-amber-600" />
+              <span>QE {Math.round(qeSummary.avg_score * 100)}</span>
+              {qeSummary.critical_risk_blocks + qeSummary.high_risk_blocks > 0 ? (
+                <span className="font-semibold text-destructive">
+                  · {qeSummary.critical_risk_blocks + qeSummary.high_risk_blocks}{' '}
+                  {isZh ? '高风险' : 'high-risk'}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
+
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-8 text-xs"
+            disabled={scoreQeMutation.isPending}
+            onClick={() =>
+              scoreQeMutation.mutate(
+                { backend: 'auto' },
+                {
+                  onSuccess: (res) => {
+                    setSortBy('risk')
+                    toast.push(
+                      isZh
+                        ? `QE 体检完成：已评 ${res.scored_blocks} 块，发现 ${res.critical_risk_blocks + res.high_risk_blocks} 个高风险块`
+                        : `QE scan finished: scored ${res.scored_blocks} block(s), ${res.critical_risk_blocks + res.high_risk_blocks} high-risk`,
+                      'success'
+                    )
+                  },
+                  onError: (err) => toast.push(err.message, 'error'),
+                }
+              )
+            }
+          >
+            {scoreQeMutation.isPending ? (
+              <Loader2 className="animate-spin" />
+            ) : (
+              <ShieldAlert />
+            )}
+            {isZh ? 'QE 体检' : 'Run QE'}
+          </Button>
+
           {/* Filter Pills */}
           <div className="flex items-center gap-1 rounded-lg border border-border/70 bg-background p-0.5">
             {(['all', 'needs_review', 'pending', 'verified'] as BlockFilter[]).map((f) => (
@@ -408,9 +512,19 @@ export function ReviewWorkbench() {
                         {blk.block_id} · {blk.block_type}
                         {blk.page ? ` · p.${blk.page}` : ''}
                       </span>
-                      <Badge variant="outline" className="text-[10px]">
-                        {blk.status}
-                      </Badge>
+                      <div className="flex items-center gap-1.5">
+                        {typeof blk.qe_score === 'number' ? (
+                          <Badge
+                            variant="outline"
+                            className={cn('font-mono text-[10px]', qeRiskBadgeTone(blk.qe_risk_level))}
+                          >
+                            QE {Math.round(blk.qe_score * 100)}
+                          </Badge>
+                        ) : null}
+                        <Badge variant="outline" className="text-[10px]">
+                          {blk.status}
+                        </Badge>
+                      </div>
                     </div>
                     <div className="grid gap-4 md:grid-cols-2">
                       <div className="text-xs text-muted-foreground">
@@ -475,6 +589,18 @@ export function ReviewWorkbench() {
                             {dirty ? (
                               <span className="size-2 rounded-full bg-amber-500" title="Unsaved" />
                             ) : null}
+                            {typeof blk.qe_score === 'number' ? (
+                              <Badge
+                                variant="outline"
+                                className={cn(
+                                  'font-mono text-[10px]',
+                                  qeRiskBadgeTone(blk.qe_risk_level)
+                                )}
+                                title={blk.qe_summary || undefined}
+                              >
+                                {Math.round(blk.qe_score * 100)}
+                              </Badge>
+                            ) : null}
                             <Badge
                               variant="outline"
                               className={cn(
@@ -525,14 +651,77 @@ export function ReviewWorkbench() {
                       </span>
                     ) : null}
                     {activeBlock.translatable ? (
-                      <Button
-                        size="sm"
-                        disabled={editMutation.isPending}
-                        onClick={() => handleSave(activeBlock)}
-                      >
-                        {drafts[activeBlock.block_id] !== undefined ? <Save /> : <Check />}
-                        {isZh ? '保存并重验' : 'Save & Verify'}
-                      </Button>
+                      <>
+                        {undoBeforeRefine[activeBlock.block_id] !== undefined ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                              const prevText = undoBeforeRefine[activeBlock.block_id]
+                              updateDrafts((prev) => ({ ...prev, [activeBlock.block_id]: prevText }))
+                              setUndoBeforeRefine((prev) => {
+                                const next = { ...prev }
+                                delete next[activeBlock.block_id]
+                                return next
+                              })
+                            }}
+                          >
+                            <RotateCcw />
+                            {isZh ? '撤销 AI 改写' : 'Undo AI'}
+                          </Button>
+                        ) : null}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={refineMutation.isPending}
+                          onClick={() => {
+                            const previous = activeDraft
+                            refineMutation.mutate(
+                              { blockId: activeBlock.block_id, apply: false },
+                              {
+                                onSuccess: (res) => {
+                                  setUndoBeforeRefine((prev) => ({
+                                    ...prev,
+                                    [activeBlock.block_id]: previous,
+                                  }))
+                                  setRefineCritiqueNote((prev) => ({
+                                    ...prev,
+                                    [activeBlock.block_id]: res.qe_score.summary,
+                                  }))
+                                  if (res.revised_translation.trim()) {
+                                    updateDrafts((prev) => ({
+                                      ...prev,
+                                      [activeBlock.block_id]: res.revised_translation,
+                                    }))
+                                  }
+                                  toast.push(
+                                    isZh
+                                      ? `AI 精修建议已填入草稿箱（QE ${Math.round(res.qe_score.score * 100)}），核对后按 Ctrl+S 保存`
+                                      : `AI refinement loaded into editor (QE ${Math.round(res.qe_score.score * 100)}); press Ctrl+S to save`,
+                                    'success'
+                                  )
+                                },
+                                onError: (err) => toast.push(err.message, 'error'),
+                              }
+                            )
+                          }}
+                        >
+                          {refineMutation.isPending ? (
+                            <Loader2 className="animate-spin" />
+                          ) : (
+                            <Sparkles />
+                          )}
+                          {isZh ? 'AI 精修此块' : 'AI Refine'}
+                        </Button>
+                        <Button
+                          size="sm"
+                          disabled={editMutation.isPending}
+                          onClick={() => handleSave(activeBlock)}
+                        >
+                          {drafts[activeBlock.block_id] !== undefined ? <Save /> : <Check />}
+                          {isZh ? '保存并重验' : 'Save & Verify'}
+                        </Button>
+                      </>
                     ) : null}
                   </div>
                 </div>
@@ -558,6 +747,78 @@ export function ReviewWorkbench() {
                         <span>{msg}</span>
                       </div>
                     ))}
+                  </div>
+                ) : null}
+
+                {/* QE Semantic Risk & Error Span Highlights */}
+                {typeof activeBlock.qe_score === 'number' &&
+                ((activeBlock.qe_error_spans?.length ?? 0) > 0 ||
+                  activeBlock.qe_risk_level !== 'low' ||
+                  refineCritiqueNote[activeBlock.block_id]) ? (
+                  <div className="mb-4 space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/5 p-3.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 font-semibold">
+                        <ShieldAlert className="size-3.5 text-amber-600 dark:text-amber-400" />
+                        <span>{isZh ? 'QE 语义质量诊断' : 'QE Semantic Diagnosis'}</span>
+                        <Badge
+                          variant="outline"
+                          className={cn(
+                            'font-mono text-[10px]',
+                            qeRiskBadgeTone(activeBlock.qe_risk_level)
+                          )}
+                        >
+                          {Math.round(activeBlock.qe_score * 100)} / 100 · {activeBlock.qe_risk_level}
+                        </Badge>
+                      </div>
+                      {activeBlock.qe_backend ? (
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          {activeBlock.qe_backend}
+                        </span>
+                      ) : null}
+                    </div>
+                    {refineCritiqueNote[activeBlock.block_id] || activeBlock.qe_summary ? (
+                      <p className="text-muted-foreground">
+                        {refineCritiqueNote[activeBlock.block_id] || activeBlock.qe_summary}
+                      </p>
+                    ) : null}
+                    {(activeBlock.qe_error_spans?.length ?? 0) > 0 && activeBlock.translated_text ? (
+                      <div className="space-y-2">
+                        <div className="rounded-lg border border-border/70 bg-background/80 p-2.5 font-serif text-sm leading-relaxed">
+                          {sliceHighlightedSegments(
+                            activeBlock.translated_text,
+                            activeBlock.qe_error_spans
+                          ).map((seg, idx) =>
+                            seg.span ? (
+                              <mark
+                                key={idx}
+                                className={qeSpanHighlightClass(seg.span.severity)}
+                                title={`${qeSpanCategoryLabel(seg.span.category, isZh)}: ${seg.span.note}`}
+                              >
+                                {seg.text}
+                              </mark>
+                            ) : (
+                              <React.Fragment key={idx}>{seg.text}</React.Fragment>
+                            )
+                          )}
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {(activeBlock.qe_error_spans ?? []).map((sp, i) => (
+                            <span
+                              key={i}
+                              className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-card px-2 py-0.5 text-[11px]"
+                            >
+                              <span className="font-semibold">
+                                [{qeSpanCategoryLabel(sp.category, isZh)}]
+                              </span>
+                              <span className="max-w-44 truncate font-mono text-muted-foreground">
+                                {sp.text}
+                              </span>
+                              {sp.note ? <span className="text-muted-foreground">· {sp.note}</span> : null}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
 

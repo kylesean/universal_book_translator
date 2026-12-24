@@ -309,6 +309,79 @@ def ubt_list_jobs(limit: int = 50) -> dict[str, Any]:
 
 
 @mcp.tool()
+async def ubt_qe_review(
+    job_id: str,
+    action: Literal["summary", "score", "top_risk", "refine"] = "summary",
+    block_id: str | None = None,
+    backend: Literal[
+        "auto", "heuristic", "metricx", "cometkiwi", "xcomet", "llm_critique", "hybrid"
+    ] = "auto",
+    critique_top_k: int = 5,
+    limit: int = 20,
+    apply: bool = False,
+    dry_run: bool = False,
+    provider: str | None = None,
+) -> dict[str, Any]:
+    """Run tiered semantic Quality Estimation (QE), inspect riskiest blocks, or AI-refine one block."""
+    eng, _ = _engine()
+    try:
+        job = await eng.store.run(eng.store.get_job, job_id)
+        if job is None:
+            raise ToolError(f"Job not found: {job_id}")
+        if action == "summary":
+            summ = await eng.store.run(eng.store.get_qe_summary, job_id)
+            return summ.model_dump(mode="json")
+        if action == "top_risk":
+            scores = await eng.store.run(
+                eng.store.list_qe_scores,
+                job_id,
+                sort_by_risk=True,
+                limit=max(1, min(limit, 100)),
+            )
+            return {"job_id": job_id, "scores": [s.model_dump(mode="json") for s in scores]}
+        if action == "score":
+            client: Any | None = None
+            if backend in {"llm_critique", "hybrid"}:
+                client, _ = await eng.store.run(
+                    eng.resolve_llm_client,
+                    target_lang=job.target_lang,
+                    dry_run=dry_run,
+                    provider_name=provider,
+                )
+            try:
+                summ = await eng.score_job_qe(
+                    job_id,
+                    backend=backend,
+                    llm_client=client,
+                    critique_top_k=critique_top_k,
+                )
+                return summ.model_dump(mode="json")
+            finally:
+                if isinstance(client, OpenAICompatibleClient):
+                    await client.aclose()
+        if action == "refine":
+            if not block_id:
+                raise ToolError("block_id is required for action='refine'")
+            client, _ = await eng.store.run(
+                eng.resolve_llm_client,
+                target_lang=job.target_lang,
+                dry_run=dry_run,
+                provider_name=provider,
+            )
+            try:
+                res = await eng.refine_block(job_id, block_id, llm_client=client, apply=apply)
+                return res.model_dump(mode="json")
+            finally:
+                if isinstance(client, OpenAICompatibleClient):
+                    await client.aclose()
+        raise ToolError(f"Unknown qe_review action: {action!r}")
+    except ToolError:
+        raise
+    except Exception as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@mcp.tool()
 def ubt_list_issues(job_id: str) -> dict[str, Any]:
     """List all failed hard-invariant gate findings for ``job_id``."""
     eng, _ = _engine()
@@ -367,6 +440,7 @@ __all__ = [
     "ubt_job_status",
     "ubt_list_issues",
     "ubt_list_jobs",
+    "ubt_qe_review",
     "ubt_run_llm_job",
     "ubt_submit_work",
     "ubt_verify_and_export",

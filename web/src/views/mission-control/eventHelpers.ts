@@ -47,6 +47,17 @@ export function describeEvent(ev: JobEventFrame, isZh: boolean): string {
       ? `全书记忆已更新（${src} · v${rev}）：${chapters} 个章节，${entities} 个实体`
       : `Book memory updated (${src}, v${rev}): ${chapters} chapter(s), ${entities} entity(ies)`
   }
+  if (ev.kind === 'qe_scored') {
+    const rawBackend = typeof p.backend === 'string' ? p.backend.trim() : ''
+    const backend = rawBackend || 'heuristic'
+    const scored = safeNonNegCount(p.scored_blocks)
+    const highRisk = safeNonNegCount(p.high_risk_blocks)
+    const avgNum = typeof p.avg_score === 'number' && Number.isFinite(p.avg_score) ? p.avg_score : 0
+    const avgPct = Math.round(Math.max(0, Math.min(1, avgNum)) * 100)
+    return isZh
+      ? `QE 质量评估完成（${backend}）：已评 ${scored} 块，高风险 ${highRisk} 块，均分 ${avgPct}`
+      : `QE scored ${scored} block(s) via ${backend}: ${highRisk} high-risk, avg ${avgPct}/100`
+  }
   if (ev.kind === 'work_planned') {
     return isZh
       ? `规划完成：共 ${String(p.work_units ?? 0)} 个工作单元`

@@ -11,6 +11,7 @@ export type ArtifactRecord = Schemas['ArtifactRecord']
 export type AssessResponse = Schemas['AssessResponse']
 export type BlockEditResult = Schemas['BlockEditResult']
 export type BlockRecord = Schemas['BlockRecord']
+export type BlockRefineResult = Schemas['BlockRefineResult']
 export type DoctorCheckItem = Schemas['DoctorCheckItem']
 export type DoctorReport = Schemas['DoctorReport']
 export type ExportResult = Schemas['ExportResult']
@@ -20,12 +21,24 @@ export type JobRecord = Schemas['JobRecord']
 export type JobSummary = Schemas['JobSummary']
 export type ProviderProbeResult = Schemas['ProviderProbeResult']
 export type ProviderRecord = Schemas['ProviderRecord']
+export type QeErrorSpan = Schemas['QeErrorSpan']
+export type QeScoreRecord = Schemas['QeScoreRecord']
+export type QeSummary = Schemas['QeSummary']
 export type SystemInfo = Schemas['SystemInfoResponse']
 export type TmEntry = Schemas['TmEntry']
 export type TmHint = Schemas['TmHint']
 
 export type JobStatus = JobRecord['status']
 export type BlockState = BlockRecord['status']
+export type BlockSortMode = 'seq' | 'risk'
+export type QeBackend =
+  | 'auto'
+  | 'heuristic'
+  | 'metricx'
+  | 'cometkiwi'
+  | 'xcomet'
+  | 'llm_critique'
+  | 'hybrid'
 export type GateSeverity = GateResultRecord['severity']
 export type ExportFormat = 'pdf' | 'epub' | 'html' | 'markdown' | 'docx'
 export type LayoutVariant =
@@ -186,6 +199,7 @@ export function subscribeJobEvents(
     'job_created',
     'job_status',
     'book_memory_updated',
+    'qe_scored',
     'tm_prefilled',
     'work_planned',
     'work_claimed',
@@ -291,9 +305,14 @@ export const api = {
       method: 'DELETE',
     }),
 
-  listBlocks: (jobId: string, statusFilter?: string) => {
-    const q = statusFilter && statusFilter !== 'all' ? `?status_filter=${statusFilter}` : ''
-    return requestJson<BlockRecord[]>(`/api/jobs/${encodeURIComponent(jobId)}/blocks${q}`)
+  listBlocks: (jobId: string, statusFilter?: string, sortBy: BlockSortMode = 'seq') => {
+    const q = new URLSearchParams()
+    if (statusFilter && statusFilter !== 'all') q.set('status_filter', statusFilter)
+    if (sortBy === 'risk') q.set('sort_by', 'risk')
+    const qs = q.toString()
+    return requestJson<BlockRecord[]>(
+      `/api/jobs/${encodeURIComponent(jobId)}/blocks${qs ? `?${qs}` : ''}`
+    )
   },
 
   editBlock: (jobId: string, blockId: string, translatedText: string) =>
@@ -303,6 +322,38 @@ export const api = {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ translated_text: translatedText }),
+      }
+    ),
+
+  getQeSummary: (jobId: string) =>
+    requestJson<QeSummary>(`/api/jobs/${encodeURIComponent(jobId)}/qe`),
+
+  scoreJobQe: (
+    jobId: string,
+    payload: {
+      backend?: QeBackend
+      critique_top_k?: number
+      provider?: string
+      dry_run?: boolean
+    } = {}
+  ) =>
+    requestJson<QeSummary>(`/api/jobs/${encodeURIComponent(jobId)}/qe/score`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  refineBlock: (
+    jobId: string,
+    blockId: string,
+    payload: { provider?: string; dry_run?: boolean; apply?: boolean } = {}
+  ) =>
+    requestJson<BlockRefineResult>(
+      `/api/jobs/${encodeURIComponent(jobId)}/blocks/${encodeURIComponent(blockId)}/refine`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       }
     ),
 

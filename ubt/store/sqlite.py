@@ -16,7 +16,7 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
 from ubt.ir import Block, Document
 from ubt.store.models import (
@@ -35,6 +35,11 @@ from ubt.store.models import (
     JobSummary,
     ProviderRecord,
     ProviderSecretRecord,
+    QeBackendKind,
+    QeErrorSpan,
+    QeRiskLevel,
+    QeScoreRecord,
+    QeSummary,
     TmEntry,
     WorkUnitRecord,
     WorkUnitState,
@@ -45,7 +50,7 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 _DOC_CACHE_MAX = 32
 
 _DDL = """
@@ -192,6 +197,24 @@ CREATE TABLE IF NOT EXISTS book_memory (
     revision INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS qe_scores (
+    job_id TEXT NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+    block_id TEXT NOT NULL,
+    revision INTEGER NOT NULL DEFAULT 0,
+    score REAL NOT NULL,
+    risk_score REAL NOT NULL,
+    risk_level TEXT NOT NULL DEFAULT 'low',
+    backend TEXT NOT NULL DEFAULT 'heuristic',
+    model_name TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    error_spans_json TEXT NOT NULL DEFAULT '[]',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (job_id, block_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_qe_scores_job_risk
+    ON qe_scores(job_id, risk_score DESC, block_id);
 """
 
 
@@ -516,16 +539,28 @@ class SqliteJobStore:
         *,
         status: BlockState | None = None,
         section_id: str | None = None,
+        sort_by: Literal["seq", "risk"] = "seq",
     ) -> list[BlockRecord]:
-        clauses = ["job_id = ?"]
+        clauses = ["b.job_id = ?"]
         params: list[Any] = [job_id]
         if status is not None:
-            clauses.append("status = ?")
+            clauses.append("b.status = ?")
             params.append(status)
         if section_id is not None:
-            clauses.append("section_id = ?")
+            clauses.append("b.section_id = ?")
             params.append(section_id)
-        sql = f"SELECT * FROM blocks WHERE {' AND '.join(clauses)} ORDER BY seq ASC"
+        order_sql = (
+            "COALESCE(q.risk_score, -1.0) DESC, b.seq ASC" if sort_by == "risk" else "b.seq ASC"
+        )
+        sql = (
+            "SELECT b.*, "
+            "q.score AS qe_score, q.risk_level AS qe_risk_level, "
+            "q.backend AS qe_backend, q.summary AS qe_summary, "
+            "q.error_spans_json AS qe_error_spans_json "
+            "FROM blocks b "
+            "LEFT JOIN qe_scores q ON q.job_id = b.job_id AND q.block_id = b.block_id "
+            f"WHERE {' AND '.join(clauses)} ORDER BY {order_sql}"
+        )
         with self._lock:
             rows = self._conn.execute(sql, tuple(params)).fetchall()
         return [_row_to_block(r) for r in rows]
@@ -533,7 +568,15 @@ class SqliteJobStore:
     def get_block(self, job_id: str, block_id: str) -> BlockRecord | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM blocks WHERE job_id = ? AND block_id = ?",
+                """
+                SELECT b.*,
+                       q.score AS qe_score, q.risk_level AS qe_risk_level,
+                       q.backend AS qe_backend, q.summary AS qe_summary,
+                       q.error_spans_json AS qe_error_spans_json
+                FROM blocks b
+                LEFT JOIN qe_scores q ON q.job_id = b.job_id AND q.block_id = b.block_id
+                WHERE b.job_id = ? AND b.block_id = ?
+                """,
                 (job_id, block_id),
             ).fetchone()
         return _row_to_block(row) if row is not None else None
@@ -1872,6 +1915,150 @@ class SqliteJobStore:
         assert saved_row is not None
         return _row_to_book_memory(saved_row)
 
+    # --- Semantic Quality Estimation (QE) Scores ---------------------------
+
+    def upsert_qe_scores_batch(
+        self,
+        job_id: str,
+        scores: Sequence[QeScoreRecord],
+        *,
+        emit_event: bool = True,
+    ) -> int:
+        """Atomically persist a batch of per-block QE scores and error spans."""
+        if not scores:
+            return 0
+        now = _utc_now()
+        with self._lock, self._tx():
+            for rec in scores:
+                spans_json = json.dumps(
+                    [s.model_dump(mode="json") for s in rec.error_spans],
+                    ensure_ascii=False,
+                )
+                self._conn.execute(
+                    """
+                    INSERT INTO qe_scores(
+                        job_id, block_id, revision, score, risk_score, risk_level,
+                        backend, model_name, summary, error_spans_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(job_id, block_id) DO UPDATE SET
+                        revision = excluded.revision,
+                        score = excluded.score,
+                        risk_score = excluded.risk_score,
+                        risk_level = excluded.risk_level,
+                        backend = excluded.backend,
+                        model_name = excluded.model_name,
+                        summary = excluded.summary,
+                        error_spans_json = excluded.error_spans_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        job_id,
+                        rec.block_id,
+                        rec.revision,
+                        float(rec.score),
+                        float(rec.risk_score),
+                        rec.risk_level,
+                        rec.backend,
+                        rec.model_name,
+                        rec.summary,
+                        spans_json,
+                        now,
+                    ),
+                )
+            if emit_event:
+                high_risk = sum(1 for r in scores if r.risk_level in {"high", "critical"})
+                avg_score = round(sum(r.score for r in scores) / len(scores), 4)
+                backends = {r.backend for r in scores}
+                ev_backend = next(iter(backends)) if len(backends) == 1 else "hybrid"
+                self._append_event_unlocked(
+                    job_id,
+                    "qe_scored",
+                    {
+                        "scored_blocks": len(scores),
+                        "high_risk_blocks": high_risk,
+                        "avg_score": avg_score,
+                        "backend": ev_backend,
+                    },
+                )
+        if emit_event:
+            self._notify_event_listeners(job_id)
+        return len(scores)
+
+    def get_qe_score(self, job_id: str, block_id: str) -> QeScoreRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM qe_scores WHERE job_id = ? AND block_id = ?",
+                (job_id, block_id),
+            ).fetchone()
+        return _row_to_qe_score(row) if row is not None else None
+
+    def list_qe_scores(
+        self,
+        job_id: str,
+        *,
+        sort_by_risk: bool = True,
+        min_risk: float | None = None,
+        limit: int | None = None,
+    ) -> list[QeScoreRecord]:
+        clauses = ["job_id = ?"]
+        params: list[Any] = [job_id]
+        if min_risk is not None:
+            clauses.append("risk_score >= ?")
+            params.append(float(min_risk))
+        order_sql = "risk_score DESC, block_id ASC" if sort_by_risk else "block_id ASC"
+        sql = f"SELECT * FROM qe_scores WHERE {' AND '.join(clauses)} ORDER BY {order_sql}"
+        if limit is not None:
+            sql += " LIMIT ?"
+            params.append(max(1, int(limit)))
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+        return [_row_to_qe_score(r) for r in rows]
+
+    def get_qe_summary(self, job_id: str) -> QeSummary:
+        with self._lock:
+            tot_row = self._conn.execute(
+                "SELECT COUNT(*) AS n FROM blocks WHERE job_id = ? AND translatable = 1",
+                (job_id,),
+            ).fetchone()
+            total_translatable = int(tot_row["n"]) if tot_row is not None else 0
+            agg = self._conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS scored,
+                    AVG(score) AS avg_score,
+                    SUM(CASE WHEN risk_level = 'critical' THEN 1 ELSE 0 END) AS crit_n,
+                    SUM(CASE WHEN risk_level = 'high' THEN 1 ELSE 0 END) AS high_n,
+                    SUM(CASE WHEN risk_level = 'medium' THEN 1 ELSE 0 END) AS med_n,
+                    SUM(CASE WHEN risk_level = 'low' THEN 1 ELSE 0 END) AS low_n
+                FROM qe_scores
+                WHERE job_id = ?
+                """,
+                (job_id,),
+            ).fetchone()
+            meta_rows = self._conn.execute(
+                "SELECT DISTINCT backend, model_name FROM qe_scores WHERE job_id = ?",
+                (job_id,),
+            ).fetchall()
+        scored = int(agg["scored"] or 0) if agg is not None else 0
+        avg_score = round(float(agg["avg_score"]), 4) if (agg is not None and scored > 0) else 1.0
+        backends = {str(r["backend"]) for r in meta_rows if r["backend"]}
+        models = [str(r["model_name"]) for r in meta_rows if r["model_name"]]
+        backend_label = (
+            next(iter(backends)) if len(backends) == 1 else ("hybrid" if backends else "heuristic")
+        )
+        return QeSummary(
+            job_id=job_id,
+            scored_blocks=scored,
+            total_translatable=total_translatable,
+            avg_score=avg_score,
+            critical_risk_blocks=int(agg["crit_n"] or 0) if agg is not None else 0,
+            high_risk_blocks=int(agg["high_n"] or 0) if agg is not None else 0,
+            medium_risk_blocks=int(agg["med_n"] or 0) if agg is not None else 0,
+            low_risk_blocks=int(agg["low_n"] or 0) if agg is not None else 0,
+            backend=backend_label,
+            model_name=", ".join(dict.fromkeys(models))[:120],
+        )
+
     # --- Events & Artifacts ------------------------------------------------
 
     def append_event(self, job_id: str, kind: str, payload: dict[str, Any] | None = None) -> int:
@@ -2026,7 +2213,39 @@ def _row_to_job(row: sqlite3.Row) -> JobRecord:
     )
 
 
+def _parse_qe_error_spans(raw_json: Any) -> tuple[QeErrorSpan, ...]:
+    if not raw_json:
+        return ()
+    try:
+        items = json.loads(str(raw_json))
+    except (ValueError, TypeError):
+        return ()
+    if not isinstance(items, list):
+        return ()
+    out: list[QeErrorSpan] = []
+    for item in items:
+        if isinstance(item, dict):
+            try:
+                out.append(QeErrorSpan.model_validate(item))
+            except Exception:  # noqa: BLE001 - tolerate legacy malformed span rows
+                continue
+    return tuple(out)
+
+
 def _row_to_block(row: sqlite3.Row) -> BlockRecord:
+    keys = set(row.keys())
+    raw_qe_score = row["qe_score"] if "qe_score" in keys else None
+    raw_qe_level = row["qe_risk_level"] if "qe_risk_level" in keys else None
+    raw_qe_backend = row["qe_backend"] if "qe_backend" in keys else None
+    qe_level: QeRiskLevel | None = (
+        raw_qe_level if raw_qe_level in {"low", "medium", "high", "critical"} else None
+    )
+    qe_backend: QeBackendKind | None = (
+        raw_qe_backend
+        if raw_qe_backend
+        in {"heuristic", "metricx", "cometkiwi", "xcomet", "llm_critique", "hybrid"}
+        else None
+    )
     return BlockRecord(
         job_id=str(row["job_id"]),
         block_id=str(row["block_id"]),
@@ -2039,6 +2258,43 @@ def _row_to_block(row: sqlite3.Row) -> BlockRecord:
         status=row["status"],
         revision=int(row["revision"]),
         updated_at=str(row["updated_at"]),
+        qe_score=float(raw_qe_score) if raw_qe_score is not None else None,
+        qe_risk_level=qe_level,
+        qe_backend=qe_backend,
+        qe_summary=str(row["qe_summary"] or "") if "qe_summary" in keys else "",
+        qe_error_spans=_parse_qe_error_spans(
+            row["qe_error_spans_json"] if "qe_error_spans_json" in keys else None
+        ),
+    )
+
+
+def _row_to_qe_score(row: sqlite3.Row) -> QeScoreRecord:
+    raw_level = str(row["risk_level"] or "low")
+    risk_level: QeRiskLevel = (
+        raw_level  # type: ignore[assignment]
+        if raw_level in {"low", "medium", "high", "critical"}
+        else "low"
+    )
+    raw_backend = str(row["backend"] or "heuristic")
+    backend: QeBackendKind = (
+        raw_backend  # type: ignore[assignment]
+        if raw_backend in {"heuristic", "metricx", "cometkiwi", "xcomet", "llm_critique", "hybrid"}
+        else "heuristic"
+    )
+    score = max(0.0, min(1.0, float(row["score"])))
+    risk_score = max(0.0, min(1.0, float(row["risk_score"])))
+    return QeScoreRecord(
+        job_id=str(row["job_id"]),
+        block_id=str(row["block_id"]),
+        revision=int(row["revision"] or 0),
+        score=score,
+        risk_score=risk_score,
+        risk_level=risk_level,
+        backend=backend,
+        model_name=str(row["model_name"] or ""),
+        summary=str(row["summary"] or ""),
+        error_spans=_parse_qe_error_spans(row["error_spans_json"]),
+        updated_at=str(row["updated_at"] or ""),
     )
 
 

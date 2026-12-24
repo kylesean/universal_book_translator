@@ -98,6 +98,41 @@ _BOOK_MEMORY_JSON_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
+_QE_CRITIQUE_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "score": {"type": "number"},
+        "summary": {"type": "string"},
+        "error_spans": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string"},
+                    "category": {
+                        "type": "string",
+                        "enum": [
+                            "omission",
+                            "mistranslation",
+                            "hallucination",
+                            "terminology",
+                            "untranslate",
+                            "fluency",
+                        ],
+                    },
+                    "severity": {"type": "string", "enum": ["minor", "major", "critical"]},
+                    "note": {"type": "string"},
+                },
+                "required": ["text", "category", "severity", "note"],
+                "additionalProperties": False,
+            },
+        },
+        "revised_translation": {"type": "string"},
+    },
+    "required": ["score", "summary", "error_spans", "revised_translation"],
+    "additionalProperties": False,
+}
+
 
 def build_cacheable_system_prefix(
     *,
@@ -174,6 +209,23 @@ class BookMemoryAnalyzer(Protocol):
         target_lang: str,
         profile: str,
         digest: dict[str, Any],
+    ) -> dict[str, Any]: ...
+
+
+class QeCritiqueClient(Protocol):
+    """Optional protocol for MQM translation quality critique & targeted revision."""
+
+    async def critique_and_revise_block(
+        self,
+        *,
+        source_text: str,
+        translated_text: str,
+        target_lang: str,
+        profile: str,
+        book_summary: str = "",
+        style_guide: str = "",
+        glossary_hints: Sequence[str] = (),
+        known_issues: Sequence[str] = (),
     ) -> dict[str, Any]: ...
 
 
@@ -258,6 +310,50 @@ class MockLlmClient:
             ),
             "chapters": chapters,
             "entities": entities,
+        }
+
+    async def critique_and_revise_block(
+        self,
+        *,
+        source_text: str,
+        translated_text: str,
+        target_lang: str,
+        profile: str,
+        book_summary: str = "",
+        style_guide: str = "",
+        glossary_hints: Sequence[str] = (),
+        known_issues: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        del profile, book_summary, style_guide, glossary_hints
+        is_zh = target_lang.lower().startswith("zh")
+        spans: list[dict[str, Any]] = []
+        base_score = 0.92
+        if known_issues:
+            base_score = 0.68
+            snippet = translated_text.strip()[:24]
+            if snippet:
+                spans.append(
+                    {
+                        "text": snippet,
+                        "category": "mistranslation",
+                        "severity": "major",
+                        "note": known_issues[0][:120],
+                    }
+                )
+        revised = (
+            translated_text.strip()
+            if translated_text.strip()
+            else (f"译文：{source_text}" if is_zh else f"[{target_lang}] {source_text}")
+        )
+        return {
+            "score": base_score,
+            "summary": (
+                f"演练模式 MQM 评审（{len(known_issues)} 项已知告警）。"
+                if is_zh
+                else f"Dry-run MQM critique ({len(known_issues)} known issue(s))."
+            ),
+            "error_spans": spans,
+            "revised_translation": revised,
         }
 
 
@@ -459,6 +555,55 @@ class OpenAICompatibleClient:
             raise RuntimeError("Book memory response was not a JSON object")
         return parsed
 
+    async def critique_and_revise_block(
+        self,
+        *,
+        source_text: str,
+        translated_text: str,
+        target_lang: str,
+        profile: str,
+        book_summary: str = "",
+        style_guide: str = "",
+        glossary_hints: Sequence[str] = (),
+        known_issues: Sequence[str] = (),
+    ) -> dict[str, Any]:
+        """Run MQM-style semantic critique + error-span localization + editorial revision."""
+        system_prompt = (
+            f"You are a senior publishing-house MQM translation quality reviewer for {target_lang}.\n"
+            f"Style profile: {profile}\n"
+            "Evaluate the candidate translation against the source text and return ONLY valid JSON:\n"
+            "1. `score`: quality score in [0.0, 1.0] (1.0 = publication-perfect, <0.72 = high risk).\n"
+            "2. `summary`: 1-2 concise sentences summarizing key semantic/terminology findings in the target language.\n"
+            "3. `error_spans`: exact verbatim substrings from `translated_text` that contain defects "
+            "(omission, mistranslation, hallucination, terminology, untranslate, fluency) with severity & brief note.\n"
+            "4. `revised_translation`: improved publication-grade translation preserving all math (`$...$`), "
+            "inline code, numbers, citations, and mandatory glossary terms verbatim."
+        )
+        payload: dict[str, Any] = {
+            "source_text": source_text,
+            "translated_text": translated_text,
+        }
+        if book_summary.strip():
+            payload["book_summary"] = book_summary.strip()
+        if style_guide.strip():
+            payload["style_guide"] = style_guide.strip()
+        if glossary_hints:
+            payload["mandatory_terms"] = list(glossary_hints)[:25]
+        if known_issues:
+            payload["detected_issues"] = list(known_issues)[:10]
+
+        content = await self._post_structured_json(
+            system_content=system_prompt,
+            user_payload=payload,
+            schema_name="ubt_qe_critique",
+            schema=_QE_CRITIQUE_JSON_SCHEMA,
+            temperature=0.1,
+        )
+        parsed = json.loads(content)
+        if not isinstance(parsed, dict):
+            raise RuntimeError("QE critique response was not a JSON object")
+        return parsed
+
 
 __all__ = [
     "BlockTranslationItem",
@@ -466,6 +611,7 @@ __all__ = [
     "LlmClient",
     "MockLlmClient",
     "OpenAICompatibleClient",
+    "QeCritiqueClient",
     "StructuredTranslationBatch",
     "build_cacheable_system_prefix",
 ]

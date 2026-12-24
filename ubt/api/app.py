@@ -18,7 +18,7 @@ from collections import defaultdict
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from urllib.parse import urlparse
 
 import uvicorn
@@ -52,6 +52,7 @@ from ubt.api.helpers import (
 from ubt.core.exceptions import DocumentParseError
 from ubt.engine import (
     BlockEditResult,
+    BlockRefineResult,
     ClaimedWorkPackage,
     ExportResult,
     GlossaryCandidate,
@@ -59,6 +60,8 @@ from ubt.engine import (
     Settings,
     SubmitWorkResult,
     TranslationEngine,
+    comet_available,
+    qe_local_available,
 )
 from ubt.formats import (
     SUPPORTED_SUFFIXES,
@@ -80,6 +83,8 @@ from ubt.store import (
     JobRecord,
     JobSummary,
     ProviderRecord,
+    QeScoreRecord,
+    QeSummary,
     TmEntry,
 )
 
@@ -178,6 +183,22 @@ class EditBlockRequest(BaseModel):
     translated_text: str
 
 
+class ScoreQeRequest(BaseModel):
+    backend: Literal[
+        "auto", "heuristic", "metricx", "cometkiwi", "xcomet", "llm_critique", "hybrid"
+    ] = "auto"
+    model_name: str | None = None
+    critique_top_k: int = Field(default=5, ge=1, le=30)
+    provider: str | None = None
+    dry_run: bool = False
+
+
+class RefineBlockRequest(BaseModel):
+    provider: str | None = None
+    dry_run: bool = False
+    apply: bool = False
+
+
 class ExportJobRequest(BaseModel):
     export_format: ExportFormat = "pdf"
     layout: LayoutVariant = "single"
@@ -214,6 +235,8 @@ class SystemInfoResponse(BaseModel):
     api_key_configured: bool | None = None
     pdf_parser_default: PdfParserMode | None = None
     facsimile_available: bool | None = None
+    qe_local_available: bool | None = None
+    comet_available: bool | None = None
 
 
 class AuthSessionRequest(BaseModel):
@@ -243,6 +266,8 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
     has_mitex = mitex_available()
     has_babeldoc = babeldoc_available()
     babeldoc_ver = babeldoc_version() if has_babeldoc else None
+    has_qe_local = qe_local_available()
+    has_comet = comet_available()
     vlm_ep = (
         settings.vlm_endpoint or os.environ.get("UBT_VLM_ENDPOINT") or "http://127.0.0.1:9090/v1"
     )
@@ -268,6 +293,16 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
             detail=f"installed ({babeldoc_ver})"
             if has_babeldoc
             else "optional extra not installed (install: uv sync --extra facsimile)",
+        ),
+        DoctorCheckItem(
+            name="qe_engine",
+            ok=True,
+            detail=(
+                "layer0 built-in"
+                + (" + MetricX-24 (transformers/torch)" if has_qe_local else "")
+                + (" + COMET/XCOMET" if has_comet else "")
+                + ("" if has_qe_local else " (optional neural QE: uv sync --extra qe)")
+            ),
         ),
         DoctorCheckItem(
             name="vision_vlm_parser",
@@ -554,6 +589,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             api_key_configured=key_ok,
             pdf_parser_default=cfg.pdf_parser,
             facsimile_available=babeldoc_available(),
+            qe_local_available=qe_local_available(),
+            comet_available=comet_available(),
         )
 
     # --- Model Providers ---------------------------------------------------
@@ -978,7 +1015,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # --- Blocks & Issues ---------------------------------------------------
 
     @router.get("/jobs/{job_id}/blocks", response_model=list[BlockRecord])
-    async def list_blocks(job_id: str, status_filter: str | None = None) -> list[BlockRecord]:
+    async def list_blocks(
+        job_id: str,
+        status_filter: str | None = None,
+        sort_by: Literal["seq", "risk"] = "seq",
+    ) -> list[BlockRecord]:
         _validate_job_id(job_id)
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
@@ -987,6 +1028,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             engine.store.list_blocks,
             job_id,
             status=status_filter,
+            sort_by=sort_by,
         )
         doc = await engine.store.run(engine.store.get_document, job_id)
         if doc is None:
@@ -1042,6 +1084,86 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             return await engine.store.run(engine.edit_block, job_id, block_id, req.translated_text)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/jobs/{job_id}/blocks/{block_id}/refine", response_model=BlockRefineResult)
+    async def refine_block(
+        job_id: str, block_id: str, req: RefineBlockRequest | None = None
+    ) -> BlockRefineResult:
+        _validate_job_id(job_id)
+        body = req or RefineBlockRequest()
+        job = await engine.store.run(engine.store.get_job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        client, _ = await engine.store.run(
+            engine.resolve_llm_client,
+            target_lang=job.target_lang,
+            dry_run=body.dry_run,
+            provider_name=body.provider,
+        )
+        try:
+            return await engine.refine_block(job_id, block_id, llm_client=client, apply=body.apply)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            if isinstance(client, OpenAICompatibleClient):
+                await client.aclose()
+
+    @router.get("/jobs/{job_id}/qe", response_model=QeSummary)
+    async def get_qe_summary(job_id: str) -> QeSummary:
+        _validate_job_id(job_id)
+        job = await engine.store.run(engine.store.get_job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        return await engine.store.run(engine.store.get_qe_summary, job_id)
+
+    @router.get("/jobs/{job_id}/qe/scores", response_model=list[QeScoreRecord])
+    async def list_qe_scores(
+        job_id: str,
+        min_risk: float | None = None,
+        limit: int = 200,
+    ) -> list[QeScoreRecord]:
+        _validate_job_id(job_id)
+        job = await engine.store.run(engine.store.get_job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        return await engine.store.run(
+            engine.store.list_qe_scores,
+            job_id,
+            sort_by_risk=True,
+            min_risk=min_risk,
+            limit=max(1, min(limit, 1000)),
+        )
+
+    @router.post("/jobs/{job_id}/qe/score", response_model=QeSummary)
+    async def score_job_qe(job_id: str, req: ScoreQeRequest | None = None) -> QeSummary:
+        _validate_job_id(job_id)
+        body = req or ScoreQeRequest()
+        job = await engine.store.run(engine.store.get_job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        client: Any | None = None
+        if body.backend in {"llm_critique", "hybrid"}:
+            client, _ = await engine.store.run(
+                engine.resolve_llm_client,
+                target_lang=job.target_lang,
+                dry_run=body.dry_run,
+                provider_name=body.provider,
+            )
+        try:
+            return await engine.score_job_qe(
+                job_id,
+                backend=body.backend,
+                model_name=body.model_name,
+                llm_client=client,
+                critique_top_k=body.critique_top_k,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        finally:
+            if isinstance(client, OpenAICompatibleClient):
+                await client.aclose()
 
     @router.get("/jobs/{job_id}/issues", response_model=list[GateResultRecord])
     async def list_issues(job_id: str) -> list[GateResultRecord]:

@@ -314,6 +314,74 @@ export interface paths {
         patch: operations["edit_block_api_jobs__job_id__blocks__block_id__patch"];
         trace?: never;
     };
+    "/api/jobs/{job_id}/blocks/{block_id}/refine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Refine Block */
+        post: operations["refine_block_api_jobs__job_id__blocks__block_id__refine_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}/qe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Qe Summary */
+        get: operations["get_qe_summary_api_jobs__job_id__qe_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}/qe/scores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Qe Scores */
+        get: operations["list_qe_scores_api_jobs__job_id__qe_scores_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}/qe/score": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Score Job Qe */
+        post: operations["score_job_qe_api_jobs__job_id__qe_score_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{job_id}/issues": {
         parameters: {
             query?: never;
@@ -768,6 +836,38 @@ export interface components {
             updated_at: string;
             /** Page */
             page?: number | null;
+            /** Qe Score */
+            qe_score?: number | null;
+            /** Qe Risk Level */
+            qe_risk_level?: ("low" | "medium" | "high" | "critical") | null;
+            /** Qe Backend */
+            qe_backend?: ("heuristic" | "metricx" | "cometkiwi" | "xcomet" | "llm_critique" | "hybrid") | null;
+            /**
+             * Qe Summary
+             * @default
+             */
+            qe_summary: string;
+            /**
+             * Qe Error Spans
+             * @default []
+             */
+            qe_error_spans: components["schemas"]["QeErrorSpan"][];
+        };
+        /** BlockRefineResult */
+        BlockRefineResult: {
+            /** Job Id */
+            job_id: string;
+            /** Block Id */
+            block_id: string;
+            qe_score: components["schemas"]["QeScoreRecord"];
+            /** Revised Translation */
+            revised_translation: string;
+            /**
+             * Applied
+             * @default false
+             */
+            applied: boolean;
+            block?: components["schemas"]["BlockRecord"] | null;
         };
         /** Body_assess_upload_api_jobs_assess_post */
         Body_assess_upload_api_jobs_assess_post: {
@@ -1393,6 +1493,179 @@ export interface components {
             /** Updated At */
             updated_at: string;
         };
+        /**
+         * QeErrorSpan
+         * @description Character-level defect span detected in a block's translated text.
+         */
+        QeErrorSpan: {
+            /** Start */
+            start: number;
+            /** End */
+            end: number;
+            /**
+             * Text
+             * @default
+             */
+            text: string;
+            /**
+             * Category
+             * @default accuracy
+             */
+            category: string;
+            /**
+             * Severity
+             * @default major
+             * @enum {string}
+             */
+            severity: "minor" | "major" | "critical";
+            /**
+             * Note
+             * @default
+             */
+            note: string;
+        };
+        /**
+         * QeScoreRecord
+         * @description Per-block semantic Quality Estimation (QE) score & error spans.
+         */
+        QeScoreRecord: {
+            /** Job Id */
+            job_id: string;
+            /** Block Id */
+            block_id: string;
+            /**
+             * Revision
+             * @default 0
+             */
+            revision: number;
+            /** Score */
+            score: number;
+            /** Risk Score */
+            risk_score: number;
+            /**
+             * Risk Level
+             * @default low
+             * @enum {string}
+             */
+            risk_level: "low" | "medium" | "high" | "critical";
+            /**
+             * Backend
+             * @default heuristic
+             * @enum {string}
+             */
+            backend: "heuristic" | "metricx" | "cometkiwi" | "xcomet" | "llm_critique" | "hybrid";
+            /**
+             * Model Name
+             * @default layer0-signals
+             */
+            model_name: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Error Spans
+             * @default []
+             */
+            error_spans: components["schemas"]["QeErrorSpan"][];
+            /**
+             * Updated At
+             * @default
+             */
+            updated_at: string;
+        };
+        /**
+         * QeSummary
+         * @description Job-wide QE risk distribution & average quality score.
+         */
+        QeSummary: {
+            /** Job Id */
+            job_id: string;
+            /**
+             * Scored Blocks
+             * @default 0
+             */
+            scored_blocks: number;
+            /**
+             * Total Translatable
+             * @default 0
+             */
+            total_translatable: number;
+            /**
+             * Avg Score
+             * @default 1
+             */
+            avg_score: number;
+            /**
+             * Critical Risk Blocks
+             * @default 0
+             */
+            critical_risk_blocks: number;
+            /**
+             * High Risk Blocks
+             * @default 0
+             */
+            high_risk_blocks: number;
+            /**
+             * Medium Risk Blocks
+             * @default 0
+             */
+            medium_risk_blocks: number;
+            /**
+             * Low Risk Blocks
+             * @default 0
+             */
+            low_risk_blocks: number;
+            /**
+             * Backend
+             * @default heuristic
+             */
+            backend: string;
+            /**
+             * Model Name
+             * @default
+             */
+            model_name: string;
+        };
+        /** RefineBlockRequest */
+        RefineBlockRequest: {
+            /** Provider */
+            provider?: string | null;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+            /**
+             * Apply
+             * @default false
+             */
+            apply: boolean;
+        };
+        /** ScoreQeRequest */
+        ScoreQeRequest: {
+            /**
+             * Backend
+             * @default auto
+             * @enum {string}
+             */
+            backend: "auto" | "heuristic" | "metricx" | "cometkiwi" | "xcomet" | "llm_critique" | "hybrid";
+            /** Model Name */
+            model_name?: string | null;
+            /**
+             * Critique Top K
+             * @default 5
+             */
+            critique_top_k: number;
+            /** Provider */
+            provider?: string | null;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+        };
         /** SubmitWorkRequest */
         SubmitWorkRequest: {
             /** Work Unit Id */
@@ -1442,6 +1715,10 @@ export interface components {
             pdf_parser_default?: ("auto" | "vision" | "fast") | null;
             /** Facsimile Available */
             facsimile_available?: boolean | null;
+            /** Qe Local Available */
+            qe_local_available?: boolean | null;
+            /** Comet Available */
+            comet_available?: boolean | null;
         };
         /** TmEntry */
         TmEntry: {
@@ -2138,6 +2415,7 @@ export interface operations {
         parameters: {
             query?: {
                 status_filter?: string | null;
+                sort_by?: "seq" | "risk";
             };
             header?: never;
             path: {
@@ -2224,6 +2502,142 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BlockEditResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    refine_block_api_jobs__job_id__blocks__block_id__refine_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+                block_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RefineBlockRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlockRefineResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_qe_summary_api_jobs__job_id__qe_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QeSummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_qe_scores_api_jobs__job_id__qe_scores_get: {
+        parameters: {
+            query?: {
+                min_risk?: number | null;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QeScoreRecord"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    score_job_qe_api_jobs__job_id__qe_score_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ScoreQeRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QeSummary"];
                 };
             };
             /** @description Validation Error */

@@ -113,6 +113,12 @@ mcp = [
 facsimile = [
     "BabelDOC>=0.8.0",
 ]
+# Optional local neural Quality Estimation (QE) engine (MetricX-24-Hybrid Apache-2.0 / BYO COMET).
+qe = [
+    "transformers>=4.46.0",
+    "sentencepiece>=0.2.0",
+    "torch>=2.2.0",
+]
 
 [tool.ruff]
 target-version = "py312"
@@ -172,8 +178,14 @@ ignore_missing_imports = true
 module = [
     "babeldoc",
     "babeldoc.*",
+    "comet",
+    "comet.*",
     "lxml.*",
     "sqlite_vec.*",
+    "torch",
+    "torch.*",
+    "transformers",
+    "transformers.*",
 ]
 ignore_missing_imports = true
 
