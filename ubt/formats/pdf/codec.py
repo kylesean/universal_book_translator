@@ -33,6 +33,7 @@ from ubt.formats.pdf.figure_cropper import (
     bbox_inside_any_region,
     extract_page_visual_regions,
 )
+from ubt.formats.pdf.stitcher import stitch_cross_page_blocks
 from ubt.formats.protocol import (
     FACSIMILE_LAYOUTS,
     ExportOptions,
@@ -310,13 +311,14 @@ class PdfCodec:
         if not sections:
             sections.append(Section(section_id="sec_0000", title=title, level=1, order=0))
 
+        stitched_blocks = stitch_cross_page_blocks(blocks)
         return Document(
             doc_id=doc_id,
             title=title,
             source_format="pdf",
             source_sha256=sha,
             sections=tuple(sections),
-            blocks=tuple(blocks),
+            blocks=stitched_blocks,
             page_geometry=page_geometry,
         )
 
@@ -600,13 +602,14 @@ class PdfCodec:
 
         if not sections:
             sections.append(Section(section_id="sec_0000", title=title, level=1, order=0))
+        stitched_blocks = stitch_cross_page_blocks(blocks)
         return Document(
             doc_id=doc_id,
             title=title,
             source_format="pdf",
             source_sha256=sha,
             sections=tuple(sections),
-            blocks=tuple(blocks),
+            blocks=stitched_blocks,
             page_geometry=page_geometry,
         )
 

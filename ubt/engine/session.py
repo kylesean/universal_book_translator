@@ -276,6 +276,18 @@ class TranslationEngine:
         ):
             from ubt.formats.pdf.vlm_driver import StructuredVlmDriver
 
+            fallback_driver: StructuredVlmDriver | None = None
+            if self._settings.vlm_fallback_endpoint:
+                fallback_driver = StructuredVlmDriver(
+                    endpoint=self._settings.vlm_fallback_endpoint,
+                    model=self._settings.vlm_fallback_model or self._settings.vlm_model,
+                    api_key=(
+                        self._settings.vlm_fallback_api_key.get_secret_value()
+                        if self._settings.vlm_fallback_api_key
+                        else None
+                    ),
+                    preset="auto",
+                )
             vlm_driver = StructuredVlmDriver(
                 endpoint=self._settings.vlm_endpoint,
                 model=self._settings.vlm_model,
@@ -284,6 +296,8 @@ class TranslationEngine:
                     if self._settings.vlm_api_key
                     else None
                 ),
+                preset=self._settings.vlm_preset,
+                fallback_driver=fallback_driver,
             )
         doc = parse_document(
             src,

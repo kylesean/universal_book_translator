@@ -8,6 +8,7 @@ from pathlib import Path
 from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from ubt.formats.pdf.vlm_driver import VlmPreset
 from ubt.formats.protocol import PdfParserMode
 
 _SAFE_JOB_ID_RE = re.compile(r"^job_[0-9a-f]{12}$")
@@ -35,6 +36,10 @@ class Settings(BaseSettings):
     vlm_endpoint: str | None = None
     vlm_model: str | None = None
     vlm_api_key: SecretStr | None = None
+    vlm_preset: VlmPreset = "auto"
+    vlm_fallback_endpoint: str | None = None
+    vlm_fallback_model: str | None = None
+    vlm_fallback_api_key: SecretStr | None = None
     request_timeout_s: float = Field(default=120.0, ge=5.0, le=600.0)
 
     # API server security defaults (loopback-only unless explicit token is configured)

@@ -70,6 +70,7 @@ from ubt.formats import (
     PdfParserMode,
     PdfRenderMode,
 )
+from ubt.formats.pdf import resolve_vlm_preset
 from ubt.render.facsimile import babeldoc_available, babeldoc_version
 from ubt.render.typst import MITEX_VERSION, mitex_available, typst_available, typst_version
 from ubt.store import (
@@ -272,6 +273,7 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
         settings.vlm_endpoint or os.environ.get("UBT_VLM_ENDPOINT") or "http://127.0.0.1:9090/v1"
     )
     vlm_model = settings.vlm_model or os.environ.get("UBT_VLM_MODEL") or "xiaomi-ocr-0"
+    vlm_preset = resolve_vlm_preset(vlm_model, settings.vlm_preset)
     has_key = bool(settings.api_key and settings.api_key.get_secret_value().strip())
 
     checks = [
@@ -307,7 +309,12 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
         DoctorCheckItem(
             name="vision_vlm_parser",
             ok=True,
-            detail=f"{vlm_model} @ {vlm_ep}",
+            detail=f"{vlm_model} (preset={vlm_preset}) @ {vlm_ep}"
+            + (
+                f" [fallback={settings.vlm_fallback_endpoint}]"
+                if settings.vlm_fallback_endpoint
+                else ""
+            ),
         ),
         DoctorCheckItem(
             name="llm_api_key",
