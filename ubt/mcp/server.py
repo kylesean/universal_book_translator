@@ -1,8 +1,8 @@
-"""UBT v2 MCP stdio server: 10 orthogonal tools directly backed by TranslationEngine.
+"""UBT v2 MCP stdio server: 11 orthogonal tools directly backed by TranslationEngine.
 
 Every external Agent (Claude / Codex / Cursor) drives the exact same WorkUnit
-protocol (``create -> claim -> submit -> edit -> verify_and_export``) as the
-built-in LLM worker — zero duplicated orchestration logic.
+protocol (``create -> book_memory -> claim -> submit -> edit -> verify_and_export``)
+as the built-in LLM worker — zero duplicated orchestration logic.
 """
 
 from __future__ import annotations
@@ -22,14 +22,16 @@ from ubt.engine import (
     TranslationEngine,
 )
 from ubt.formats import ExportFormat, LayoutVariant, PdfParserMode
+from ubt.store import ChapterMemory, EntityEntry
 
 mcp = MCPServer(
     name="universal-book-translator",
     instructions=(
         "Universal Book Translator. Call ubt_create_job to parse a book into an immutable "
-        "AST + WorkUnits, then either call ubt_run_llm_job for automatic LLM translation OR loop "
-        "ubt_claim_work -> translate -> ubt_submit_work as an agent, fix any gate issues with "
-        "ubt_edit_block, and finalize with ubt_verify_and_export."
+        "AST + WorkUnits + heuristic Book Memory, optionally inspect/enrich the shared "
+        "book summary and entity ledger via ubt_book_memory, then either call ubt_run_llm_job "
+        "for automatic LLM translation OR loop ubt_claim_work -> translate -> ubt_submit_work "
+        "as an agent, fix any gate issues with ubt_edit_block, and finalize with ubt_verify_and_export."
     ),
 )
 
@@ -136,17 +138,96 @@ def ubt_submit_work(
     work_unit_id: str,
     claim_token: str,
     translations: dict[str, str],
+    discovered_entities: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Submit block translations for a claimed WorkUnit and receive immediate hard-invariant gate results."""
+    """Submit block translations for a claimed WorkUnit (and optional newly discovered entities)."""
     eng, _ = _engine()
     try:
+        parsed_entities = (
+            [EntityEntry.model_validate(item) for item in discovered_entities]
+            if discovered_entities
+            else None
+        )
         res = eng.submit_work(
             job_id,
             work_unit_id=work_unit_id,
             claim_token=claim_token,
             translations=translations,
+            discovered_entities=parsed_entities,
         )
         return res.model_dump(mode="json")
+    except Exception as exc:
+        raise ToolError(str(exc)) from exc
+
+
+@mcp.tool()
+async def ubt_book_memory(
+    job_id: str,
+    action: Literal["get", "prescan", "update", "upsert_entities"] = "get",
+    book_summary: str | None = None,
+    style_guide: str | None = None,
+    chapters: list[dict[str, Any]] | None = None,
+    entities: list[dict[str, Any]] | None = None,
+    override_locked: bool = False,
+    force: bool = False,
+    dry_run: bool = False,
+    provider: str | None = None,
+) -> dict[str, Any]:
+    """Inspect, LLM pre-scan, or dynamically update the shared Book Memory (summaries + entity ledger)."""
+    eng, _ = _engine()
+    try:
+        if action == "get":
+            mem = await eng.store.run(eng.get_book_memory, job_id)
+            return mem.model_dump(mode="json")
+        if action == "update":
+            parsed_chapters = (
+                [ChapterMemory.model_validate(c) for c in chapters]
+                if chapters is not None
+                else None
+            )
+            parsed_entities = (
+                [EntityEntry.model_validate(e) for e in entities] if entities is not None else None
+            )
+            mem = await eng.store.run(
+                eng.update_book_memory,
+                job_id,
+                book_summary=book_summary,
+                style_guide=style_guide,
+                chapters=parsed_chapters,
+                entities=parsed_entities,
+                source="agent",
+            )
+            return mem.model_dump(mode="json")
+        if action == "upsert_entities":
+            if not entities:
+                raise ToolError("entities list is required for upsert_entities")
+            parsed_entities = [EntityEntry.model_validate(e) for e in entities]
+            mem = await eng.store.run(
+                eng.upsert_book_memory_entities,
+                job_id,
+                parsed_entities,
+                override_locked=override_locked,
+            )
+            return mem.model_dump(mode="json")
+        if action == "prescan":
+            job = await eng.store.run(eng.store.get_job, job_id)
+            if job is None:
+                raise ToolError(f"Job not found: {job_id}")
+            client, _ = await eng.store.run(
+                eng.resolve_llm_client,
+                target_lang=job.target_lang,
+                dry_run=dry_run,
+                provider_name=provider,
+            )
+            try:
+                mem = await eng.prescan_book_memory(job_id, llm_client=client, force=force)
+                return mem.model_dump(mode="json")
+            finally:
+                if isinstance(client, OpenAICompatibleClient):
+                    await client.aclose()
+        raise ToolError(f"Unknown book_memory action: {action!r}")
+    except ToolError:
+        raise
     except Exception as exc:
         raise ToolError(str(exc)) from exc
 
@@ -276,6 +357,7 @@ def ubt_glossary(
 
 __all__ = [
     "mcp",
+    "ubt_book_memory",
     "ubt_claim_work",
     "ubt_create_job",
     "ubt_edit_block",

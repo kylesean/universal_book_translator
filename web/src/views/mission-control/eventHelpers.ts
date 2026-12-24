@@ -28,6 +28,15 @@ export function describeEvent(ev: JobEventFrame, isZh: boolean): string {
       ? `翻译记忆预填充：直接复用 ${String(p.blocks ?? 0)} 个已验证块`
       : `TM prefill reused ${String(p.blocks ?? 0)} verified block(s)`
   }
+  if (ev.kind === 'book_memory_updated') {
+    const src = String(p.source ?? 'unknown')
+    const rev = String(p.revision ?? 0)
+    const chapters = String(p.chapters ?? 0)
+    const entities = String(p.entities ?? 0)
+    return isZh
+      ? `全书记忆已更新（${src} · v${rev}）：${chapters} 个章节，${entities} 个实体`
+      : `Book memory updated (${src}, v${rev}): ${chapters} chapter(s), ${entities} entity(ies)`
+  }
   if (ev.kind === 'work_planned') {
     return isZh
       ? `规划完成：共 ${String(p.work_units ?? 0)} 个工作单元`

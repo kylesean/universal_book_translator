@@ -70,6 +70,18 @@ def _font_args(target_lang: str | None) -> list[str]:
     return args
 
 
+def _package_args() -> list[str]:
+    """Return ``--package-path`` flags for offline vendored Typst packages (e.g. MiTeX)."""
+    try:
+        from ubt.render.typst.mitex import bundled_package_path
+    except Exception:  # noqa: BLE001 - package lookup must never stop a compile
+        return []
+    pkg_dir = bundled_package_path()
+    if pkg_dir is None:
+        return []
+    return ["--package-path", str(pkg_dir)]
+
+
 def typst_compile(
     typ_path: str,
     pdf_path: str,
@@ -99,6 +111,7 @@ def typst_compile(
     # only a language whose script the set actually covers is sealed off; the
     # rest keep system fonts and the report says ``bundled: false``.
     font_args = _font_args(target_lang)
+    package_args = _package_args()
     resolved_typ = str(Path(typ_path).resolve())
     resolved_pdf = str(Path(pdf_path).resolve())
     resolved_root = str(Path(root_dir).resolve()) if root_dir else str(Path(resolved_typ).parent)
@@ -111,6 +124,7 @@ def typst_compile(
                 resolved_root,
                 "--creation-timestamp",
                 str(REPRODUCIBLE_TIMESTAMP),
+                *package_args,
                 *font_args,
                 resolved_typ,
                 resolved_pdf,

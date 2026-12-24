@@ -61,10 +61,13 @@ from ubt.engine import (
     TranslationEngine,
 )
 from ubt.formats import SUPPORTED_SUFFIXES, ExportFormat, LayoutVariant, PdfParserMode
-from ubt.render.typst import typst_available, typst_version
+from ubt.render.typst import MITEX_VERSION, mitex_available, typst_available, typst_version
 from ubt.store import (
     ArtifactRecord,
     BlockRecord,
+    BookMemoryRecord,
+    ChapterMemory,
+    EntityEntry,
     GateResultRecord,
     GlossaryTerm,
     JobRecord,
@@ -138,6 +141,25 @@ class SubmitWorkRequest(BaseModel):
     work_unit_id: str
     claim_token: str
     translations: dict[str, str]
+    discovered_entities: list[EntityEntry] | None = None
+
+
+class UpdateBookMemoryRequest(BaseModel):
+    book_summary: str | None = None
+    style_guide: str | None = None
+    chapters: list[ChapterMemory] | None = None
+    entities: list[EntityEntry] | None = None
+
+
+class UpsertEntitiesRequest(BaseModel):
+    entities: list[EntityEntry]
+    override_locked: bool = False
+
+
+class PrescanBookMemoryRequest(BaseModel):
+    provider: str | None = None
+    dry_run: bool = False
+    force: bool = False
 
 
 class EditBlockRequest(BaseModel):
@@ -205,6 +227,7 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
     has_pymupdf = importlib.util.find_spec("pymupdf") is not None
     has_typst = typst_available()
     t_ver = typst_version() if has_typst else None
+    has_mitex = mitex_available()
     vlm_ep = (
         settings.vlm_endpoint or os.environ.get("UBT_VLM_ENDPOINT") or "http://127.0.0.1:9090/v1"
     )
@@ -217,6 +240,13 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
             name="pymupdf", ok=has_pymupdf, detail="installed" if has_pymupdf else "missing"
         ),
         DoctorCheckItem(name="typst", ok=has_typst, detail=t_ver or "binary not found on PATH"),
+        DoctorCheckItem(
+            name="mitex",
+            ok=has_mitex,
+            detail=f"bundled offline (@local/mitex:{MITEX_VERSION})"
+            if has_mitex
+            else "offline package missing",
+        ),
         DoctorCheckItem(
             name="vision_vlm_parser",
             ok=True,
@@ -1009,6 +1039,68 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
+    # --- Book Memory (Whole-Book Brief, Chapters & Shared Entity Ledger) ---
+
+    @router.get("/jobs/{job_id}/memory", response_model=BookMemoryRecord)
+    async def get_book_memory(job_id: str) -> BookMemoryRecord:
+        _validate_job_id(job_id)
+        try:
+            return await engine.store.run(engine.get_book_memory, job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.put("/jobs/{job_id}/memory", response_model=BookMemoryRecord)
+    async def update_book_memory(job_id: str, req: UpdateBookMemoryRequest) -> BookMemoryRecord:
+        _validate_job_id(job_id)
+        try:
+            return await engine.store.run(
+                engine.update_book_memory,
+                job_id,
+                book_summary=req.book_summary,
+                style_guide=req.style_guide,
+                chapters=req.chapters,
+                entities=req.entities,
+                source="agent",
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/jobs/{job_id}/memory/entities", response_model=BookMemoryRecord)
+    async def upsert_book_memory_entities(
+        job_id: str, req: UpsertEntitiesRequest
+    ) -> BookMemoryRecord:
+        _validate_job_id(job_id)
+        try:
+            return await engine.store.run(
+                engine.upsert_book_memory_entities,
+                job_id,
+                req.entities,
+                override_locked=req.override_locked,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/jobs/{job_id}/memory/prescan", response_model=BookMemoryRecord)
+    async def prescan_book_memory(
+        job_id: str, req: PrescanBookMemoryRequest | None = None
+    ) -> BookMemoryRecord:
+        _validate_job_id(job_id)
+        body = req or PrescanBookMemoryRequest()
+        job = await engine.store.run(engine.store.get_job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        client, _ = await engine.store.run(
+            engine.resolve_llm_client,
+            target_lang=job.target_lang,
+            dry_run=body.dry_run,
+            provider_name=body.provider,
+        )
+        try:
+            return await engine.prescan_book_memory(job_id, llm_client=client, force=body.force)
+        finally:
+            if isinstance(client, OpenAICompatibleClient):
+                await client.aclose()
+
     # --- Unified WorkUnit Endpoints ----------------------------------------
 
     @router.post("/jobs/{job_id}/work/claim", response_model=ClaimWorkResponse)
@@ -1036,6 +1128,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 work_unit_id=req.work_unit_id,
                 claim_token=req.claim_token,
                 translations=req.translations,
+                discovered_entities=req.discovered_entities,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

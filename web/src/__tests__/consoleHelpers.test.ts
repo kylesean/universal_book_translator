@@ -75,6 +75,31 @@ describe('MissionControl eventHelpers', () => {
     expect(classifyEventLevel(releasedNoErr)).toBe('WARN')
   })
 
+  it('describes book_memory_updated events in both languages and handles empty payloads', () => {
+    const memEv: JobEventFrame = {
+      seq: 5,
+      job_id: 'job_0123456789ab',
+      kind: 'book_memory_updated',
+      payload: { source: 'llm', revision: 2, chapters: 4, entities: 18 },
+      created_at: '2026-12-24T00:00:00Z',
+    }
+    expect(classifyEventLevel(memEv)).toBe('INFO')
+    expect(describeEvent(memEv, true)).toBe('全书记忆已更新（llm · v2）：4 个章节，18 个实体')
+    expect(describeEvent(memEv, false)).toBe(
+      'Book memory updated (llm, v2): 4 chapter(s), 18 entity(ies)'
+    )
+
+    const emptyEv: JobEventFrame = {
+      seq: 6,
+      job_id: 'job_0123456789ab',
+      kind: 'book_memory_updated',
+      payload: {},
+      created_at: '2026-12-24T00:00:00Z',
+    }
+    expect(describeEvent(emptyEv, true)).toContain('unknown · v0')
+    expect(describeEvent(emptyEv, false)).toContain('unknown, v0')
+  })
+
   it('maps job statuses to distinct badge tones', () => {
     expect(statusBadgeTone('completed')).toContain('emerald')
     expect(statusBadgeTone('running')).toContain('blue')

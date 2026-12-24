@@ -19,6 +19,8 @@ JobStatus = Literal[
 BlockState = Literal["pending", "translated", "verified", "needs_review", "skipped"]
 WorkUnitState = Literal["pending", "claimed", "submitted", "verified", "failed"]
 GateSeverity = Literal["info", "major", "critical"]
+BookMemorySource = Literal["heuristic", "llm", "agent", "hybrid"]
+EntityCategory = Literal["term", "person", "place", "org", "concept", "symbol"]
 
 
 class JobRecord(BaseModel):
@@ -152,6 +154,45 @@ class ProviderSecretRecord(ProviderRecord):
     api_key: str = ""
 
 
+class ChapterMemory(BaseModel):
+    """Per-section summary and key recurring terms for Book Memory."""
+
+    model_config = ConfigDict(frozen=True)
+
+    section_id: str
+    title: str
+    summary: str = ""
+    key_terms: tuple[str, ...] = ()
+
+
+class EntityEntry(BaseModel):
+    """Shared dynamic entity / terminology ledger entry across LLM and MCP."""
+
+    model_config = ConfigDict(frozen=True)
+
+    source: str
+    target: str = ""
+    category: EntityCategory = "term"
+    notes: str = ""
+    locked: bool = False
+    occurrences: int = 1
+
+
+class BookMemoryRecord(BaseModel):
+    """Whole-book pre-translation memory: brief, style guide, chapters, and entity ledger."""
+
+    model_config = ConfigDict(frozen=True)
+
+    job_id: str
+    book_summary: str = ""
+    style_guide: str = ""
+    chapters: tuple[ChapterMemory, ...] = ()
+    entities: tuple[EntityEntry, ...] = ()
+    source: BookMemorySource = "heuristic"
+    revision: int = 0
+    updated_at: str = ""
+
+
 class JobSummary(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -172,6 +213,11 @@ __all__ = [
     "ArtifactRecord",
     "BlockRecord",
     "BlockState",
+    "BookMemoryRecord",
+    "BookMemorySource",
+    "ChapterMemory",
+    "EntityCategory",
+    "EntityEntry",
     "EventRecord",
     "GateResultRecord",
     "GateSeverity",

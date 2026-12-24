@@ -22,6 +22,10 @@ from typing import Any
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
+from ubt.engine.book_memory import (
+    build_heuristic_book_memory,
+    prescan_book_memory_with_llm,
+)
 from ubt.engine.config import Settings
 from ubt.engine.llm import (
     LlmClient,
@@ -51,6 +55,10 @@ from ubt.store import (
     ArtifactRecord,
     BlockRecord,
     BlockState,
+    BookMemoryRecord,
+    BookMemorySource,
+    ChapterMemory,
+    EntityEntry,
     GateResultRecord,
     GlossaryTerm,
     JobSummary,
@@ -79,6 +87,18 @@ class TmHint(BaseModel):
     similarity: float
 
 
+class ChapterContext(BaseModel):
+    """Per-chapter context attached to a WorkUnit without busting the cached system prefix."""
+
+    model_config = ConfigDict(frozen=True)
+
+    section_id: str
+    title: str
+    summary: str = ""
+    key_terms: tuple[str, ...] = ()
+    previous_chapter_summary: str = ""
+
+
 class ClaimedWorkPackage(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -92,6 +112,10 @@ class ClaimedWorkPackage(BaseModel):
     blocks: tuple[WorkBlockItem, ...] = ()
     glossary: tuple[GlossaryTerm, ...] = ()
     tm_hints: tuple[TmHint, ...] = ()
+    book_summary: str = ""
+    style_guide: str = ""
+    chapter_context: ChapterContext | None = None
+    entity_ledger: tuple[EntityEntry, ...] = ()
     attempt: int = 1
 
 
@@ -275,9 +299,100 @@ class TranslationEngine:
         max_chars = work_unit_max_chars or self._settings.work_unit_max_chars
         units = _plan_work_units(jid, pending_blocks, max_chars=max_chars)
         self._store.save_work_units(jid, units)
+
+        # Tier 1 deterministic Book Memory pre-scan (0 tokens, immediately shared by LLM & MCP)
+        glossary = self._store.list_glossary_terms(scope=jid)
+        heuristic_mem = build_heuristic_book_memory(jid, doc, glossary=glossary)
+        self._store.save_book_memory(jid, heuristic_mem)
+
         summary = self._store.get_job_summary(jid)
         assert summary is not None
         return summary
+
+    # --- 1b. Shared Book Memory (LLM + MCP) --------------------------------
+
+    def get_book_memory(self, job_id: str) -> BookMemoryRecord:
+        """Return ``job_id``'s Book Memory, lazily seeding heuristic memory for legacy jobs."""
+        existing = self._store.get_book_memory(job_id)
+        if existing is not None:
+            return existing
+        doc = self._store.get_document(job_id)
+        if doc is None:
+            raise KeyError(f"Job not found: {job_id}")
+        glossary = self._store.list_glossary_terms(scope=job_id)
+        heuristic = build_heuristic_book_memory(job_id, doc, glossary=glossary)
+        return self._store.save_book_memory(job_id, heuristic)
+
+    def update_book_memory(
+        self,
+        job_id: str,
+        *,
+        book_summary: str | None = None,
+        style_guide: str | None = None,
+        chapters: Sequence[ChapterMemory] | None = None,
+        entities: Sequence[EntityEntry] | None = None,
+        source: BookMemorySource = "agent",
+    ) -> BookMemoryRecord:
+        """Update selected fields of ``job_id``'s Book Memory atomically."""
+        current = self.get_book_memory(job_id)
+        updated = current.model_copy(
+            update={
+                "book_summary": current.book_summary
+                if book_summary is None
+                else book_summary.strip(),
+                "style_guide": current.style_guide if style_guide is None else style_guide.strip(),
+                "chapters": current.chapters if chapters is None else tuple(chapters),
+                "entities": current.entities if entities is None else tuple(entities),
+                "source": source,
+            }
+        )
+        return self._store.save_book_memory(job_id, updated)
+
+    def upsert_book_memory_entities(
+        self,
+        job_id: str,
+        entities: Sequence[EntityEntry],
+        *,
+        source: BookMemorySource | None = None,
+        override_locked: bool = False,
+    ) -> BookMemoryRecord:
+        """Merge newly discovered or locked entity/term entries into the shared ledger."""
+        if self._store.get_job(job_id) is None:
+            raise KeyError(f"Job not found: {job_id}")
+        # Ensure heuristic baseline exists before merging entities
+        self.get_book_memory(job_id)
+        return self._store.upsert_book_memory_entities(
+            job_id, entities, source=source, override_locked=override_locked
+        )
+
+    async def prescan_book_memory(
+        self,
+        job_id: str,
+        *,
+        llm_client: LlmClient,
+        force: bool = False,
+    ) -> BookMemoryRecord:
+        """Run Tier 2 LLM pre-translation scan to enrich Book Memory (idempotent unless ``force``)."""
+        job = await self._store.run(self._store.get_job, job_id)
+        doc = await self._store.run(self._store.get_document, job_id)
+        if job is None or doc is None:
+            raise KeyError(f"Job not found: {job_id}")
+        current = await self._store.run(self.get_book_memory, job_id)
+        if not force and current.source != "heuristic":
+            return current
+        glossary = await self._store.run(self._store.list_glossary_terms, scope=job_id)
+        enriched = await prescan_book_memory_with_llm(
+            job_id=job_id,
+            doc=doc,
+            target_lang=job.target_lang,
+            profile=job.profile,
+            llm_client=llm_client,
+            existing=current,
+            glossary=glossary,
+        )
+        if enriched is not current:
+            return await self._store.run(self._store.save_book_memory, job_id, enriched)
+        return current
 
     # --- 2. Unified Claim / Submit Protocol --------------------------------
 
@@ -297,12 +412,16 @@ class TranslationEngine:
             raise KeyError(f"Job not found: {job_id}")
 
         glossary = self._store.list_glossary_terms(scope=job_id)
+        book_memory = self.get_book_memory(job_id)
         system_prefix = build_cacheable_system_prefix(
             title=job.title,
             target_lang=job.target_lang,
             profile=job.profile,
             glossary=glossary,
+            book_memory=book_memory,
         )
+        chapter_by_sec = {c.section_id: c for c in book_memory.chapters}
+        chapter_order = [c.section_id for c in book_memory.chapters]
         tmap = self._store.get_translations_map(job_id)
         source_lang = job.source_lang or "auto"
         claimed = self._store.claim_work_units(
@@ -355,6 +474,23 @@ class TranslationEngine:
                 )
                 for b in wu_blocks
             )
+            ch_mem = chapter_by_sec.get(wu.section_id)
+            chapter_ctx: ChapterContext | None = None
+            if ch_mem is not None:
+                prev_summary = ""
+                with contextlib.suppress(ValueError):
+                    pos = chapter_order.index(wu.section_id)
+                    if pos > 0:
+                        prev_ch = chapter_by_sec.get(chapter_order[pos - 1])
+                        if prev_ch is not None and prev_ch.summary:
+                            prev_summary = prev_ch.summary
+                chapter_ctx = ChapterContext(
+                    section_id=ch_mem.section_id,
+                    title=ch_mem.title,
+                    summary=ch_mem.summary,
+                    key_terms=ch_mem.key_terms,
+                    previous_chapter_summary=prev_summary,
+                )
             packages.append(
                 ClaimedWorkPackage(
                     job_id=job_id,
@@ -367,6 +503,10 @@ class TranslationEngine:
                     blocks=items,
                     glossary=tuple(glossary),
                     tm_hints=tuple(tm_hints),
+                    book_summary=book_memory.book_summary,
+                    style_guide=book_memory.style_guide,
+                    chapter_context=chapter_ctx,
+                    entity_ledger=book_memory.entities,
                     attempt=wu.attempt,
                 )
             )
@@ -379,6 +519,7 @@ class TranslationEngine:
         work_unit_id: str,
         claim_token: str,
         translations: dict[str, str],
+        discovered_entities: Sequence[EntityEntry] | None = None,
     ) -> SubmitWorkResult:
         """Atomically persist submitted translations, run hard-invariant gates, and close lease."""
         job = self._store.get_job(job_id)
@@ -457,6 +598,8 @@ class TranslationEngine:
             tm_updates=tm_updates,
             work_unit_status=wu_status,
         )
+        if discovered_entities:
+            self.upsert_book_memory_entities(job_id, discovered_entities)
         return SubmitWorkResult(
             job_id=job_id,
             work_unit_id=work_unit_id,
@@ -544,12 +687,29 @@ class TranslationEngine:
         concurrency: int | None = None,
         max_repair_rounds: int | None = None,
         repair_flagged: bool = False,
+        prescan_memory: bool | None = None,
     ) -> JobSummary:
         """Consume pending WorkUnits via structured LLM calls + targeted single-block repair."""
         workers = max(1, concurrency or self._settings.max_concurrency)
         repair_cap = (
             self._settings.max_repair_rounds if max_repair_rounds is None else max_repair_rounds
         )
+        should_prescan = (
+            self._settings.enable_book_memory_prescan if prescan_memory is None else prescan_memory
+        )
+        if should_prescan and hasattr(llm_client, "analyze_book_memory"):
+            cur_job = await self._store.run(self._store.get_job, job_id)
+            if cur_job is not None and cur_job.status != "cancelled":
+                cur_mem = await self._store.run(self.get_book_memory, job_id)
+                if cur_mem.source == "heuristic":
+                    await self._store.run(
+                        self._store.set_job_status,
+                        job_id,
+                        "running",
+                        detail="Pre-scanning book memory (summaries & entity ledger)",
+                    )
+                    await self.prescan_book_memory(job_id, llm_client=llm_client)
+
         stop_event = asyncio.Event()
         fatal_error: list[Exception] = []
 
@@ -573,6 +733,21 @@ class TranslationEngine:
                         for h in pkg.tm_hints
                     ]
                     ctx_before = [*hint_lines, *ctx_before]
+                if pkg.chapter_context is not None and (
+                    pkg.chapter_context.summary or pkg.chapter_context.previous_chapter_summary
+                ):
+                    ch_parts = [f"[Chapter: {pkg.chapter_context.title}]"]
+                    if pkg.chapter_context.summary:
+                        ch_parts.append(pkg.chapter_context.summary)
+                    if pkg.chapter_context.key_terms:
+                        ch_parts.append(
+                            "Key terms: " + ", ".join(pkg.chapter_context.key_terms[:6])
+                        )
+                    if pkg.chapter_context.previous_chapter_summary:
+                        ch_parts.append(
+                            f"Previous chapter: {pkg.chapter_context.previous_chapter_summary}"
+                        )
+                    ctx_before = [" | ".join(ch_parts), *ctx_before]
 
                 try:
                     translations = await llm_client.translate_batch(
@@ -720,11 +895,13 @@ class TranslationEngine:
                     detail=f"Repairing {len(rescue_targets)} block(s) individually",
                 )
                 glossary = await self._store.run(self._store.list_glossary_terms, scope=job_id)
+                book_memory = await self._store.run(self.get_book_memory, job_id)
                 prefix = build_cacheable_system_prefix(
                     title=job.title,
                     target_lang=job.target_lang,
                     profile=job.profile,
                     glossary=glossary,
+                    book_memory=book_memory,
                 )
                 open_issues = await self._store.run(
                     self._store.list_gate_results, job_id, only_failed=True
@@ -1135,6 +1312,7 @@ def _mine_glossary_candidates(
 
 __all__ = [
     "BlockEditResult",
+    "ChapterContext",
     "ClaimedWorkPackage",
     "ExportResult",
     "GlossaryCandidate",

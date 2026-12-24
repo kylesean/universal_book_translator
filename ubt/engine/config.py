@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     max_concurrency: int = Field(default=4, ge=1, le=32)
     work_unit_max_chars: int = Field(default=3500, ge=200, le=20000)
     max_repair_rounds: int = Field(default=2, ge=0, le=5)
+    enable_book_memory_prescan: bool = True
     pdf_parser: PdfParserMode = "auto"
     vlm_endpoint: str | None = None
     vlm_model: str | None = None

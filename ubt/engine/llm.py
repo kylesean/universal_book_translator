@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 from collections.abc import Sequence
 from typing import Any, Protocol
 
@@ -17,9 +18,10 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from ubt.core.text_decode import sanitize_xml_text
-from ubt.store.models import GlossaryTerm
+from ubt.store.models import BookMemoryRecord, GlossaryTerm
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+_FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)
 
 
 class BlockTranslationItem(BaseModel):
@@ -56,12 +58,54 @@ _TRANSLATION_JSON_SCHEMA: dict[str, Any] = {
 }
 
 
+_BOOK_MEMORY_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "book_summary": {"type": "string"},
+        "style_guide": {"type": "string"},
+        "chapters": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "section_id": {"type": "string"},
+                    "summary": {"type": "string"},
+                    "key_terms": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["section_id", "summary", "key_terms"],
+                "additionalProperties": False,
+            },
+        },
+        "entities": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "source": {"type": "string"},
+                    "target": {"type": "string"},
+                    "category": {
+                        "type": "string",
+                        "enum": ["term", "person", "place", "org", "concept", "symbol"],
+                    },
+                    "notes": {"type": "string"},
+                },
+                "required": ["source", "target", "category", "notes"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["book_summary", "style_guide", "chapters", "entities"],
+    "additionalProperties": False,
+}
+
+
 def build_cacheable_system_prefix(
     *,
     title: str,
     target_lang: str,
     profile: str,
     glossary: Sequence[GlossaryTerm],
+    book_memory: BookMemoryRecord | None = None,
 ) -> str:
     """Build a deterministic, stable system prompt prefix optimized for Prompt Caching."""
     lines = [
@@ -75,11 +119,36 @@ def build_cacheable_system_prefix(
         "4. Translate ONLY items in `blocks` 1-to-1 by exact `block_id` — NEVER translate `preceding_context` (read-only reference) and NEVER shift or copy another block's text into a different `block_id`.",
         "5. Escape backslashes properly inside JSON strings (e.g. `\\\\text{...}`, `\\\\omega`, `\\\\beta`).",
     ]
+    if book_memory is not None:
+        if book_memory.book_summary.strip():
+            lines.append(f"Book brief: {book_memory.book_summary.strip()}")
+        if book_memory.style_guide.strip():
+            lines.append(f"Style guide: {book_memory.style_guide.strip()}")
+    glossary_keys: set[str] = set()
     if glossary:
         lines.append("Mandatory glossary (always use exact target term when source term appears):")
         for term in sorted(glossary, key=lambda t: (t.source_term.lower(), t.source_term)):
+            glossary_keys.add(term.source_term.strip().lower())
             tag = "STRICT" if term.strict else "PREFER"
             lines.append(f"- [{tag}] {term.source_term} -> {term.target_term}")
+    if book_memory is not None and book_memory.entities:
+        ledger_entries = [
+            e
+            for e in sorted(
+                book_memory.entities,
+                key=lambda item: (-int(item.locked), item.source.lower(), item.source),
+            )
+            if e.source.strip()
+            and e.target.strip()
+            and e.source.strip().lower() not in glossary_keys
+        ][:60]
+        if ledger_entries:
+            lines.append(
+                "Shared book entity & terminology ledger (use consistently across all chapters):"
+            )
+            for ent in ledger_entries:
+                note_suffix = f" ({ent.notes.strip()})" if ent.notes.strip() else ""
+                lines.append(f"- [{ent.category}] {ent.source} -> {ent.target}{note_suffix}")
     return "\n".join(lines)
 
 
@@ -94,6 +163,18 @@ class LlmClient(Protocol):
         context_before: Sequence[str] = (),
         repair_feedback: dict[str, list[str]] | None = None,
     ) -> dict[str, str]: ...
+
+
+class BookMemoryAnalyzer(Protocol):
+    """Optional protocol for pre-translation whole-book memory extraction."""
+
+    async def analyze_book_memory(
+        self,
+        *,
+        target_lang: str,
+        profile: str,
+        digest: dict[str, Any],
+    ) -> dict[str, Any]: ...
 
 
 class MockLlmClient:
@@ -121,6 +202,63 @@ class MockLlmClient:
             else:
                 out[bid] = f"{prefix}{text}"
         return out
+
+    async def analyze_book_memory(
+        self,
+        *,
+        target_lang: str,
+        profile: str,
+        digest: dict[str, Any],
+    ) -> dict[str, Any]:
+        title = str(digest.get("title") or "Untitled")
+        raw_sections = digest.get("sections") or []
+        raw_candidates = digest.get("candidate_terms") or []
+        is_zh = target_lang.lower().startswith("zh")
+        chapters: list[dict[str, Any]] = []
+        for sec in raw_sections:
+            if not isinstance(sec, dict):
+                continue
+            sid = str(sec.get("section_id") or "")
+            stitle = str(sec.get("title") or sid)
+            terms = [str(t) for t in (sec.get("key_terms") or []) if str(t).strip()][:5]
+            chapters.append(
+                {
+                    "section_id": sid,
+                    "summary": (
+                        f"章节《{stitle}》概述核心概念与论证。"
+                        if is_zh
+                        else f"Section '{stitle}' develops its core concepts and arguments."
+                    ),
+                    "key_terms": terms,
+                }
+            )
+        entities: list[dict[str, Any]] = []
+        for cand in raw_candidates[:20]:
+            term = str(cand).strip()
+            if not term:
+                continue
+            entities.append(
+                {
+                    "source": term,
+                    "target": f"术语[{term}]" if is_zh else term,
+                    "category": "symbol" if term.isupper() else "term",
+                    "notes": "mock pre-scan",
+                }
+            )
+        return {
+            "book_summary": (
+                f"《{title}》全书摘要（{len(chapters)} 个章节，风格：{profile}）。"
+                if is_zh
+                else f"Summary of '{title}' ({len(chapters)} sections, profile: {profile})."
+            ),
+            "style_guide": (
+                f"保持{profile}领域术语统一，公式与代码原样保留。"
+                if is_zh
+                else f"Keep {profile} terminology consistent; preserve math and code verbatim."
+            ),
+            "chapters": chapters,
+            "entities": entities,
+        }
 
 
 class OpenAICompatibleClient:
@@ -169,35 +307,28 @@ class OpenAICompatibleClient:
     async def __aexit__(self, *_: object) -> None:
         await self.aclose()
 
-    async def translate_batch(
+    async def _post_structured_json(
         self,
         *,
-        system_prefix: str,
-        blocks: Sequence[tuple[str, str]],
-        context_before: Sequence[str] = (),
-        repair_feedback: dict[str, list[str]] | None = None,
-    ) -> dict[str, str]:
-        user_payload: dict[str, Any] = {
-            "blocks": [{"block_id": bid, "source": src} for bid, src in blocks],
-        }
-        if context_before:
-            user_payload["preceding_context"] = list(context_before)
-        if repair_feedback:
-            user_payload["repair_errors_to_fix"] = repair_feedback
-
+        system_content: str,
+        user_payload: dict[str, Any],
+        schema_name: str,
+        schema: dict[str, Any],
+        temperature: float = 0.2,
+    ) -> str:
         body: dict[str, Any] = {
             "model": self._model,
-            "temperature": 0.2,
+            "temperature": temperature,
             "messages": [
-                {"role": "system", "content": system_prefix},
+                {"role": "system", "content": system_content},
                 {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
             ],
             "response_format": {
                 "type": "json_schema",
                 "json_schema": {
-                    "name": "ubt_translations",
+                    "name": schema_name,
                     "strict": True,
-                    "schema": _TRANSLATION_JSON_SCHEMA,
+                    "schema": schema,
                 },
             },
         }
@@ -265,12 +396,73 @@ class OpenAICompatibleClient:
             lines = content.splitlines()
             if len(lines) >= 2 and lines[-1].strip().startswith("```"):
                 content = "\n".join(lines[1:-1]).strip()
+        elif not content.startswith("{"):
+            fence_match = _FENCED_JSON_RE.search(content)
+            if fence_match:
+                content = fence_match.group(1).strip()
+        return content
+
+    async def translate_batch(
+        self,
+        *,
+        system_prefix: str,
+        blocks: Sequence[tuple[str, str]],
+        context_before: Sequence[str] = (),
+        repair_feedback: dict[str, list[str]] | None = None,
+    ) -> dict[str, str]:
+        user_payload: dict[str, Any] = {
+            "blocks": [{"block_id": bid, "source": src} for bid, src in blocks],
+        }
+        if context_before:
+            user_payload["preceding_context"] = list(context_before)
+        if repair_feedback:
+            user_payload["repair_errors_to_fix"] = repair_feedback
+
+        content = await self._post_structured_json(
+            system_content=system_prefix,
+            user_payload=user_payload,
+            schema_name="ubt_translations",
+            schema=_TRANSLATION_JSON_SCHEMA,
+            temperature=0.2,
+        )
         parsed = StructuredTranslationBatch.model_validate_json(content)
         return {item.block_id: sanitize_xml_text(item.text) for item in parsed.translations}
+
+    async def analyze_book_memory(
+        self,
+        *,
+        target_lang: str,
+        profile: str,
+        digest: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Run a single pre-translation whole-book scan producing summaries and entity ledger."""
+        system_prompt = (
+            f"You are a senior book translation editor preparing a pre-translation brief for {target_lang}.\n"
+            f"Style profile: {profile}\n"
+            "Given a structural digest of the book (title, chapter excerpts, and recurring term candidates), "
+            "produce:\n"
+            "1. `book_summary`: concise 2-4 sentence overview of the book's domain, thesis/plot, and audience in the target language.\n"
+            "2. `style_guide`: concise register, tone, and formatting conventions for consistent translation.\n"
+            "3. `chapters`: one entry per `section_id` from the digest with a 1-2 sentence summary in the target language and up to 5 key_terms.\n"
+            "4. `entities`: up to 40 key domain terms, characters, places, organizations, or concepts with canonical `target` translations in the target language, `category`, and brief disambiguation `notes`.\n"
+            "Return ONLY valid JSON matching the required schema."
+        )
+        content = await self._post_structured_json(
+            system_content=system_prompt,
+            user_payload=digest,
+            schema_name="ubt_book_memory",
+            schema=_BOOK_MEMORY_JSON_SCHEMA,
+            temperature=0.1,
+        )
+        parsed = json.loads(content)
+        if not isinstance(parsed, dict):
+            raise RuntimeError("Book memory response was not a JSON object")
+        return parsed
 
 
 __all__ = [
     "BlockTranslationItem",
+    "BookMemoryAnalyzer",
     "LlmClient",
     "MockLlmClient",
     "OpenAICompatibleClient",

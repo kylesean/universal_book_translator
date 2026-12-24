@@ -348,6 +348,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{job_id}/memory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Book Memory */
+        get: operations["get_book_memory_api_jobs__job_id__memory_get"];
+        /** Update Book Memory */
+        put: operations["update_book_memory_api_jobs__job_id__memory_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}/memory/entities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upsert Book Memory Entities */
+        post: operations["upsert_book_memory_entities_api_jobs__job_id__memory_entities_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}/memory/prescan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Prescan Book Memory */
+        post: operations["prescan_book_memory_api_jobs__job_id__memory_prescan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{job_id}/work/claim": {
         parameters: {
             query?: never;
@@ -768,12 +820,101 @@ export interface components {
             /** Glossary File */
             glossary_file?: string | null;
         };
+        /**
+         * BookMemoryRecord
+         * @description Whole-book pre-translation memory: brief, style guide, chapters, and entity ledger.
+         */
+        BookMemoryRecord: {
+            /** Job Id */
+            job_id: string;
+            /**
+             * Book Summary
+             * @default
+             */
+            book_summary: string;
+            /**
+             * Style Guide
+             * @default
+             */
+            style_guide: string;
+            /**
+             * Chapters
+             * @default []
+             */
+            chapters: components["schemas"]["ChapterMemory"][];
+            /**
+             * Entities
+             * @default []
+             */
+            entities: components["schemas"]["EntityEntry"][];
+            /**
+             * Source
+             * @default heuristic
+             * @enum {string}
+             */
+            source: "heuristic" | "llm" | "agent" | "hybrid";
+            /**
+             * Revision
+             * @default 0
+             */
+            revision: number;
+            /**
+             * Updated At
+             * @default
+             */
+            updated_at: string;
+        };
         /** BulkEvictTmRequest */
         BulkEvictTmRequest: {
             /** Query */
             query?: string | null;
             /** Target Lang */
             target_lang?: string | null;
+        };
+        /**
+         * ChapterContext
+         * @description Per-chapter context attached to a WorkUnit without busting the cached system prefix.
+         */
+        ChapterContext: {
+            /** Section Id */
+            section_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Key Terms
+             * @default []
+             */
+            key_terms: string[];
+            /**
+             * Previous Chapter Summary
+             * @default
+             */
+            previous_chapter_summary: string;
+        };
+        /**
+         * ChapterMemory
+         * @description Per-section summary and key recurring terms for Book Memory.
+         */
+        ChapterMemory: {
+            /** Section Id */
+            section_id: string;
+            /** Title */
+            title: string;
+            /**
+             * Summary
+             * @default
+             */
+            summary: string;
+            /**
+             * Key Terms
+             * @default []
+             */
+            key_terms: string[];
         };
         /** ClaimWorkRequest */
         ClaimWorkRequest: {
@@ -834,6 +975,22 @@ export interface components {
              * @default []
              */
             tm_hints: components["schemas"]["TmHint"][];
+            /**
+             * Book Summary
+             * @default
+             */
+            book_summary: string;
+            /**
+             * Style Guide
+             * @default
+             */
+            style_guide: string;
+            chapter_context?: components["schemas"]["ChapterContext"] | null;
+            /**
+             * Entity Ledger
+             * @default []
+             */
+            entity_ledger: components["schemas"]["EntityEntry"][];
             /**
              * Attempt
              * @default 1
@@ -899,6 +1056,40 @@ export interface components {
         EditBlockRequest: {
             /** Translated Text */
             translated_text: string;
+        };
+        /**
+         * EntityEntry
+         * @description Shared dynamic entity / terminology ledger entry across LLM and MCP.
+         */
+        EntityEntry: {
+            /** Source */
+            source: string;
+            /**
+             * Target
+             * @default
+             */
+            target: string;
+            /**
+             * Category
+             * @default term
+             * @enum {string}
+             */
+            category: "term" | "person" | "place" | "org" | "concept" | "symbol";
+            /**
+             * Notes
+             * @default
+             */
+            notes: string;
+            /**
+             * Locked
+             * @default false
+             */
+            locked: boolean;
+            /**
+             * Occurrences
+             * @default 1
+             */
+            occurrences: number;
         };
         /** ExportJobRequest */
         ExportJobRequest: {
@@ -1111,6 +1302,21 @@ export interface components {
              */
             artifacts: components["schemas"]["ArtifactRecord"][];
         };
+        /** PrescanBookMemoryRequest */
+        PrescanBookMemoryRequest: {
+            /** Provider */
+            provider?: string | null;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+            /**
+             * Force
+             * @default false
+             */
+            force: boolean;
+        };
         /** ProviderProbeResult */
         ProviderProbeResult: {
             /** Ok */
@@ -1171,6 +1377,8 @@ export interface components {
             translations: {
                 [key: string]: string;
             };
+            /** Discovered Entities */
+            discovered_entities?: components["schemas"]["EntityEntry"][] | null;
         };
         /** SubmitWorkResult */
         SubmitWorkResult: {
@@ -1235,6 +1443,27 @@ export interface components {
             target_text: string;
             /** Similarity */
             similarity: number;
+        };
+        /** UpdateBookMemoryRequest */
+        UpdateBookMemoryRequest: {
+            /** Book Summary */
+            book_summary?: string | null;
+            /** Style Guide */
+            style_guide?: string | null;
+            /** Chapters */
+            chapters?: components["schemas"]["ChapterMemory"][] | null;
+            /** Entities */
+            entities?: components["schemas"]["EntityEntry"][] | null;
+        };
+        /** UpsertEntitiesRequest */
+        UpsertEntitiesRequest: {
+            /** Entities */
+            entities: components["schemas"]["EntityEntry"][];
+            /**
+             * Override Locked
+             * @default false
+             */
+            override_locked: boolean;
         };
         /** UpsertGlossaryRequest */
         UpsertGlossaryRequest: {
@@ -2032,6 +2261,142 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["GlossaryCandidate"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_book_memory_api_jobs__job_id__memory_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookMemoryRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_book_memory_api_jobs__job_id__memory_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBookMemoryRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookMemoryRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    upsert_book_memory_entities_api_jobs__job_id__memory_entities_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertEntitiesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookMemoryRecord"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    prescan_book_memory_api_jobs__job_id__memory_prescan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PrescanBookMemoryRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookMemoryRecord"];
                 };
             };
             /** @description Validation Error */

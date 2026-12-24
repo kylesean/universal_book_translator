@@ -8,10 +8,11 @@
 
 - **Five Document Formats**: Unified `FormatCodec` for **PDF**, **EPUB 3**, **DOCX**, **HTML**, and **Markdown**.
   - **Unified Two-Mode PDF Semantic Parser (`auto` / `vision` / `fast`)**: Multimodal VLM vision parsing (`vision`) with native grounded figure `bbox` cropping (plus automatic graphic-region fallback for text-only OCR VLMs) for academic papers, formulas, tables, and scans; fast local PyMuPDF two-column extractor (`fast`) for lightweight digital PDFs; and automatic routing (`auto`) with zero PyTorch/Docling bloat.
-  - **Publication-Grade Typst Typesetting**: Editorial Chinese/Latin book & paper theme (`single`, `two-col`, or `bilingual` layouts) featuring optical Latin + Noto Serif/Sans CJK font pairing, `cjk-latin-spacing: auto`, Booktabs three-line tables, running headers/footers, crisp framed figures, and batched Typst math probing — plus native **EPUB 3**, **HTML5**, **Markdown**, and **DOCX** deliverables.
-- **Unified `WorkUnit` Engine (LLM + MCP)**:
-  - Built-in OpenAI-compatible LLM workers use strict JSON Schema Structured Outputs, Prefix Prompt Caching, exact Translation Memory (TM) pre-fill, exponential backoff, and gate-driven targeted repair.
-  - External AI Agents (Claude Code, Codex, Cursor, etc.) drive the exact same lease-protected `claim_work -> submit_work -> verify_and_export` workflow over **MCP stdio**.
+  - **Publication-Grade Typst Typesetting + Offline MiTeX**: Editorial Chinese/Latin book & paper theme (`single`, `two-col`, or `bilingual` layouts) featuring optical Latin + Noto Serif/Sans CJK font pairing, `cjk-latin-spacing: auto`, Booktabs three-line tables, running headers/footers, crisp framed figures, and **offline vendored MiTeX (`@local/mitex:0.2.8`, Rust/WASM)** taking over LaTeX math compilation (with batched Typst probing and graceful fallback) — plus native **EPUB 3**, **HTML5**, **Markdown**, and **DOCX** deliverables.
+- **Unified `WorkUnit` Engine + Shared Book Memory (LLM + MCP)**:
+  - **Pre-Translation Book Memory**: Deterministic heuristic pre-scan at job creation + optional single-pass LLM pre-scan producing whole-book/chapter summaries, style guide, and a shared dynamic entity & terminology ledger — injected into `system_prefix` (preserving Prefix Prompt Caching) and per-chapter `ClaimedWorkPackage` context for both LLM workers and external MCP Agents.
+  - Built-in OpenAI-compatible LLM workers use strict JSON Schema Structured Outputs, Prefix Prompt Caching, exact + sqlite-vec fuzzy Translation Memory (TM), exponential backoff, and gate-driven targeted repair.
+  - External AI Agents (Claude Code, Codex, Cursor, etc.) drive the exact same lease-protected `book_memory -> claim_work -> submit_work -> verify_and_export` workflow over **MCP stdio**.
 - **Objective Hard-Invariant Gates (+ Non-Blocking Advisories)**:
   - **Blocking Hard Invariants**:
     1. `completeness_and_language` — catches empty/missing translations, `U+FFFD` corruption, new repetition loops, and extreme truncation/duplication (zero regex exemptions).
@@ -141,11 +142,12 @@ uv run ubt doctor --json
 
 ---
 
-## MCP Agent Server (10 Tools)
+## MCP Agent Server (11 Tools)
 
-External AI Agents can operate UBT directly over stdio (`uv run ubt mcp`) using 10 orthogonal tools:
+External AI Agents can operate UBT directly over stdio (`uv run ubt mcp`) using 11 orthogonal tools:
 
 - **Job Lifecycle**: `ubt_create_job`, `ubt_run_llm_job`, `ubt_list_jobs`, `ubt_job_status`
+- **Shared Book Memory**: `ubt_book_memory` (inspect, LLM pre-scan, update summaries/style guide, or dynamically upsert entities/terms shared with LLM workers)
 - **Lease-Protected Translation Loop**: `ubt_claim_work`, `ubt_submit_work`
 - **Review & Verification**: `ubt_list_issues`, `ubt_edit_block`, `ubt_verify_and_export`
 - **Terminology**: `ubt_glossary`
@@ -181,6 +183,7 @@ Settings are loaded from environment variables (or `.env`) with the `UBT_` prefi
 | `UBT_MAX_CONCURRENCY` | `4` | Max concurrent LLM work-unit requests (`1`–`32`). |
 | `UBT_WORK_UNIT_MAX_CHARS` | `3500` | Target character budget per work unit (`200`–`20000`). |
 | `UBT_MAX_REPAIR_ROUNDS` | `2` | Automated gate-driven repair passes (`0`–`5`). |
+| `UBT_ENABLE_BOOK_MEMORY_PRESCAN` | `true` | Run LLM pre-translation Book Memory scan before WorkUnit #0. |
 | `UBT_PDF_PARSER` | `auto` | Default PDF parser mode (`auto`, `vision`, `fast`). |
 | `UBT_VLM_ENDPOINT` | *(none)* | Optional OpenAI-compatible Vision VLM endpoint for `vision`/`auto` PDF parsing. |
 | `UBT_VLM_MODEL` | *(none)* | Model identifier for Vision VLM PDF parsing. |
@@ -232,4 +235,4 @@ cd web && bun run lint && bun run build
 
 ## License
 
-MIT
+GNU Affero General Public License v3.0 or later ([`AGPL-3.0-or-later`](LICENSE)), matching the copyleft obligations of bundled [PyMuPDF](https://pymupdf.readthedocs.io/). The offline vendored [MiTeX](https://github.com/mitex-rs/mitex) WASM package (`ubt/render/typst/packages/local/mitex/0.2.8`) is distributed under its upstream Apache-2.0 license.

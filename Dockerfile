@@ -78,7 +78,7 @@ FROM python:3.12-slim-bookworm AS runtime
 
 LABEL org.opencontainers.image.title="Universal Book Translator" \
       org.opencontainers.image.description="Book & long-form document translation compiler with Typst typesetting and MCP Agent protocol" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="AGPL-3.0-or-later"
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1 \

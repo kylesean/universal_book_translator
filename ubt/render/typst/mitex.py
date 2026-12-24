@@ -1,0 +1,73 @@
+"""Offline vendored MiTeX integration for Typst LaTeX math compilation.
+
+MiTeX (Rust + WASM, Apache-2.0) compiles LaTeX math natively inside Typst via
+``#import "@local/mitex:<ver>": mi, mitex`` using ``typst compile --package-path``.
+Because it is bundled under ``@local/`` inside the UBT package, Typst never
+performs any network access during math compilation or probing.
+"""
+
+from __future__ import annotations
+
+import re
+from functools import lru_cache
+from pathlib import Path
+
+from ubt.core.text_decode import sanitize_xml_text
+
+MITEX_VERSION = "0.2.8"
+MITEX_IMPORT_LINE = f'#import "@local/mitex:{MITEX_VERSION}": mi, mitex'
+
+_CTRL_STRIP_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+
+@lru_cache(maxsize=1)
+def bundled_package_path() -> Path | None:
+    """Return the local Typst ``--package-path`` directory containing MiTeX, or None."""
+    pkg_root = Path(__file__).resolve().parent / "packages"
+    mitex_dir = pkg_root / "local" / "mitex" / MITEX_VERSION
+    if (mitex_dir / "mitex.wasm").is_file() and (mitex_dir / "lib.typ").is_file():
+        return pkg_root
+    return None
+
+
+def mitex_available() -> bool:
+    """Return True when the offline vendored MiTeX package is present on disk."""
+    return bundled_package_path() is not None
+
+
+def clean_latex_for_mitex(latex: str) -> str:
+    """Repair JSON-mangled control characters and normalize line endings for MiTeX."""
+    cleaned = sanitize_xml_text(latex)
+    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+    cleaned = _CTRL_STRIP_RE.sub("", cleaned)
+    return cleaned.strip()
+
+
+def escape_mitex_string(latex: str) -> str:
+    """Escape a LaTeX math body for embedding inside a Typst double-quoted string literal."""
+    cleaned = clean_latex_for_mitex(latex)
+    return (
+        cleaned.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\t", "\\t")
+    )
+
+
+def render_mitex_expr(latex: str, *, display: bool = False) -> str:
+    """Return a semicolon-terminated Typst call invoking MiTeX (``#mi(...);`` / ``#mitex(...);``).
+
+    The trailing ``;`` terminates Typst's code expression so adjacent prose like
+    ``$f$(a)``, ``$x$.foo``, or ``$x$;`` is never parsed as a postfix call, field
+    access, or swallowed terminator.
+    """
+    escaped = escape_mitex_string(latex)
+    return f'#mitex("{escaped}");' if display else f'#mi("{escaped}");'
+
+
+__all__ = [
+    "MITEX_IMPORT_LINE",
+    "MITEX_VERSION",
+    "bundled_package_path",
+    "clean_latex_for_mitex",
+    "escape_mitex_string",
+    "mitex_available",
+    "render_mitex_expr",
+]

@@ -991,6 +991,197 @@
         }
       }
     },
+    "/api/jobs/{job_id}/memory": {
+      "get": {
+        "summary": "Get Book Memory",
+        "operationId": "get_book_memory_api_jobs__job_id__memory_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookMemoryRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "summary": "Update Book Memory",
+        "operationId": "update_book_memory_api_jobs__job_id__memory_put",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateBookMemoryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookMemoryRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/memory/entities": {
+      "post": {
+        "summary": "Upsert Book Memory Entities",
+        "operationId": "upsert_book_memory_entities_api_jobs__job_id__memory_entities_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpsertEntitiesRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookMemoryRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/memory/prescan": {
+      "post": {
+        "summary": "Prescan Book Memory",
+        "operationId": "prescan_book_memory_api_jobs__job_id__memory_prescan_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PrescanBookMemoryRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookMemoryRecord"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}/work/claim": {
       "post": {
         "summary": "Claim Work",
@@ -2107,6 +2298,67 @@
         ],
         "title": "Body_upload_job_api_jobs_upload_post"
       },
+      "BookMemoryRecord": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "book_summary": {
+            "type": "string",
+            "title": "Book Summary",
+            "default": ""
+          },
+          "style_guide": {
+            "type": "string",
+            "title": "Style Guide",
+            "default": ""
+          },
+          "chapters": {
+            "items": {
+              "$ref": "#/components/schemas/ChapterMemory"
+            },
+            "type": "array",
+            "title": "Chapters",
+            "default": []
+          },
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/EntityEntry"
+            },
+            "type": "array",
+            "title": "Entities",
+            "default": []
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "heuristic",
+              "llm",
+              "agent",
+              "hybrid"
+            ],
+            "title": "Source",
+            "default": "heuristic"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision",
+            "default": 0
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "title": "BookMemoryRecord",
+        "description": "Whole-book pre-translation memory: brief, style guide, chapters, and entity ledger."
+      },
       "BulkEvictTmRequest": {
         "properties": {
           "query": {
@@ -2134,6 +2386,75 @@
         },
         "type": "object",
         "title": "BulkEvictTmRequest"
+      },
+      "ChapterContext": {
+        "properties": {
+          "section_id": {
+            "type": "string",
+            "title": "Section Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary",
+            "default": ""
+          },
+          "key_terms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Key Terms",
+            "default": []
+          },
+          "previous_chapter_summary": {
+            "type": "string",
+            "title": "Previous Chapter Summary",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "section_id",
+          "title"
+        ],
+        "title": "ChapterContext",
+        "description": "Per-chapter context attached to a WorkUnit without busting the cached system prefix."
+      },
+      "ChapterMemory": {
+        "properties": {
+          "section_id": {
+            "type": "string",
+            "title": "Section Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary",
+            "default": ""
+          },
+          "key_terms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Key Terms",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "section_id",
+          "title"
+        ],
+        "title": "ChapterMemory",
+        "description": "Per-section summary and key recurring terms for Book Memory."
       },
       "ClaimWorkRequest": {
         "properties": {
@@ -2237,6 +2558,34 @@
             },
             "type": "array",
             "title": "Tm Hints",
+            "default": []
+          },
+          "book_summary": {
+            "type": "string",
+            "title": "Book Summary",
+            "default": ""
+          },
+          "style_guide": {
+            "type": "string",
+            "title": "Style Guide",
+            "default": ""
+          },
+          "chapter_context": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChapterContext"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entity_ledger": {
+            "items": {
+              "$ref": "#/components/schemas/EntityEntry"
+            },
+            "type": "array",
+            "title": "Entity Ledger",
             "default": []
           },
           "attempt": {
@@ -2393,6 +2742,53 @@
           "translated_text"
         ],
         "title": "EditBlockRequest"
+      },
+      "EntityEntry": {
+        "properties": {
+          "source": {
+            "type": "string",
+            "title": "Source"
+          },
+          "target": {
+            "type": "string",
+            "title": "Target",
+            "default": ""
+          },
+          "category": {
+            "type": "string",
+            "enum": [
+              "term",
+              "person",
+              "place",
+              "org",
+              "concept",
+              "symbol"
+            ],
+            "title": "Category",
+            "default": "term"
+          },
+          "notes": {
+            "type": "string",
+            "title": "Notes",
+            "default": ""
+          },
+          "locked": {
+            "type": "boolean",
+            "title": "Locked",
+            "default": false
+          },
+          "occurrences": {
+            "type": "integer",
+            "title": "Occurrences",
+            "default": 1
+          }
+        },
+        "type": "object",
+        "required": [
+          "source"
+        ],
+        "title": "EntityEntry",
+        "description": "Shared dynamic entity / terminology ledger entry across LLM and MCP."
       },
       "ExportJobRequest": {
         "properties": {
@@ -2841,6 +3237,33 @@
         ],
         "title": "JobSummary"
       },
+      "PrescanBookMemoryRequest": {
+        "properties": {
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          },
+          "force": {
+            "type": "boolean",
+            "title": "Force",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "PrescanBookMemoryRequest"
+      },
       "ProviderProbeResult": {
         "properties": {
           "ok": {
@@ -2945,6 +3368,20 @@
             },
             "type": "object",
             "title": "Translations"
+          },
+          "discovered_entities": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EntityEntry"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Discovered Entities"
           }
         },
         "type": "object",
@@ -3139,6 +3576,83 @@
           "similarity"
         ],
         "title": "TmHint"
+      },
+      "UpdateBookMemoryRequest": {
+        "properties": {
+          "book_summary": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Book Summary"
+          },
+          "style_guide": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Style Guide"
+          },
+          "chapters": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ChapterMemory"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chapters"
+          },
+          "entities": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/EntityEntry"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entities"
+          }
+        },
+        "type": "object",
+        "title": "UpdateBookMemoryRequest"
+      },
+      "UpsertEntitiesRequest": {
+        "properties": {
+          "entities": {
+            "items": {
+              "$ref": "#/components/schemas/EntityEntry"
+            },
+            "type": "array",
+            "title": "Entities"
+          },
+          "override_locked": {
+            "type": "boolean",
+            "title": "Override Locked",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "entities"
+        ],
+        "title": "UpsertEntitiesRequest"
       },
       "UpsertGlossaryRequest": {
         "properties": {

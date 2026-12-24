@@ -30,12 +30,18 @@ from ubt.ir import (
 from ubt.render.typst.markup import (
     escape_typst,
     escape_typst_string,
-    extract_inline_math_candidates,
+    extract_raw_math_spans,
     render_typst_prose,
     render_typst_table,
     typst_lang_arguments,
 )
 from ubt.render.typst.math_transpiler import strip_math_delimiters, typstify_math
+from ubt.render.typst.mitex import (
+    MITEX_IMPORT_LINE,
+    clean_latex_for_mitex,
+    mitex_available,
+    render_mitex_expr,
+)
 from ubt.render.typst.typst_compile import typst_available, typst_compile
 from ubt.render.typst.typst_math_probe import TypstMathProbe
 
@@ -105,11 +111,13 @@ def build_typst_source(
     options: ExportOptions,
     *,
     math_probe: TypstMathProbe | None = None,
+    use_mitex: bool | None = None,
 ) -> str:
     """Emit complete, publication-grade Typst source for ``document``."""
     build_dir.mkdir(parents=True, exist_ok=True)
     assets_subdir = build_dir / "blobs"
     assets_subdir.mkdir(parents=True, exist_ok=True)
+    mitex_enabled = mitex_available() if use_mitex is None else (use_mitex and mitex_available())
 
     bilingual = options.layout == "bilingual"
     columns = 2 if options.layout == "two-col" else 1
@@ -209,34 +217,65 @@ def build_typst_source(
         else:
             body.append(title_block)
 
-    # Pre-probe ALL FormulaPayload and inline `$...$` math bodies in ONE batched Typst call
-    if math_probe is not None:
-        from ubt.ir import parse_gfm_table
+    # Collect all math spans across the document so we can:
+    # 1. Import offline MiTeX only when the document actually contains math;
+    # 2. Pre-probe EVERY math span in ONE batched Typst call (+ fallback probe for rejections).
+    from ubt.ir import parse_gfm_table
 
-        all_candidates: list[str] = []
-        for blk in document.blocks:
-            p = blk.payload
-            tr = translations.get(blk.block_id)
-            if isinstance(p, CodePayload):
-                continue
-            if isinstance(p, FormulaPayload):
-                cand = typstify_math(strip_math_delimiters(p.latex.strip()))
+    raw_math_spans: list[tuple[str, bool]] = []
+    for blk in document.blocks:
+        if blk.block_id == title_block_consumed:
+            continue
+        p = blk.payload
+        tr = translations.get(blk.block_id)
+        if isinstance(p, CodePayload):
+            continue
+        if isinstance(p, FormulaPayload):
+            cleaned = clean_latex_for_mitex(strip_math_delimiters(p.latex.strip()))
+            if cleaned:
+                raw_math_spans.append((cleaned, True))
+        elif isinstance(p, TablePayload):
+            if p.caption and p.caption.strip():
+                raw_math_spans.extend(extract_raw_math_spans(p.caption))
+            md_tbl = (tr or p.to_markdown()).strip()
+            if md_tbl:
+                headers, rows = parse_gfm_table(md_tbl)
+                for row in ([headers] if headers else []) + list(rows):
+                    for cell in row:
+                        raw_math_spans.extend(extract_raw_math_spans(cell))
+        elif isinstance(p, FigurePayload):
+            cap_text = (tr or p.caption or "").strip()
+            if cap_text:
+                raw_math_spans.extend(extract_raw_math_spans(cap_text))
+        else:
+            if tr:
+                raw_math_spans.extend(extract_raw_math_spans(tr))
+            if bilingual or not tr:
+                raw_math_spans.extend(extract_raw_math_spans(blk.source_text))
+
+    doc_uses_mitex = mitex_enabled and bool(raw_math_spans)
+    if doc_uses_mitex:
+        preamble.insert(0, MITEX_IMPORT_LINE)
+
+    if math_probe is not None and raw_math_spans:
+        if doc_uses_mitex:
+            math_probe.check_mitex_many(raw_math_spans)
+            fallback_candidates: list[str] = []
+            for latex_body, is_display in raw_math_spans:
+                if not math_probe.check_mitex(latex_body, display=is_display):
+                    cand = typstify_math(latex_body)
+                    if cand:
+                        fallback_candidates.append(cand)
+            if fallback_candidates:
+                math_probe.check_many(fallback_candidates)
+        else:
+            all_candidates: list[str] = []
+            for latex_body, _is_display in raw_math_spans:
+                cand = typstify_math(latex_body)
                 if cand:
                     all_candidates.append(cand)
-            elif isinstance(p, TablePayload):
-                md_tbl = (tr or p.to_markdown()).strip()
-                if md_tbl:
-                    headers, rows = parse_gfm_table(md_tbl)
-                    for row in ([headers] if headers else []) + list(rows):
-                        for cell in row:
-                            all_candidates.extend(extract_inline_math_candidates(cell))
-            else:
-                if tr:
-                    all_candidates.extend(extract_inline_math_candidates(tr))
-                if bilingual or not tr:
-                    all_candidates.extend(extract_inline_math_candidates(blk.source_text))
-        if all_candidates:
-            math_probe.check_many(all_candidates)
+            if all_candidates:
+                math_probe.check_many(all_candidates)
 
     for blk in document.blocks:
         if blk.block_id == title_block_consumed:
@@ -245,7 +284,9 @@ def build_typst_source(
         tr = translations.get(blk.block_id)
         if isinstance(p, HeadingPayload):
             eqs = "=" * max(1, min(6, p.level))
-            rendered = render_typst_prose((tr or p.text).strip(), math_probe=math_probe)
+            rendered = render_typst_prose(
+                (tr or p.text).strip(), math_probe=math_probe, use_mitex=doc_uses_mitex
+            )
             body.append(f"{eqs} {rendered}")
             if bilingual and tr and tr.strip() != p.text.strip():
                 body.append(
@@ -256,13 +297,15 @@ def build_typst_source(
             if bilingual and tr and tr.strip() != p.text.strip():
                 body.append(
                     '#block(inset: (left: 9pt, y: 3pt), stroke: (left: 1.8pt + rgb("#cbd5e1")))[\n'
-                    f'  #text(size: 8.6pt, fill: rgb("#64748b"))[{render_typst_prose(p.text.strip(), math_probe=math_probe)}]\n'
+                    f'  #text(size: 8.6pt, fill: rgb("#64748b"))[{render_typst_prose(p.text.strip(), math_probe=math_probe, use_mitex=doc_uses_mitex)}]\n'
                     "  #v(0.4em)\n"
-                    f"  {render_typst_prose(target, math_probe=math_probe)}\n"
+                    f"  {render_typst_prose(target, math_probe=math_probe, use_mitex=doc_uses_mitex)}\n"
                     "]"
                 )
             else:
-                body.append(render_typst_prose(target, math_probe=math_probe))
+                body.append(
+                    render_typst_prose(target, math_probe=math_probe, use_mitex=doc_uses_mitex)
+                )
         elif isinstance(p, QuotePayload):
             target = (tr or p.text).strip()
             attr_line = (
@@ -273,7 +316,7 @@ def build_typst_source(
             body.append(
                 '#block(fill: rgb("#fafaf9"), inset: (x: 11pt, y: 7pt), radius: (right: 3pt), '
                 'stroke: (left: 2.2pt + rgb("#94a3b8")), width: 100%)[\n'
-                f"  #emph[{render_typst_prose(target, math_probe=math_probe)}]{attr_line}\n"
+                f"  #emph[{render_typst_prose(target, math_probe=math_probe, use_mitex=doc_uses_mitex)}]{attr_line}\n"
                 "]"
             )
         elif isinstance(p, ListPayload):
@@ -284,25 +327,36 @@ def build_typst_source(
                 if not cleaned:
                     continue
                 marker = "+" if p.ordered else "-"
-                list_lines.append(f"{marker} {render_typst_prose(cleaned, math_probe=math_probe)}")
+                list_lines.append(
+                    f"{marker} {render_typst_prose(cleaned, math_probe=math_probe, use_mitex=doc_uses_mitex)}"
+                )
             if list_lines:
                 body.append("\n".join(list_lines))
         elif isinstance(p, TablePayload):
             md_tbl = (tr or p.to_markdown()).strip()
             if md_tbl:
-                tbl_markup = render_typst_table(md_tbl, math_probe=math_probe)
+                tbl_markup = render_typst_table(
+                    md_tbl, math_probe=math_probe, use_mitex=doc_uses_mitex
+                )
                 if p.caption and p.caption.strip():
                     body.append(
                         f"#block(breakable: true, width: 100%)[\n"
                         f'  #text(font: ubt_sans_font, size: 8.6pt, weight: "semibold", fill: rgb("#334155"))'
-                        f"[{render_typst_prose(p.caption.strip(), math_probe=math_probe)}]\n"
+                        f"[{render_typst_prose(p.caption.strip(), math_probe=math_probe, use_mitex=doc_uses_mitex)}]\n"
                         f"  {tbl_markup}\n"
                         "]"
                     )
                 else:
                     body.append(tbl_markup)
         elif isinstance(p, FormulaPayload):
-            inner = strip_math_delimiters(p.latex.strip())
+            inner = clean_latex_for_mitex(strip_math_delimiters(p.latex.strip()))
+            if doc_uses_mitex and inner:
+                mitex_ok = (
+                    math_probe.check_mitex(inner, display=True) if math_probe is not None else True
+                )
+                if mitex_ok:
+                    body.append(render_mitex_expr(inner, display=True))
+                    continue
             typst_math = typstify_math(inner)
             probe_ok = (
                 math_probe.check(typst_math) if (typst_math and math_probe is not None) else True
@@ -338,7 +392,7 @@ def build_typst_source(
                 if cap_text:
                     body.append(
                         f"#figure({img_frame}, "
-                        f"caption: [{render_typst_prose(cap_text, math_probe=math_probe)}])"
+                        f"caption: [{render_typst_prose(cap_text, math_probe=math_probe, use_mitex=doc_uses_mitex)}])"
                     )
                 else:
                     body.append(f"#figure({img_frame})")
@@ -346,7 +400,7 @@ def build_typst_source(
             target = (tr or p.text).strip()
             body.append(
                 f'#text(font: ubt_sans_font, size: 8.3pt, fill: rgb("#64748b"))'
-                f"[[{escape_typst(p.label)}] {render_typst_prose(target, math_probe=math_probe)}]"
+                f"[[{escape_typst(p.label)}] {render_typst_prose(target, math_probe=math_probe, use_mitex=doc_uses_mitex)}]"
             )
 
     return "\n".join(preamble) + "\n\n".join(body) + "\n"

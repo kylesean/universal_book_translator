@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 from ubt.ir import parse_gfm_table
 from ubt.render.typst.math_transpiler import clean_math_fallback_text, typstify_math
+from ubt.render.typst.mitex import clean_latex_for_mitex, render_mitex_expr
 
 if TYPE_CHECKING:
     from ubt.render.typst.typst_math_probe import TypstMathProbe
@@ -105,16 +106,16 @@ def _tokenize_prose(text: str) -> list[tuple[int, int, str, str]]:
     return tokens
 
 
-def extract_inline_math_candidates(text: str) -> list[str]:
-    """Return transpiled Typst math bodies for every math span in ``text``."""
-    candidates: list[str] = []
+def extract_raw_math_spans(text: str) -> list[tuple[str, bool]]:
+    """Return ``(cleaned_latex, is_display)`` tuples for every math span in ``text``."""
+    spans: list[tuple[str, bool]] = []
     for _start, _end, kind, body in _tokenize_prose(text):
         if kind not in {"math", "display_math"}:
             continue
-        transpiled = typstify_math(body.strip())
-        if transpiled:
-            candidates.append(transpiled)
-    return candidates
+        cleaned = clean_latex_for_mitex(body)
+        if cleaned:
+            spans.append((cleaned, kind == "display_math"))
+    return spans
 
 
 def _render_plain_markdown_segment(text: str) -> str:
@@ -145,7 +146,12 @@ def _render_italic_segment(text: str) -> str:
     return "".join(out)
 
 
-def render_typst_prose(text: str, *, math_probe: TypstMathProbe | None = None) -> str:
+def render_typst_prose(
+    text: str,
+    *,
+    math_probe: TypstMathProbe | None = None,
+    use_mitex: bool = False,
+) -> str:
     """Render prose containing inline/display math, `` `...` `` code, and Markdown emphasis."""
     tokens = _tokenize_prose(text)
 
@@ -158,12 +164,24 @@ def render_typst_prose(text: str, *, math_probe: TypstMathProbe | None = None) -
             safe = body.replace("`", "'")
             out.append(f"`{safe}`")
         else:
-            transpiled = typstify_math(body.strip())
+            is_display = kind == "display_math"
+            clean_body = clean_latex_for_mitex(body)
+            if use_mitex and clean_body:
+                mitex_ok = (
+                    math_probe.check_mitex(clean_body, display=is_display)
+                    if math_probe is not None
+                    else True
+                )
+                if mitex_ok:
+                    out.append(render_mitex_expr(clean_body, display=is_display))
+                    pos = end
+                    continue
+            transpiled = typstify_math(clean_body or body.strip())
             ok = bool(transpiled) and (
                 math_probe.check(transpiled) if (math_probe is not None and transpiled) else True
             )
             if ok and transpiled:
-                out.append(f"$ {transpiled} $" if kind == "display_math" else f"${transpiled}$")
+                out.append(f"$ {transpiled} $" if is_display else f"${transpiled}$")
             else:
                 out.append(escape_typst(clean_math_fallback_text(body)))
         pos = end
@@ -177,6 +195,7 @@ def render_typst_table(
     *,
     math_probe: TypstMathProbe | None = None,
     font_expr: str = "ubt_sans_font",
+    use_mitex: bool = False,
 ) -> str:
     """Render a GFM pipe table into a publication-grade Booktabs (three-line) Typst ``#table``."""
     headers, rows = parse_gfm_table(markdown_table)
@@ -200,7 +219,9 @@ def render_typst_table(
         padded = list(headers) + [""] * (cols - len(headers))
         rendered_headers: list[str] = []
         for c in padded:
-            cell_rendered = render_typst_prose(c, math_probe=math_probe).strip()
+            cell_rendered = render_typst_prose(
+                c, math_probe=math_probe, use_mitex=use_mitex
+            ).strip()
             rendered_headers.append(f"[*{cell_rendered}*]" if cell_rendered else "[]")
         header_cells = ", ".join(rendered_headers)
         cells_markup.append(f"  table.header({header_cells}),")
@@ -209,7 +230,10 @@ def render_typst_table(
         padded = list(row) + [""] * (cols - len(row))
         cells_markup.append(
             "  "
-            + ", ".join(f"[{render_typst_prose(c, math_probe=math_probe)}]" for c in padded)
+            + ", ".join(
+                f"[{render_typst_prose(c, math_probe=math_probe, use_mitex=use_mitex)}]"
+                for c in padded
+            )
             + ","
         )
     cells_markup.append('  table.hline(stroke: 1.05pt + rgb("#1f2937")),')
@@ -235,7 +259,7 @@ def render_typst_table(
 __all__ = [
     "escape_typst",
     "escape_typst_string",
-    "extract_inline_math_candidates",
+    "extract_raw_math_spans",
     "render_typst_prose",
     "render_typst_table",
     "typst_lang_arguments",

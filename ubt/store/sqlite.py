@@ -23,6 +23,10 @@ from ubt.store.models import (
     ArtifactRecord,
     BlockRecord,
     BlockState,
+    BookMemoryRecord,
+    BookMemorySource,
+    ChapterMemory,
+    EntityEntry,
     EventRecord,
     GateResultRecord,
     GlossaryTerm,
@@ -41,7 +45,7 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _DOC_CACHE_MAX = 32
 
 _DDL = """
@@ -175,6 +179,17 @@ CREATE TABLE IF NOT EXISTS providers (
     timeout_s REAL NOT NULL DEFAULT 120.0,
     max_concurrency INTEGER NOT NULL DEFAULT 4,
     is_default INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS book_memory (
+    job_id TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE,
+    book_summary TEXT NOT NULL DEFAULT '',
+    style_guide TEXT NOT NULL DEFAULT '',
+    chapters_json TEXT NOT NULL DEFAULT '[]',
+    entities_json TEXT NOT NULL DEFAULT '[]',
+    source TEXT NOT NULL DEFAULT 'heuristic',
+    revision INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
 """
@@ -1674,6 +1689,185 @@ class SqliteJobStore:
                     )
             return True
 
+    # --- Book Memory (Whole-Book Brief, Chapter Summaries & Entity Ledger) -
+
+    def get_book_memory(self, job_id: str) -> BookMemoryRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM book_memory WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        return _row_to_book_memory(row) if row is not None else None
+
+    def save_book_memory(self, job_id: str, memory: BookMemoryRecord) -> BookMemoryRecord:
+        now = _utc_now()
+        chapters_json = json.dumps(
+            [c.model_dump(mode="json") for c in memory.chapters], ensure_ascii=False
+        )
+        entities_json = json.dumps(
+            [e.model_dump(mode="json") for e in memory.entities], ensure_ascii=False
+        )
+        with self._lock, self._tx():
+            prev = self._conn.execute(
+                "SELECT revision FROM book_memory WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            new_rev = (int(prev["revision"]) + 1) if prev is not None else max(1, memory.revision)
+            self._conn.execute(
+                """
+                INSERT INTO book_memory(
+                    job_id, book_summary, style_guide, chapters_json, entities_json,
+                    source, revision, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    book_summary = excluded.book_summary,
+                    style_guide = excluded.style_guide,
+                    chapters_json = excluded.chapters_json,
+                    entities_json = excluded.entities_json,
+                    source = excluded.source,
+                    revision = excluded.revision,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    job_id,
+                    memory.book_summary,
+                    memory.style_guide,
+                    chapters_json,
+                    entities_json,
+                    memory.source,
+                    new_rev,
+                    now,
+                ),
+            )
+            self._append_event_unlocked(
+                job_id,
+                "book_memory_updated",
+                {
+                    "source": memory.source,
+                    "revision": new_rev,
+                    "chapters": len(memory.chapters),
+                    "entities": len(memory.entities),
+                },
+            )
+            saved_row = self._conn.execute(
+                "SELECT * FROM book_memory WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        self._notify_event_listeners(job_id)
+        assert saved_row is not None
+        return _row_to_book_memory(saved_row)
+
+    def upsert_book_memory_entities(
+        self,
+        job_id: str,
+        entities: Sequence[EntityEntry],
+        *,
+        source: BookMemorySource | None = None,
+        override_locked: bool = False,
+    ) -> BookMemoryRecord:
+        """Atomically merge new or updated entity entries into ``job_id``'s shared ledger."""
+        now = _utc_now()
+        with self._lock, self._tx():
+            row = self._conn.execute(
+                "SELECT * FROM book_memory WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            existing = (
+                _row_to_book_memory(row)
+                if row is not None
+                else BookMemoryRecord(job_id=job_id, updated_at=now)
+            )
+            merged: dict[str, EntityEntry] = {
+                e.source.strip().lower(): e for e in existing.entities if e.source.strip()
+            }
+            valid_items = [item for item in entities if item.source.strip()]
+            if not valid_items and row is not None:
+                return existing
+            for item in valid_items:
+                src_clean = item.source.strip()
+                key = src_clean.lower()
+                prev = merged.get(key)
+                if prev is None:
+                    merged[key] = item.model_copy(
+                        update={
+                            "source": src_clean,
+                            "target": item.target.strip(),
+                            "notes": item.notes.strip(),
+                            "occurrences": max(1, item.occurrences),
+                        }
+                    )
+                    continue
+                if prev.locked and not override_locked:
+                    merged[key] = prev.model_copy(
+                        update={
+                            "occurrences": max(prev.occurrences, item.occurrences),
+                            "notes": prev.notes or item.notes.strip(),
+                        }
+                    )
+                    continue
+                merged[key] = EntityEntry(
+                    source=prev.source,
+                    target=item.target.strip() or prev.target,
+                    category=item.category if item.category != "term" else prev.category,
+                    notes=item.notes.strip() or prev.notes,
+                    locked=item.locked,
+                    occurrences=max(prev.occurrences, item.occurrences),
+                )
+            ordered = tuple(
+                sorted(
+                    merged.values(),
+                    key=lambda e: (-int(e.locked), -e.occurrences, e.source.lower()),
+                )
+            )
+            next_source: BookMemorySource = source or (
+                "hybrid" if existing.source in {"llm", "agent"} else existing.source
+            )
+            new_rev = existing.revision + 1
+            chapters_json = json.dumps(
+                [c.model_dump(mode="json") for c in existing.chapters], ensure_ascii=False
+            )
+            entities_json = json.dumps(
+                [e.model_dump(mode="json") for e in ordered], ensure_ascii=False
+            )
+            self._conn.execute(
+                """
+                INSERT INTO book_memory(
+                    job_id, book_summary, style_guide, chapters_json, entities_json,
+                    source, revision, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    book_summary = excluded.book_summary,
+                    style_guide = excluded.style_guide,
+                    chapters_json = excluded.chapters_json,
+                    entities_json = excluded.entities_json,
+                    source = excluded.source,
+                    revision = excluded.revision,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    job_id,
+                    existing.book_summary,
+                    existing.style_guide,
+                    chapters_json,
+                    entities_json,
+                    next_source,
+                    new_rev,
+                    now,
+                ),
+            )
+            self._append_event_unlocked(
+                job_id,
+                "book_memory_updated",
+                {
+                    "source": next_source,
+                    "revision": new_rev,
+                    "chapters": len(existing.chapters),
+                    "entities": len(ordered),
+                },
+            )
+            saved_row = self._conn.execute(
+                "SELECT * FROM book_memory WHERE job_id = ?", (job_id,)
+            ).fetchone()
+        self._notify_event_listeners(job_id)
+        assert saved_row is not None
+        return _row_to_book_memory(saved_row)
+
     # --- Events & Artifacts ------------------------------------------------
 
     def append_event(self, job_id: str, kind: str, payload: dict[str, Any] | None = None) -> int:
@@ -1940,6 +2134,29 @@ def _row_to_provider(row: sqlite3.Row) -> ProviderRecord:
         max_concurrency=int(row["max_concurrency"]),
         is_default=bool(row["is_default"]),
         updated_at=str(row["updated_at"]),
+    )
+
+
+def _row_to_book_memory(row: sqlite3.Row) -> BookMemoryRecord:
+    raw_chapters = json.loads(str(row["chapters_json"] or "[]"))
+    raw_entities = json.loads(str(row["entities_json"] or "[]"))
+    chapters = tuple(ChapterMemory.model_validate(c) for c in raw_chapters if isinstance(c, dict))
+    entities = tuple(EntityEntry.model_validate(e) for e in raw_entities if isinstance(e, dict))
+    src_val = str(row["source"] or "heuristic")
+    source: BookMemorySource = (
+        src_val  # type: ignore[assignment]
+        if src_val in {"heuristic", "llm", "agent", "hybrid"}
+        else "heuristic"
+    )
+    return BookMemoryRecord(
+        job_id=str(row["job_id"]),
+        book_summary=str(row["book_summary"] or ""),
+        style_guide=str(row["style_guide"] or ""),
+        chapters=chapters,
+        entities=entities,
+        source=source,
+        revision=int(row["revision"] or 0),
+        updated_at=str(row["updated_at"] or ""),
     )
 
 

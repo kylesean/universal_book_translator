@@ -5,7 +5,7 @@
 3. ``ubt export`` — re-export an existing job into PDF/EPUB/HTML/Markdown/DOCX
 4. ``ubt glossary`` — manage global or job-scoped terminology
 5. ``ubt serve`` — launch Security-by-Default REST + SSE API & Web Console
-6. ``ubt mcp`` — start the 10-tool MCP stdio server for external Agents
+6. ``ubt mcp`` — start the 11-tool MCP stdio server for external Agents
 7. ``ubt config`` — inspect or initialize settings
 8. ``ubt doctor`` — verify Python, PyMuPDF, Typst, optional scan extra, and API config
 """

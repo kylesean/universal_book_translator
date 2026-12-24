@@ -31,6 +31,7 @@ from ubt.formats.protocol import parse_gfm_table
 from ubt.gates.models import GateFinding
 from ubt.ir import Block, TablePayload
 from ubt.render.typst.math_transpiler import typstify_math
+from ubt.render.typst.mitex import mitex_available
 from ubt.store.models import GlossaryTerm
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -52,6 +53,22 @@ _CURRENCY_DOLLAR_RE = re.compile(
 _UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)\$")
 _REPETITION_RE = re.compile(r"(.{12,}?)\1{3,}")
 _NUMERIC_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:[.,]\d+)?(?:\s?[%KkMmBb])?(?![A-Za-z0-9_])")
+
+
+_MATH_ENV_RE = re.compile(r"\\(begin|end)\s*\{([^}]+)\}")
+
+
+def _balanced_environments(expr: str) -> bool:
+    stack: list[str] = []
+    for m in _MATH_ENV_RE.finditer(expr):
+        kind, name = m.group(1), m.group(2).strip()
+        if kind == "begin":
+            stack.append(name)
+        else:
+            if not stack or stack[-1] != name:
+                return False
+            stack.pop()
+    return not stack
 
 
 def _balanced_braces(expr: str) -> bool:
@@ -198,11 +215,16 @@ def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
         )
 
     # 2. Validate every display math body (`$$...$$`)
+    has_mitex = mitex_available()
     for m in _DISPLAY_MATH_RE.finditer(without_code):
         expr = m.group(1).strip()
         if not expr:
             continue
-        if not _balanced_braces(expr) or not typstify_math(expr):
+        if (
+            not _balanced_braces(expr)
+            or not _balanced_environments(expr)
+            or (not has_mitex and not typstify_math(expr))
+        ):
             findings.append(
                 GateFinding(
                     gate="math_compile",
@@ -245,18 +267,22 @@ def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
             )
         )
 
-    # 5. Check inline math bodies transpile cleanly via Typst transpiler & have balanced braces
+    # 5. Check inline math bodies have balanced braces/envs (and transpile when MiTeX is absent)
     for m in _INLINE_MATH_RE.finditer(without_currency_first):
         expr = m.group(1).strip()
         if not expr:
             continue
-        if not _balanced_braces(expr) or not typstify_math(expr):
+        if (
+            not _balanced_braces(expr)
+            or not _balanced_environments(expr)
+            or (not has_mitex and not typstify_math(expr))
+        ):
             findings.append(
                 GateFinding(
                     gate="math_compile",
                     severity="major",
                     passed=False,
-                    message=f"Inline math expression failed Typst transpilation: {expr[:40]!r}",
+                    message=f"Inline math expression failed validation: {expr[:40]!r}",
                     block_id=block.block_id,
                 )
             )
