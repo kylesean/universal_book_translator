@@ -39,6 +39,7 @@ _TABLE_CONTINUED_RE = re.compile(
     r"表\s*[A-Za-z0-9.\-]+\s*[（(]?\s*续\s*[）)]?)\s*[:：.]?\s*$",
     re.IGNORECASE,
 )
+_WS_RE = re.compile(r"\s+")
 _CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
 
 
@@ -93,7 +94,7 @@ def _join_paragraph_texts(prev_text: str, curr_text: str) -> str:
 
 
 def _norm_row(row: tuple[str, ...]) -> tuple[str, ...]:
-    return tuple(re.sub(r"\s+", " ", c).strip().lower() for c in row)
+    return tuple(_WS_RE.sub(" ", c).strip().lower() for c in row)
 
 
 def _try_merge_tables(prev: Block, curr: Block) -> Block | None:

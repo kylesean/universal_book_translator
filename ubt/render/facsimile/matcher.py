@@ -222,17 +222,18 @@ class UbtTranslationIndex:
         q_tokens = frozenset(_TOKEN_RE.findall(norm))
         candidate_indices = self._rank_candidates(q_tokens)
 
-        # Stage 3: composite match when BabelDOC merges 2+ UBT blocks into one box
+        # Stage 3: high-similarity fuzzy match with dynamic quick_ratio pruning
+        # (checked before composite when query length matches top candidate closely)
+        fuzzy = self._match_fuzzy(norm, q_tokens, candidate_indices)
+        if fuzzy is not None:
+            self.stats.fuzzy_hits += 1
+            return reconcile_babeldoc_placeholders(text, fuzzy)
+
+        # Stage 4: composite match when BabelDOC merges 2+ UBT blocks into one box
         composite = self._match_composite(norm, akey, candidate_indices)
         if composite is not None:
             self.stats.composite_hits += 1
             return reconcile_babeldoc_placeholders(text, composite)
-
-        # Stage 4: high-similarity fuzzy match with length-ratio guard
-        fuzzy = self._match_fuzzy(norm, candidate_indices)
-        if fuzzy is not None:
-            self.stats.fuzzy_hits += 1
-            return reconcile_babeldoc_placeholders(text, fuzzy)
 
         # Stage 5: optional live fallback or safe passthrough
         if self._fallback_fn is not None:
@@ -247,13 +248,22 @@ class UbtTranslationIndex:
         self.stats.misses += 1
         return text
 
-    def _rank_candidates(self, q_tokens: frozenset[str], *, limit: int = 24) -> list[int]:
+    def _rank_candidates(self, q_tokens: frozenset[str], *, limit: int = 12) -> list[int]:
+        n_entries = len(self._entries)
         if not q_tokens:
-            return list(range(min(limit, len(self._entries))))
-        scores: dict[int, int] = {}
-        for tok in q_tokens:
-            for idx in self._token_index.get(tok, ()):
-                scores[idx] = scores.get(idx, 0) + 1
+            return list(range(min(limit, n_entries)))
+        max_df = max(32, n_entries // 3)
+        scores: dict[int, float] = {}
+        # Prefer informative tokens (skip ubiquitous stopwords when rarer tokens exist)
+        informative = [tok for tok in q_tokens if 0 < len(self._token_index.get(tok, ())) <= max_df]
+        active_tokens = informative if informative else list(q_tokens)
+        for tok in active_tokens:
+            posting = self._token_index.get(tok)
+            if not posting:
+                continue
+            weight = 1.0 / (1.0 + 0.1 * len(posting))
+            for idx in posting:
+                scores[idx] = scores.get(idx, 0.0) + weight
         if not scores:
             return []
         ranked = sorted(scores.items(), key=lambda pair: (-pair[1], pair[0]))
@@ -262,16 +272,18 @@ class UbtTranslationIndex:
     def _match_composite(
         self, norm_query: str, alnum_query: str, candidate_indices: list[int]
     ) -> str | None:
-        if len(norm_query) < 24 or len(candidate_indices) < 2:
+        q_len = len(norm_query)
+        if q_len < 24 or len(candidate_indices) < 2:
             return None
         matched_parts: list[tuple[int, int, _IndexedEntry]] = []
         for idx in candidate_indices:
             ent = self._entries[idx]
-            if len(ent.norm_source) < 8 or len(ent.norm_source) >= len(norm_query):
+            e_len = len(ent.norm_source)
+            if e_len < 8 or e_len >= q_len:
                 continue
             pos = norm_query.find(ent.norm_source)
             if pos >= 0:
-                matched_parts.append((pos, pos + len(ent.norm_source), ent))
+                matched_parts.append((pos, pos + e_len, ent))
         if len(matched_parts) < 2:
             return None
 
@@ -288,31 +300,47 @@ class UbtTranslationIndex:
             cursor = end
         if len(chosen) < 2:
             return None
-        coverage = covered / max(1, len(norm_query))
+        coverage = covered / max(1, q_len)
         if coverage < 0.65 and (
             not alnum_query or sum(len(e.alnum_source) for e in chosen) / len(alnum_query) < 0.65
         ):
             return None
         return " ".join(ent.translation for ent in chosen)
 
-    def _match_fuzzy(self, norm_query: str, candidate_indices: list[int]) -> str | None:
+    def _match_fuzzy(
+        self, norm_query: str, q_tokens: frozenset[str], candidate_indices: list[int]
+    ) -> str | None:
         q_len = len(norm_query)
         if q_len < 8:
             return None
         best_ratio = 0.0
         best_translation: str | None = None
+        cutoff = self._fuzzy_threshold
+        q_tok_len = len(q_tokens)
+        sm = SequenceMatcher(None, norm_query, "")
         for idx in candidate_indices:
             ent = self._entries[idx]
             e_len = len(ent.norm_source)
             if e_len == 0:
                 continue
-            len_ratio = min(q_len, e_len) / max(q_len, e_len)
+            len_ratio = (q_len / e_len) if q_len < e_len else (e_len / q_len)
             if len_ratio < 0.55:
                 continue
-            ratio = SequenceMatcher(None, norm_query, ent.norm_source).ratio()
+            if q_tok_len >= 4 and ent.tokens:
+                shared = len(q_tokens & ent.tokens)
+                if shared / max(q_tok_len, len(ent.tokens)) < 0.35:
+                    continue
+            sm.set_seq2(ent.norm_source)
+            if sm.real_quick_ratio() < cutoff or sm.quick_ratio() < cutoff:
+                continue
+            ratio = sm.ratio()
             if ratio > best_ratio:
                 best_ratio = ratio
                 best_translation = ent.translation
+                if best_ratio > cutoff:
+                    cutoff = best_ratio
+                if best_ratio >= 0.96:
+                    break
         if best_ratio >= self._fuzzy_threshold and best_translation is not None:
             return best_translation
         return None

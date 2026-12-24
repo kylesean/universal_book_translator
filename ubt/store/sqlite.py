@@ -563,7 +563,7 @@ class SqliteJobStore:
         )
         with self._lock:
             rows = self._conn.execute(sql, tuple(params)).fetchall()
-        return [_row_to_block(r) for r in rows]
+        return [_row_to_block(r, has_qe=True) for r in rows]
 
     def get_block(self, job_id: str, block_id: str) -> BlockRecord | None:
         with self._lock:
@@ -579,7 +579,7 @@ class SqliteJobStore:
                 """,
                 (job_id, block_id),
             ).fetchone()
-        return _row_to_block(row) if row is not None else None
+        return _row_to_block(row, has_qe=True) if row is not None else None
 
     def get_translations_map(self, job_id: str) -> dict[str, str]:
         with self._lock:
@@ -1928,43 +1928,44 @@ class SqliteJobStore:
         if not scores:
             return 0
         now = _utc_now()
+        rows_to_insert = [
+            (
+                job_id,
+                rec.block_id,
+                rec.revision,
+                float(rec.score),
+                float(rec.risk_score),
+                rec.risk_level,
+                rec.backend,
+                rec.model_name,
+                rec.summary,
+                json.dumps([s.model_dump(mode="json") for s in rec.error_spans], ensure_ascii=False)
+                if rec.error_spans
+                else "[]",
+                now,
+            )
+            for rec in scores
+        ]
         with self._lock, self._tx():
-            for rec in scores:
-                spans_json = json.dumps(
-                    [s.model_dump(mode="json") for s in rec.error_spans],
-                    ensure_ascii=False,
-                )
-                self._conn.execute(
-                    """
-                    INSERT INTO qe_scores(
-                        job_id, block_id, revision, score, risk_score, risk_level,
-                        backend, model_name, summary, error_spans_json, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(job_id, block_id) DO UPDATE SET
-                        revision = excluded.revision,
-                        score = excluded.score,
-                        risk_score = excluded.risk_score,
-                        risk_level = excluded.risk_level,
-                        backend = excluded.backend,
-                        model_name = excluded.model_name,
-                        summary = excluded.summary,
-                        error_spans_json = excluded.error_spans_json,
-                        updated_at = excluded.updated_at
-                    """,
-                    (
-                        job_id,
-                        rec.block_id,
-                        rec.revision,
-                        float(rec.score),
-                        float(rec.risk_score),
-                        rec.risk_level,
-                        rec.backend,
-                        rec.model_name,
-                        rec.summary,
-                        spans_json,
-                        now,
-                    ),
-                )
+            self._conn.executemany(
+                """
+                INSERT INTO qe_scores(
+                    job_id, block_id, revision, score, risk_score, risk_level,
+                    backend, model_name, summary, error_spans_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id, block_id) DO UPDATE SET
+                    revision = excluded.revision,
+                    score = excluded.score,
+                    risk_score = excluded.risk_score,
+                    risk_level = excluded.risk_level,
+                    backend = excluded.backend,
+                    model_name = excluded.model_name,
+                    summary = excluded.summary,
+                    error_spans_json = excluded.error_spans_json,
+                    updated_at = excluded.updated_at
+                """,
+                rows_to_insert,
+            )
             if emit_event:
                 high_risk = sum(1 for r in scores if r.risk_level in {"high", "critical"})
                 avg_score = round(sum(r.score for r in scores) / len(scores), 4)
@@ -2214,13 +2215,13 @@ def _row_to_job(row: sqlite3.Row) -> JobRecord:
 
 
 def _parse_qe_error_spans(raw_json: Any) -> tuple[QeErrorSpan, ...]:
-    if not raw_json:
+    if not raw_json or raw_json == "[]":
         return ()
     try:
         items = json.loads(str(raw_json))
     except (ValueError, TypeError):
         return ()
-    if not isinstance(items, list):
+    if not isinstance(items, list) or not items:
         return ()
     out: list[QeErrorSpan] = []
     for item in items:
@@ -2232,11 +2233,19 @@ def _parse_qe_error_spans(raw_json: Any) -> tuple[QeErrorSpan, ...]:
     return tuple(out)
 
 
-def _row_to_block(row: sqlite3.Row) -> BlockRecord:
-    keys = set(row.keys())
-    raw_qe_score = row["qe_score"] if "qe_score" in keys else None
-    raw_qe_level = row["qe_risk_level"] if "qe_risk_level" in keys else None
-    raw_qe_backend = row["qe_backend"] if "qe_backend" in keys else None
+def _row_to_block(row: sqlite3.Row, *, has_qe: bool = False) -> BlockRecord:
+    if has_qe:
+        raw_qe_score = row["qe_score"]
+        raw_qe_level = row["qe_risk_level"]
+        raw_qe_backend = row["qe_backend"]
+        qe_summary = str(row["qe_summary"] or "")
+        qe_spans = _parse_qe_error_spans(row["qe_error_spans_json"])
+    else:
+        raw_qe_score = None
+        raw_qe_level = None
+        raw_qe_backend = None
+        qe_summary = ""
+        qe_spans = ()
     qe_level: QeRiskLevel | None = (
         raw_qe_level if raw_qe_level in {"low", "medium", "high", "critical"} else None
     )
@@ -2261,10 +2270,8 @@ def _row_to_block(row: sqlite3.Row) -> BlockRecord:
         qe_score=float(raw_qe_score) if raw_qe_score is not None else None,
         qe_risk_level=qe_level,
         qe_backend=qe_backend,
-        qe_summary=str(row["qe_summary"] or "") if "qe_summary" in keys else "",
-        qe_error_spans=_parse_qe_error_spans(
-            row["qe_error_spans_json"] if "qe_error_spans_json" in keys else None
-        ),
+        qe_summary=qe_summary,
+        qe_error_spans=qe_spans,
     )
 
 

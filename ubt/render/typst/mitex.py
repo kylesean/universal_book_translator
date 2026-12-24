@@ -35,10 +35,12 @@ def mitex_available() -> bool:
     return bundled_package_path() is not None
 
 
+@lru_cache(maxsize=4096)
 def clean_latex_for_mitex(latex: str) -> str:
     """Repair JSON-mangled control characters and normalize line endings for MiTeX."""
     cleaned = sanitize_xml_text(latex)
-    cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
+    if "\r" in cleaned:
+        cleaned = cleaned.replace("\r\n", "\n").replace("\r", "\n")
     cleaned = _CTRL_STRIP_RE.sub("", cleaned)
     return cleaned.strip()
 

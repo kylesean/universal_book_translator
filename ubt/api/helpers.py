@@ -231,30 +231,60 @@ def assess_document_file(
             selected = [p for p in range(1, page_count + 1) if pages is None or p in pages]
             sample_step = max(1, len(selected) // 5) if selected else 1
             sample_pages = selected[::sample_step][:5]
+            sample_set = set(sample_pages)
             low_text = 0
             multi_col_pages = 0
             visual_rich_pages = 0
-            for pno in sample_pages:
+            est_blocks = 0
+            est_chars = 0
+
+            # Single-pass zero-rasterization preflight: reuses each sampled page's block list
+            # for scanned/multi-column detection AND block/char totals, and short-circuits
+            # vector drawing scans as soon as layout classification is decided.
+            for pno in selected:
                 page = pdf[pno - 1]
-                if len(str(page.get_text("text") or "").strip()) < 40:
-                    low_text += 1
-                    continue
                 crop = page.cropbox
-                page_w = max(1.0, float(crop.width))
+                raw_blocks = page.get_text("blocks", clip=crop)
+                page_chars = 0
+                is_sample = pno in sample_set
+                page_w = max(1.0, float(crop.width)) if is_sample else 1.0
+                crop_x0 = float(crop.x0) if is_sample else 0.0
                 left_blocks = 0
                 right_blocks = 0
-                for blk in page.get_text("blocks", clip=crop):
-                    if len(blk) >= 7 and int(blk[6]) == 0 and str(blk[4] or "").strip():
-                        x0, x1 = float(blk[0]) - float(crop.x0), float(blk[2]) - float(crop.x0)
-                        if x1 <= page_w * 0.52 and (x1 - x0) >= page_w * 0.12:
-                            left_blocks += 1
-                        elif x0 >= page_w * 0.48 and (x1 - x0) >= page_w * 0.12:
-                            right_blocks += 1
-                if left_blocks >= 2 and right_blocks >= 2:
-                    multi_col_pages += 1
-                drawing_primitives = sum(len(d.get("items") or ()) for d in page.get_drawings())
-                if len(page.get_images(full=False)) > 0 or drawing_primitives >= 15:
-                    visual_rich_pages += 1
+                for blk in raw_blocks:
+                    # blk = (x0, y0, x1, y1, text, block_no, block_type); type 0 == text
+                    if len(blk) >= 7 and int(blk[6]) == 0:
+                        txt = str(blk[4] or "").strip()
+                        if txt:
+                            est_blocks += 1
+                            tlen = len(txt)
+                            est_chars += tlen
+                            if is_sample:
+                                page_chars += tlen
+                                x0, x1 = float(blk[0]) - crop_x0, float(blk[2]) - crop_x0
+                                bw = x1 - x0
+                                if x1 <= page_w * 0.52 and bw >= page_w * 0.12:
+                                    left_blocks += 1
+                                elif x0 >= page_w * 0.48 and bw >= page_w * 0.12:
+                                    right_blocks += 1
+
+                if is_sample:
+                    if page_chars < 40:
+                        low_text += 1
+                    else:
+                        if left_blocks >= 2 and right_blocks >= 2:
+                            multi_col_pages += 1
+                        if multi_col_pages == 0 and visual_rich_pages == 0 and page_count <= 80:
+                            if len(page.get_images(full=False)) > 0:
+                                visual_rich_pages += 1
+                            else:
+                                get_cd = getattr(page, "get_cdrawings", page.get_drawings)
+                                drawing_primitives = 0
+                                for d in get_cd():
+                                    drawing_primitives += len(d.get("items") or ())
+                                    if drawing_primitives >= 15:
+                                        visual_rich_pages += 1
+                                        break
 
             is_scanned = bool(sample_pages) and low_text * 2 >= len(sample_pages)
             if is_scanned:
@@ -275,19 +305,6 @@ def assess_document_file(
                 recommended_layout = "single"
                 mode_reason = "long_form_book"
 
-            # Fast zero-rasterization preflight directly on the already-open PDF handle:
-            # skips 200 DPI figure cropping and avoids opening the file a second time.
-            est_blocks = 0
-            est_chars = 0
-            for pno in selected:
-                page = pdf[pno - 1]
-                for blk in page.get_text("blocks", clip=page.cropbox):
-                    # blk = (x0, y0, x1, y1, text, block_no, block_type); type 0 == text
-                    if len(blk) >= 7 and int(blk[6]) == 0:
-                        txt = str(blk[4] or "").strip()
-                        if txt:
-                            est_blocks += 1
-                            est_chars += len(txt)
             est_tokens = max(0, int((est_chars / 3.5) * 2.3))
             return {
                 "filename": filename,

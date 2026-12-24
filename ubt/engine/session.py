@@ -37,6 +37,7 @@ from ubt.engine.qe import (
     DEFAULT_COMETKIWI_MODEL,
     DEFAULT_METRICX_MODEL,
     DEFAULT_XCOMET_MODEL,
+    build_qe_scoring_context,
     parse_llm_critique_result,
     score_block_heuristic,
     score_blocks_comet,
@@ -1112,6 +1113,7 @@ class TranslationEngine:
             if iss.block_id:
                 issues_by_block.setdefault(iss.block_id, []).append(iss)
 
+        qe_ctx = build_qe_scoring_context(glossary, entities)
         records: list[QeScoreRecord] = []
         for blk in blocks:
             if not blk.translatable or not (blk.translated_text or "").strip():
@@ -1122,8 +1124,7 @@ class TranslationEngine:
                     block=blk,
                     target_lang=job.target_lang,
                     gate_issues=issues_by_block.get(blk.block_id, ()),
-                    glossary=glossary,
-                    entities=entities,
+                    context=qe_ctx,
                 )
             )
         if records:

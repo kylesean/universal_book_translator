@@ -86,6 +86,7 @@ _TITLE_PHRASE_RE = re.compile(
 _VALID_CATEGORIES: frozenset[str] = frozenset(
     {"term", "person", "place", "org", "concept", "symbol"}
 )
+_WS_RE = re.compile(r"\s+")
 _MAX_DIGEST_SECTIONS = 60
 
 
@@ -171,7 +172,7 @@ def _parse_llm_draft(raw: dict[str, Any]) -> _LlmBookMemoryDraft:
 
 
 def _collapse_ws(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
+    return _WS_RE.sub(" ", text).strip()
 
 
 def _truncate_clean(text: str, limit: int) -> str:

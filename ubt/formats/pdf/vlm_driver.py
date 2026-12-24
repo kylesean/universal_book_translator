@@ -52,6 +52,7 @@ _MINERU_BOX_TAG_RE = re.compile(
     r"<\|box_start\|>\s*([0-9.,\s]+?)\s*<\|box_end\|>(?:\s*<\|ref_start\|>\s*([a-zA-Z0-9_\-]+)\s*<\|ref_end\|>)?",
     re.IGNORECASE,
 )
+_WS_RE = re.compile(r"\s+")
 _SKIP_LAYOUT_ROLES = frozenset({"header", "footer", "page_number", "page_header", "page_footer"})
 
 
@@ -178,7 +179,7 @@ def html_table_to_gfm(raw_html: str) -> str:
             while c_idx < len(grid[r_idx]) and grid[r_idx][c_idx] is not None:
                 c_idx += 1
             text = _normalize_math_delimiters(cell.get_text(" ", strip=True))
-            text = re.sub(r"\s+", " ", text).strip().replace("|", "\\|")
+            text = _WS_RE.sub(" ", text).strip().replace("|", "\\|")
             try:
                 colspan = max(1, min(32, int(str(cell.get("colspan") or 1))))
             except ValueError:

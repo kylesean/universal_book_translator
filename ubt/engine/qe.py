@@ -25,6 +25,7 @@ import importlib.util
 import logging
 import re
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from ubt.core.text_decode import sanitize_xml_text
@@ -61,8 +62,44 @@ _LATIN_RUN_RE = re.compile(r"(?:[A-Za-z][A-Za-z0-9'\-]*)(?:\s+[A-Za-z][A-Za-z0-9
 _CODE_OR_MATH_RE = re.compile(r"```[\s\S]*?```|`[^`\n]+`|\$\$[\s\S]*?\$\$|\$[^$\n]+\$|https?://\S+")
 _NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?%?\b")
 _CITATION_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
-_REPEAT_PHRASE_RE = re.compile(r"((?=[^\s\-_=.*#]{2}).{5,48}?)\s*(?:\1\s*){2,}")
+_NON_PUNCT_RE = re.compile(r"[^\s\-_=.*#]{2}")
 _VALID_SEVERITIES: frozenset[str] = frozenset({"minor", "major", "critical"})
+
+
+def _find_repetition_loop(text: str) -> tuple[int, int] | None:
+    """Strict O(N) detector for 5-48 char phrases repeated 3+ consecutive times."""
+    n = len(text)
+    if n < 15:
+        return None
+    last_pos: dict[str, int] = {}
+    for i in range(n - 4):
+        key = text[i : i + 5]
+        prev = last_pos.get(key)
+        last_pos[key] = i
+        if prev is None:
+            continue
+        period = i - prev
+        if period < 5 or period > 48:
+            continue
+        unit = text[prev:i]
+        unit_stripped = unit.strip()
+        if len(unit_stripped) < 5 or not _NON_PUNCT_RE.search(unit_stripped):
+            continue
+        # Count consecutive repetitions (allowing optional whitespace between repeats)
+        reps = 1
+        cur = i
+        u_len = len(unit_stripped)
+        while cur < n:
+            while cur < n and text[cur].isspace():
+                cur += 1
+            if text.startswith(unit_stripped, cur):
+                reps += 1
+                cur += u_len
+            else:
+                break
+        if reps >= 3:
+            return prev, cur
+    return None
 
 
 def classify_risk_level(score: float) -> QeRiskLevel:
@@ -143,6 +180,52 @@ def _expected_length_bounds(source: str, target_lang: str) -> tuple[float, float
     return (0.35, 2.6)
 
 
+@dataclass(frozen=True, slots=True)
+class QeScoringContext:
+    """Pre-compiled job-level glossary & entity lookup state reused across all blocks."""
+
+    mapped_sources: frozenset[str]
+    term_map: dict[str, tuple[str, str, str, bool]]  # lower_src -> (src, trg, lower_trg, strict)
+    term_pattern: re.Pattern[str] | None
+
+
+def build_qe_scoring_context(
+    glossary: Sequence[GlossaryTerm] = (),
+    entities: Sequence[EntityEntry] = (),
+) -> QeScoringContext:
+    """Compile glossary + Book Memory entities once per job for O(1) C-level block scans."""
+    mapped_sources: set[str] = set()
+    term_map: dict[str, tuple[str, str, str, bool]] = {}
+    for g in glossary:
+        s = g.source_term.strip()
+        if not s:
+            continue
+        k = s.lower()
+        mapped_sources.add(k)
+        t = g.target_term.strip()
+        if t and len(s) >= 2 and k not in term_map:
+            term_map[k] = (s, t, t.lower(), bool(g.strict))
+    for ent in entities:
+        s = ent.source.strip()
+        if not s:
+            continue
+        k = s.lower()
+        mapped_sources.add(k)
+        t = ent.target.strip()
+        if t and len(s) >= 2 and k not in term_map:
+            term_map[k] = (s, t, t.lower(), bool(ent.locked))
+
+    term_pattern: re.Pattern[str] | None = None
+    if term_map:
+        ordered_keys = sorted(term_map.keys(), key=len, reverse=True)
+        term_pattern = re.compile("|".join(re.escape(k) for k in ordered_keys))
+    return QeScoringContext(
+        mapped_sources=frozenset(mapped_sources),
+        term_map=term_map,
+        term_pattern=term_pattern,
+    )
+
+
 def score_block_heuristic(
     *,
     job_id: str,
@@ -151,6 +234,7 @@ def score_block_heuristic(
     gate_issues: Sequence[GateResultRecord] = (),
     glossary: Sequence[GlossaryTerm] = (),
     entities: Sequence[EntityEntry] = (),
+    context: QeScoringContext | None = None,
 ) -> QeScoreRecord:
     """Compute a fast, deterministic Layer 0 QE score and character-level error spans."""
     src = block.source_text.strip()
@@ -169,6 +253,7 @@ def score_block_heuristic(
             error_spans=(),
         )
 
+    ctx = context or build_qe_scoring_context(glossary, entities)
     penalty = 0.0
     notes: list[str] = []
     spans: list[QeErrorSpan] = []
@@ -190,9 +275,7 @@ def score_block_heuristic(
 
     # 2. Untranslated Latin runs in CJK target text (with exact span highlighting)
     base_lang = target_lang.strip().lower().split("-")[0]
-    mapped_sources = {g.source_term.strip().lower() for g in glossary if g.source_term.strip()} | {
-        e.source.strip().lower() for e in entities if e.source.strip()
-    }
+    mapped_sources = ctx.mapped_sources
     if base_lang in _CJK_LANGS and len(src) >= 25:
         for m in _LATIN_RUN_RE.finditer(trg):
             s, e = m.start(), m.end()
@@ -218,46 +301,37 @@ def score_block_heuristic(
             if len(spans) >= 4:
                 break
 
-    # 3. Terminology & Book Memory entity drift
-    src_lower = src.lower()
-    trg_lower = trg.lower()
-    checked_terms: set[str] = set()
-    term_pairs: list[tuple[str, str, bool]] = []
-    for g in glossary:
-        if g.source_term.strip() and g.target_term.strip():
-            term_pairs.append((g.source_term.strip(), g.target_term.strip(), g.strict))
-    for ent in entities:
-        if ent.source.strip() and ent.target.strip():
-            term_pairs.append((ent.source.strip(), ent.target.strip(), ent.locked))
-
+    # 3. Terminology & Book Memory entity drift (single compiled C-level regex scan)
     term_drifts = 0
-    for s_term, t_term, is_strict in term_pairs:
-        key = s_term.lower()
-        if key in checked_terms or len(s_term) < 2:
-            continue
-        checked_terms.add(key)
-        if key not in src_lower:
-            continue
-        if t_term.lower() in trg_lower:
-            continue
-        # Source term appeared in source, canonical target missing in translation
-        term_drifts += 1
-        penalty += 0.16 if is_strict else 0.08
-        loc = locate_span_in_text(trg, s_term, used_ranges=used_ranges)
-        if loc is not None:
-            spans.append(
-                QeErrorSpan(
-                    start=loc[0],
-                    end=loc[1],
-                    text=trg[loc[0] : loc[1]],
-                    category="terminology",
-                    severity="major" if is_strict else "minor",
-                    note=f"Expected canonical term '{t_term}' for '{s_term}'",
+    if ctx.term_pattern is not None:
+        src_lower = src.lower()
+        trg_lower = trg.lower()
+        seen_keys: set[str] = set()
+        for tm in ctx.term_pattern.finditer(src_lower):
+            key = tm.group(0)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+            s_term, t_term, t_lower, is_strict = ctx.term_map[key]
+            if t_lower in trg_lower:
+                continue
+            term_drifts += 1
+            penalty += 0.16 if is_strict else 0.08
+            loc = locate_span_in_text(trg, s_term, used_ranges=used_ranges)
+            if loc is not None:
+                spans.append(
+                    QeErrorSpan(
+                        start=loc[0],
+                        end=loc[1],
+                        text=trg[loc[0] : loc[1]],
+                        category="terminology",
+                        severity="major" if is_strict else "minor",
+                        note=f"Expected canonical term '{t_term}' for '{s_term}'",
+                    )
                 )
-            )
-            used_ranges.append(loc)
-        if term_drifts >= 3:
-            break
+                used_ranges.append(loc)
+            if term_drifts >= 3:
+                break
     if term_drifts:
         notes.append(f"{term_drifts} terminology drift(s)")
 
@@ -289,25 +363,24 @@ def score_block_heuristic(
                 f"Possible hallucinated expansion (length ratio {ratio:.2f} > {max_r:.2f})"
             )
 
-    # 6. Degenerate repetition loops inside translation
-    for rm in _REPEAT_PHRASE_RE.finditer(trg):
-        s, e = rm.start(), rm.end()
-        if _overlaps_any(s, e, protected) or _overlaps_any(s, e, used_ranges):
-            continue
-        penalty += 0.25
-        spans.append(
-            QeErrorSpan(
-                start=s,
-                end=e,
-                text=trg[s:e][:80],
-                category="fluency",
-                severity="major",
-                note="Repeated phrase loop detected",
+    # 6. Degenerate repetition loops inside translation (strict O(N), zero regex backtracking)
+    rep_span = _find_repetition_loop(trg)
+    if rep_span is not None:
+        s, e = rep_span
+        if not _overlaps_any(s, e, protected) and not _overlaps_any(s, e, used_ranges):
+            penalty += 0.25
+            spans.append(
+                QeErrorSpan(
+                    start=s,
+                    end=e,
+                    text=trg[s:e][:80],
+                    category="fluency",
+                    severity="major",
+                    note="Repeated phrase loop detected",
+                )
             )
-        )
-        used_ranges.append((s, e))
-        notes.append("Repetition loop detected")
-        break
+            used_ranges.append((s, e))
+            notes.append("Repetition loop detected")
 
     score = round(max(0.0, min(1.0, 1.0 - penalty)), 4)
     risk_score = round(1.0 - score, 4)
@@ -591,6 +664,8 @@ __all__ = [
     "DEFAULT_METRICX_MODEL",
     "DEFAULT_XCOMET_MODEL",
     "QE_LOCAL_INSTALL_HINT",
+    "QeScoringContext",
+    "build_qe_scoring_context",
     "classify_risk_level",
     "comet_available",
     "locate_span_in_text",

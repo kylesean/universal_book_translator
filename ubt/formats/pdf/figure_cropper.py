@@ -245,15 +245,28 @@ def extract_page_visual_regions(
             weight = 8 if (r.width >= 90.0 and r.height >= 65.0) else 2
             primitives.append((r, weight))
 
-    for d in page.get_drawings():
+    get_cdrawings = getattr(page, "get_cdrawings", None)
+    raw_drawings = get_cdrawings() if callable(get_cdrawings) else page.get_drawings()
+    for d in raw_drawings:
         r = d.get("rect")
         if r is None:
             continue
-        rect = pymupdf.Rect(r)
-        if rect.width <= 0.5 and rect.height <= 0.5:
-            continue
-        if _is_horizontal_rule(rect, page_w) or _is_page_backdrop(rect, page_w, page_h):
-            continue
+        if isinstance(r, tuple):
+            x0, y0, x1, y1 = float(r[0]), float(r[1]), float(r[2]), float(r[3])
+            w, h = x1 - x0, y1 - y0
+            if w <= 0.5 and h <= 0.5:
+                continue
+            if h <= 2.5 and w >= page_w * 0.25:
+                continue
+            if w >= page_w * 0.85 and h >= page_h * 0.85:
+                continue
+            rect = pymupdf.Rect(x0, y0, x1, y1)
+        else:
+            rect = pymupdf.Rect(r)
+            if rect.width <= 0.5 and rect.height <= 0.5:
+                continue
+            if _is_horizontal_rule(rect, page_w) or _is_page_backdrop(rect, page_w, page_h):
+                continue
         item_weight = max(1, min(10, len(d.get("items", ()))))
         primitives.append((rect, item_weight))
 
@@ -262,6 +275,10 @@ def extract_page_visual_regions(
 
     clusters = _cluster_primitives(primitives, pad=16.0)
     regions: list[CroppedRegion] = []
+    clamped_dpi = max(120, min(dpi, 300))
+    scale = clamped_dpi / 72.0
+    display_list: Any | None = None
+    get_dl = getattr(page, "get_display_list", None)
 
     for cluster_rect, weight in sorted(clusters, key=lambda item: float(item[0].y0)):
         if cluster_rect.width < 95.0 or cluster_rect.height < 55.0 or weight < 7:
@@ -328,7 +345,14 @@ def extract_page_visual_regions(
         if clip.width < 80.0 or clip.height < 45.0:
             continue
 
-        pix = page.get_pixmap(clip=clip, dpi=max(120, min(dpi, 300)), alpha=False)
+        if display_list is None and callable(get_dl):
+            display_list = get_dl()
+        if display_list is not None:
+            pix = display_list.get_pixmap(
+                matrix=pymupdf.Matrix(scale, scale), clip=clip, alpha=False
+            )
+        else:
+            pix = page.get_pixmap(clip=clip, dpi=clamped_dpi, alpha=False)
         png_bytes = bytes(pix.tobytes("png"))
         try:
             asset = blob_store.put_bytes(
