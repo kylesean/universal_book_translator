@@ -15,6 +15,7 @@ from ubt.formats.html import HtmlCodec
 from ubt.formats.markdown import MarkdownCodec
 from ubt.formats.pdf import PdfCodec
 from ubt.formats.protocol import (
+    FACSIMILE_LAYOUTS,
     ExportFormat,
     ExportOptions,
     FormatCodec,
@@ -106,6 +107,22 @@ def export_document(
                 raise ValueError(f"Refusing to overwrite source document: {out}")
         except OSError:
             pass
+    effective_opts = options or ExportOptions()
+    if effective_opts.layout in FACSIMILE_LAYOUTS:
+        if export_format != "pdf":
+            raise ValueError(
+                f"Layout {effective_opts.layout!r} is only supported for PDF exports "
+                f"(got {export_format!r})."
+            )
+        if not effective_opts.source_pdf_path:
+            if source_path is not None and Path(source_path).suffix.lower() == ".pdf":
+                effective_opts = effective_opts.model_copy(
+                    update={"source_pdf_path": str(Path(source_path).resolve())}
+                )
+            else:
+                raise ValueError(
+                    f"Layout {effective_opts.layout!r} requires an original PDF source document."
+                )
     out.parent.mkdir(parents=True, exist_ok=True)
     stage_dir = out.parent / f".ubt_stage_{os.getpid()}_{uuid.uuid4().hex[:8]}"
     stage_dir.mkdir(parents=True, exist_ok=True)
@@ -118,7 +135,7 @@ def export_document(
                 translations,
                 blob_store,
                 stage_out,
-                options or ExportOptions(),
+                effective_opts,
             )
         )
         # Companion asset directory (e.g. Markdown `<stem>_assets/`) uses the

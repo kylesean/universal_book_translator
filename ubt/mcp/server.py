@@ -21,7 +21,7 @@ from ubt.engine import (
     Settings,
     TranslationEngine,
 )
-from ubt.formats import ExportFormat, LayoutVariant, PdfParserMode
+from ubt.formats import ExportFormat, LayoutVariant, PdfParserMode, PdfRenderMode
 from ubt.store import ChapterMemory, EntityEntry
 
 mcp = MCPServer(
@@ -90,6 +90,7 @@ def ubt_create_job(
     target_lang: str = "zh",
     profile: str = "general",
     pdf_parser: PdfParserMode = "auto",
+    pdf_render_mode: PdfRenderMode | None = None,
     pages: str | None = None,
 ) -> dict[str, Any]:
     """Parse a book (PDF/EPUB/DOCX/HTML/Markdown) into AST + BlobStore and plan WorkUnits."""
@@ -102,6 +103,7 @@ def ubt_create_job(
             target_lang=target_lang,
             profile=profile,
             pdf_parser=pdf_parser,
+            pdf_render_mode=pdf_render_mode,
             pages=page_set,
         )
         return summary.model_dump(mode="json")
@@ -239,7 +241,7 @@ def ubt_verify_and_export(
     layout: LayoutVariant = "single",
     allow_issues: bool = False,
 ) -> dict[str, Any]:
-    """Run whole-job hard-invariant verification and compile/export the deliverable artifact."""
+    """Run whole-job hard-invariant verification and export deliverable (Typst single/two-col/bilingual or BabelDOC facsimile/facsimile-bilingual)."""
     eng, _ = _engine()
     try:
         res = eng.verify_and_export(

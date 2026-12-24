@@ -60,7 +60,14 @@ from ubt.engine import (
     SubmitWorkResult,
     TranslationEngine,
 )
-from ubt.formats import SUPPORTED_SUFFIXES, ExportFormat, LayoutVariant, PdfParserMode
+from ubt.formats import (
+    SUPPORTED_SUFFIXES,
+    ExportFormat,
+    LayoutVariant,
+    PdfParserMode,
+    PdfRenderMode,
+)
+from ubt.render.facsimile import babeldoc_available, babeldoc_version
 from ubt.render.typst import MITEX_VERSION, mitex_available, typst_available, typst_version
 from ubt.store import (
     ArtifactRecord,
@@ -92,6 +99,7 @@ class CreateJobRequest(BaseModel):
     target_lang: str = "zh"
     profile: str = "general"
     pdf_parser: PdfParserMode = "auto"
+    pdf_render_mode: PdfRenderMode | None = None
     pages: str | None = None
     pdf_password: str | None = None
     provider: str | None = None
@@ -124,6 +132,10 @@ class AssessResponse(BaseModel):
     estimated_tokens: int
     encrypted: bool = False
     recommended_parser: PdfParserMode = "auto"
+    recommended_pdf_mode: PdfRenderMode = "reflow"
+    recommended_layout: LayoutVariant = "single"
+    recommended_pdf_mode_reason: str = "long_form_book"
+    facsimile_available: bool = False
 
 
 class BulkEvictTmRequest(BaseModel):
@@ -201,6 +213,7 @@ class SystemInfoResponse(BaseModel):
     api_base: str | None = None
     api_key_configured: bool | None = None
     pdf_parser_default: PdfParserMode | None = None
+    facsimile_available: bool | None = None
 
 
 class AuthSessionRequest(BaseModel):
@@ -228,6 +241,8 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
     has_typst = typst_available()
     t_ver = typst_version() if has_typst else None
     has_mitex = mitex_available()
+    has_babeldoc = babeldoc_available()
+    babeldoc_ver = babeldoc_version() if has_babeldoc else None
     vlm_ep = (
         settings.vlm_endpoint or os.environ.get("UBT_VLM_ENDPOINT") or "http://127.0.0.1:9090/v1"
     )
@@ -246,6 +261,13 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
             detail=f"bundled offline (@local/mitex:{MITEX_VERSION})"
             if has_mitex
             else "offline package missing",
+        ),
+        DoctorCheckItem(
+            name="babeldoc_facsimile",
+            ok=True,
+            detail=f"installed ({babeldoc_ver})"
+            if has_babeldoc
+            else "optional extra not installed (install: uv sync --extra facsimile)",
         ),
         DoctorCheckItem(
             name="vision_vlm_parser",
@@ -531,6 +553,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             api_base=active_base,
             api_key_configured=key_ok,
             pdf_parser_default=cfg.pdf_parser,
+            facsimile_available=babeldoc_available(),
         )
 
     # --- Model Providers ---------------------------------------------------
@@ -645,6 +668,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 target_lang=req.target_lang,
                 profile=req.profile,
                 pdf_parser=req.pdf_parser,
+                pdf_render_mode=req.pdf_render_mode,
                 pages=page_set,
                 pdf_password=req.pdf_password,
             )
@@ -716,6 +740,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         target_lang: Annotated[str, Form()] = "zh",
         profile: Annotated[str, Form()] = "general",
         pdf_parser: Annotated[PdfParserMode, Form()] = "auto",
+        pdf_render_mode: Annotated[PdfRenderMode | None, Form()] = None,
         pages: Annotated[str | None, Form()] = None,
         pdf_password: Annotated[str | None, Form()] = None,
         provider: Annotated[str | None, Form()] = None,
@@ -767,6 +792,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 target_lang=target_lang,
                 profile=profile,
                 pdf_parser=pdf_parser,
+                pdf_render_mode=pdf_render_mode,
                 pages=page_set,
                 pdf_password=pdf_password or None,
             )

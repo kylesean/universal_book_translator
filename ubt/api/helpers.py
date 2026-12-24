@@ -19,8 +19,9 @@ from defusedxml import ElementTree as SafeET
 from ubt.core.pages import parse_pages_spec
 from ubt.core.text_decode import decode_markup
 from ubt.core.xml_safety import strip_doctype_declarations
-from ubt.formats import parse_document
+from ubt.formats import LayoutVariant, PdfRenderMode, parse_document
 from ubt.ir import BlobStore
+from ubt.render.facsimile import babeldoc_available
 
 __all__ = [
     "assess_document_file",
@@ -194,11 +195,12 @@ def assess_document_file(
     pages: set[int] | None = None,
     pdf_password: str | None = None,
 ) -> dict[str, Any]:
-    """Run fast local preflight on an uploaded document (pages, blocks, estimated tokens)."""
+    """Run fast local preflight on an uploaded document (pages, blocks, estimated tokens, engine recommendation)."""
     suffix = path.suffix.lower()
     page_count: int | None = None
     encrypted = False
     recommended_parser = "fast"
+    has_facsimile = babeldoc_available()
 
     if suffix == ".pdf":
         import pymupdf
@@ -220,17 +222,58 @@ def assess_document_file(
                         "estimated_tokens": 0,
                         "encrypted": True,
                         "recommended_parser": "auto",
+                        "recommended_pdf_mode": "reflow",
+                        "recommended_layout": "single",
+                        "recommended_pdf_mode_reason": "encrypted_pdf",
+                        "facsimile_available": has_facsimile,
                     }
             page_count = int(len(pdf))
             selected = [p for p in range(1, page_count + 1) if pages is None or p in pages]
             sample_step = max(1, len(selected) // 5) if selected else 1
             sample_pages = selected[::sample_step][:5]
             low_text = 0
+            multi_col_pages = 0
+            visual_rich_pages = 0
             for pno in sample_pages:
-                if len(str(pdf[pno - 1].get_text("text") or "").strip()) < 40:
+                page = pdf[pno - 1]
+                if len(str(page.get_text("text") or "").strip()) < 40:
                     low_text += 1
-            if sample_pages and low_text * 2 >= len(sample_pages):
+                    continue
+                crop = page.cropbox
+                page_w = max(1.0, float(crop.width))
+                left_blocks = 0
+                right_blocks = 0
+                for blk in page.get_text("blocks", clip=crop):
+                    if len(blk) >= 7 and int(blk[6]) == 0 and str(blk[4] or "").strip():
+                        x0, x1 = float(blk[0]) - float(crop.x0), float(blk[2]) - float(crop.x0)
+                        if x1 <= page_w * 0.52 and (x1 - x0) >= page_w * 0.12:
+                            left_blocks += 1
+                        elif x0 >= page_w * 0.48 and (x1 - x0) >= page_w * 0.12:
+                            right_blocks += 1
+                if left_blocks >= 2 and right_blocks >= 2:
+                    multi_col_pages += 1
+                drawing_primitives = sum(len(d.get("items") or ()) for d in page.get_drawings())
+                if len(page.get_images(full=False)) > 0 or drawing_primitives >= 15:
+                    visual_rich_pages += 1
+
+            is_scanned = bool(sample_pages) and low_text * 2 >= len(sample_pages)
+            if is_scanned:
                 recommended_parser = "vision"
+                recommended_pdf_mode: PdfRenderMode = "reflow"
+                recommended_layout: LayoutVariant = "single"
+                mode_reason = "scanned_pdf"
+            elif multi_col_pages >= 1 and page_count <= 80:
+                recommended_pdf_mode = "facsimile"
+                recommended_layout = "facsimile"
+                mode_reason = "academic_multi_column"
+            elif visual_rich_pages >= 1 and page_count <= 80:
+                recommended_pdf_mode = "facsimile"
+                recommended_layout = "facsimile"
+                mode_reason = "visual_rich_pdf"
+            else:
+                recommended_pdf_mode = "reflow"
+                recommended_layout = "single"
+                mode_reason = "long_form_book"
 
             # Fast zero-rasterization preflight directly on the already-open PDF handle:
             # skips 200 DPI figure cropping and avoids opening the file a second time.
@@ -255,6 +298,10 @@ def assess_document_file(
                 "estimated_tokens": est_tokens,
                 "encrypted": False,
                 "recommended_parser": recommended_parser,
+                "recommended_pdf_mode": recommended_pdf_mode,
+                "recommended_layout": recommended_layout,
+                "recommended_pdf_mode_reason": mode_reason,
+                "facsimile_available": has_facsimile,
             }
 
     with tempfile.TemporaryDirectory(prefix="ubt_assess_") as tmp_dir:
@@ -279,6 +326,10 @@ def assess_document_file(
         "estimated_tokens": est_tokens,
         "encrypted": encrypted,
         "recommended_parser": recommended_parser if suffix == ".pdf" else "auto",
+        "recommended_pdf_mode": "reflow",
+        "recommended_layout": "single",
+        "recommended_pdf_mode_reason": "non_pdf_source",
+        "facsimile_available": has_facsimile,
     }
 
 

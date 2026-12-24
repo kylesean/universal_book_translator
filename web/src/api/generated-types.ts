@@ -687,6 +687,28 @@ export interface components {
              * @enum {string}
              */
             recommended_parser: "auto" | "vision" | "fast";
+            /**
+             * Recommended Pdf Mode
+             * @default reflow
+             * @enum {string}
+             */
+            recommended_pdf_mode: "reflow" | "facsimile";
+            /**
+             * Recommended Layout
+             * @default single
+             * @enum {string}
+             */
+            recommended_layout: "single" | "two-col" | "bilingual" | "facsimile" | "facsimile-bilingual";
+            /**
+             * Recommended Pdf Mode Reason
+             * @default long_form_book
+             */
+            recommended_pdf_mode_reason: string;
+            /**
+             * Facsimile Available
+             * @default false
+             */
+            facsimile_available: boolean;
         };
         /** AuthSessionRequest */
         AuthSessionRequest: {
@@ -801,6 +823,8 @@ export interface components {
              * @enum {string}
              */
             pdf_parser: "auto" | "vision" | "fast";
+            /** Pdf Render Mode */
+            pdf_render_mode?: ("reflow" | "facsimile") | null;
             /** Pages */
             pages?: string | null;
             /** Pdf Password */
@@ -1017,6 +1041,8 @@ export interface components {
              * @enum {string}
              */
             pdf_parser: "auto" | "vision" | "fast";
+            /** Pdf Render Mode */
+            pdf_render_mode?: ("reflow" | "facsimile") | null;
             /** Pages */
             pages?: string | null;
             /** Pdf Password */
@@ -1104,7 +1130,7 @@ export interface components {
              * @default single
              * @enum {string}
              */
-            layout: "single" | "two-col" | "bilingual";
+            layout: "single" | "two-col" | "bilingual" | "facsimile" | "facsimile-bilingual";
             /**
              * Allow Issues
              * @default false
@@ -1414,6 +1440,8 @@ export interface components {
             api_key_configured?: boolean | null;
             /** Pdf Parser Default */
             pdf_parser_default?: ("auto" | "vision" | "fast") | null;
+            /** Facsimile Available */
+            facsimile_available?: boolean | null;
         };
         /** TmEntry */
         TmEntry: {

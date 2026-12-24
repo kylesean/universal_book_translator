@@ -5,6 +5,7 @@ import {
   type JobSummary,
   type LayoutVariant,
   type PdfParserMode,
+  type PdfRenderMode,
 } from '@/api/client'
 
 export const queryKeys = {
@@ -164,6 +165,7 @@ export function useUploadJob() {
       targetLang: string
       profile: string
       pdfParser: PdfParserMode
+      pdfRenderMode?: PdfRenderMode
       pages?: string
       pdfPassword?: string
       provider?: string
@@ -185,6 +187,7 @@ export function useCreateJobFromPath() {
       target_lang: string
       profile: string
       pdf_parser: PdfParserMode
+      pdf_render_mode?: PdfRenderMode | null
       pages?: string | null
       pdf_password?: string | null
       provider?: string | null

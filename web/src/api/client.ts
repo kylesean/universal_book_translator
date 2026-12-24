@@ -28,8 +28,14 @@ export type JobStatus = JobRecord['status']
 export type BlockState = BlockRecord['status']
 export type GateSeverity = GateResultRecord['severity']
 export type ExportFormat = 'pdf' | 'epub' | 'html' | 'markdown' | 'docx'
-export type LayoutVariant = 'single' | 'two-col' | 'bilingual'
+export type LayoutVariant =
+  | 'single'
+  | 'two-col'
+  | 'bilingual'
+  | 'facsimile'
+  | 'facsimile-bilingual'
 export type PdfParserMode = AssessResponse['recommended_parser']
+export type PdfRenderMode = AssessResponse['recommended_pdf_mode']
 
 export interface HealthResponse {
   status: string
@@ -179,6 +185,7 @@ export function subscribeJobEvents(
   const eventNames = [
     'job_created',
     'job_status',
+    'book_memory_updated',
     'tm_prefilled',
     'work_planned',
     'work_claimed',
@@ -214,6 +221,7 @@ export const api = {
     targetLang: string
     profile: string
     pdfParser: PdfParserMode
+    pdfRenderMode?: PdfRenderMode
     pages?: string
     pdfPassword?: string
     provider?: string
@@ -226,6 +234,7 @@ export const api = {
     fd.append('target_lang', params.targetLang)
     fd.append('profile', params.profile)
     fd.append('pdf_parser', params.pdfParser)
+    if (params.pdfRenderMode) fd.append('pdf_render_mode', params.pdfRenderMode)
     if (params.pages?.trim()) fd.append('pages', params.pages.trim())
     if (params.pdfPassword) fd.append('pdf_password', params.pdfPassword)
     if (params.provider?.trim()) fd.append('provider', params.provider.trim())
@@ -248,6 +257,7 @@ export const api = {
     target_lang: string
     profile: string
     pdf_parser: PdfParserMode
+    pdf_render_mode?: PdfRenderMode | null
     pages?: string | null
     pdf_password?: string | null
     provider?: string | null

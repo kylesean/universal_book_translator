@@ -1974,6 +1974,37 @@
             ],
             "title": "Recommended Parser",
             "default": "auto"
+          },
+          "recommended_pdf_mode": {
+            "type": "string",
+            "enum": [
+              "reflow",
+              "facsimile"
+            ],
+            "title": "Recommended Pdf Mode",
+            "default": "reflow"
+          },
+          "recommended_layout": {
+            "type": "string",
+            "enum": [
+              "single",
+              "two-col",
+              "bilingual",
+              "facsimile",
+              "facsimile-bilingual"
+            ],
+            "title": "Recommended Layout",
+            "default": "single"
+          },
+          "recommended_pdf_mode_reason": {
+            "type": "string",
+            "title": "Recommended Pdf Mode Reason",
+            "default": "long_form_book"
+          },
+          "facsimile_available": {
+            "type": "boolean",
+            "title": "Facsimile Available",
+            "default": false
           }
         },
         "type": "object",
@@ -2235,6 +2266,21 @@
             ],
             "title": "Pdf Parser",
             "default": "auto"
+          },
+          "pdf_render_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "reflow",
+                  "facsimile"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pdf Render Mode"
           },
           "pages": {
             "anyOf": [
@@ -2631,6 +2677,21 @@
             "title": "Pdf Parser",
             "default": "auto"
           },
+          "pdf_render_mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "reflow",
+                  "facsimile"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Pdf Render Mode"
+          },
           "pages": {
             "anyOf": [
               {
@@ -2809,7 +2870,9 @@
             "enum": [
               "single",
               "two-col",
-              "bilingual"
+              "bilingual",
+              "facsimile",
+              "facsimile-bilingual"
             ],
             "title": "Layout",
             "default": "single"
@@ -3502,6 +3565,17 @@
               }
             ],
             "title": "Pdf Parser Default"
+          },
+          "facsimile_available": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Facsimile Available"
           }
         },
         "type": "object",

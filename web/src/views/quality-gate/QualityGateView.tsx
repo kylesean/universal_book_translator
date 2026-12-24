@@ -55,10 +55,18 @@ import {
   useJobIssues,
   useJobSummary,
   useRunJob,
+  useSystemInfo,
 } from '@/queries/useUbtQueries'
 import { useI18n } from '@/i18n/useI18n'
 import { AnchorIntegrityNotice } from '@/views/review/AnchorIntegrityNotice'
-import { artifactFilename, formatArtifactSize, isPreviewableArtifact } from './artifactHelpers'
+import {
+  artifactFilename,
+  formatArtifactSize,
+  formatLayoutLabel,
+  isFacsimileLayout,
+  isPreviewableArtifact,
+  resolveDefaultExportLayout,
+} from './artifactHelpers'
 import { PreviewDrawer } from './PreviewDrawer'
 
 const HARD_GATES = [
@@ -92,6 +100,7 @@ export function QualityGateView() {
   const { jobId = '' } = useParams<{ jobId: string }>()
 
   const { data: summary, isLoading, error, refetch } = useJobSummary(jobId)
+  const { data: sysInfo } = useSystemInfo()
   const { data: issues = [] } = useJobIssues(jobId)
   const { data: blocks = [] } = useJobBlocks(jobId, 'all')
   const editBlockMutation = useEditBlock(jobId)
@@ -104,8 +113,20 @@ export function QualityGateView() {
   const [quickEditBlockId, setQuickEditBlockId] = useState<string | null>(null)
   const [quickEditDraft, setQuickEditDraft] = useState('')
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
-  const [layout, setLayout] = useState<LayoutVariant>('single')
+  const [layoutByJob, setLayoutByJob] = useState<Record<string, LayoutVariant>>({})
   const [allowIssuesByJob, setAllowIssuesByJob] = useState<Record<string, boolean>>({})
+  const facsimileAvailable = Boolean(sysInfo?.facsimile_available)
+  const isPdfSource = summary?.job.source_format.toLowerCase() === 'pdf'
+  const defaultLayout: LayoutVariant = summary
+    ? resolveDefaultExportLayout(summary.job.source_format, summary.job.config, facsimileAvailable)
+    : 'single'
+  const rawLayout = (jobId && layoutByJob[jobId]) || defaultLayout
+  const layout: LayoutVariant =
+    exportFormat !== 'pdf' && isFacsimileLayout(rawLayout) ? 'single' : rawLayout
+  const setLayout = (next: LayoutVariant) => {
+    if (!jobId) return
+    setLayoutByJob((prev) => ({ ...prev, [jobId]: next }))
+  }
   const allowIssues = Boolean(jobId && allowIssuesByJob[jobId])
   const setAllowIssues = (checked: boolean) => {
     if (!jobId) return
@@ -448,7 +469,7 @@ export function QualityGateView() {
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="pdf">PDF (Typst)</SelectItem>
+                <SelectItem value="pdf">PDF (Typst / BabelDOC)</SelectItem>
                 <SelectItem value="epub">EPUB 3</SelectItem>
                 <SelectItem value="html">HTML5 Reader</SelectItem>
                 <SelectItem value="markdown">Markdown</SelectItem>
@@ -459,16 +480,36 @@ export function QualityGateView() {
 
           <div className="space-y-1">
             <label className="text-xs text-muted-foreground">
-              {isZh ? '排版布局' : 'Layout'}
+              {isZh ? '排版布局 / PDF 引擎' : 'Layout / PDF Engine'}
             </label>
             <Select value={layout} onValueChange={(v) => setLayout(v as LayoutVariant)}>
-              <SelectTrigger className="w-48">
+              <SelectTrigger className="w-60">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="single">{isZh ? '单栏出版排版' : 'Single Column'}</SelectItem>
-                <SelectItem value="two-col">{isZh ? '学术双栏排版' : 'Two-Column Academic'}</SelectItem>
-                <SelectItem value="bilingual">{isZh ? '双语对照排版' : 'Bilingual Side-by-Side'}</SelectItem>
+                <SelectItem value="single">
+                  {isZh ? '单栏出版排版（Typst 重排）' : 'Single Column (Typst Reflow)'}
+                </SelectItem>
+                <SelectItem value="two-col">
+                  {isZh ? '学术双栏排版（Typst 重排）' : 'Two-Column Academic (Typst Reflow)'}
+                </SelectItem>
+                <SelectItem value="bilingual">
+                  {isZh ? '双语对照排版（Typst 重排）' : 'Bilingual Side-by-Side (Typst Reflow)'}
+                </SelectItem>
+                {exportFormat === 'pdf' ? (
+                  <>
+                    <SelectItem value="facsimile" disabled={!isPdfSource}>
+                      {isZh
+                        ? '原版保真覆写（BabelDOC）'
+                        : 'Original-Layout Facsimile (BabelDOC)'}
+                    </SelectItem>
+                    <SelectItem value="facsimile-bilingual" disabled={!isPdfSource}>
+                      {isZh
+                        ? '原版双语对照（BabelDOC）'
+                        : 'Original-Layout Bilingual (BabelDOC)'}
+                    </SelectItem>
+                  </>
+                ) : null}
               </SelectContent>
             </Select>
           </div>
@@ -481,7 +522,13 @@ export function QualityGateView() {
             {isZh ? '忽略未解决告警强制导出' : 'Allow open issues'}
           </label>
 
-          <Button onClick={handleExport} disabled={exportMutation.isPending}>
+          <Button
+            onClick={handleExport}
+            disabled={
+              exportMutation.isPending ||
+              (exportFormat === 'pdf' && isFacsimileLayout(layout) && !facsimileAvailable)
+            }
+          >
             {exportMutation.isPending
               ? isZh
                 ? '正在编译…'
@@ -491,6 +538,33 @@ export function QualityGateView() {
                 : 'Export'}
           </Button>
         </div>
+
+        {exportFormat === 'pdf' && isFacsimileLayout(layout) ? (
+          facsimileAvailable ? (
+            <p className="mt-2.5 rounded-md border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-foreground">
+              {isZh
+                ? 'BabelDOC 原版保真引擎将直接复用 UBT 已验证的译文与审校修改（零重复 LLM 扣费），在原 PDF 坐标上生成单语覆写或原页双语对照成品。'
+                : 'BabelDOC facsimile engine reuses your verified UBT translations & workbench edits (zero duplicate LLM cost) to render layout-preserving mono or bilingual PDF.'}
+            </p>
+          ) : (
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+              <span>
+                {isZh
+                  ? '尚未安装可选扩展 BabelDOC：请先运行 uv sync --extra facsimile，或一键切换为 Typst 出版重排导出。'
+                  : 'Optional BabelDOC extra is not installed: run uv sync --extra facsimile, or switch to Typst publication reflow.'}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                onClick={() => setLayout('single')}
+              >
+                {isZh ? '切回 Typst 重排' : 'Switch to Typst Reflow'}
+              </Button>
+            </div>
+          )
+        ) : null}
 
         {allowIssues ? (
           <p className="mt-2.5 flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
@@ -513,7 +587,7 @@ export function QualityGateView() {
                     <Badge variant="secondary" className="font-mono text-[11px] uppercase">
                       {art.format}
                     </Badge>
-                    <span>{art.layout_variant}</span>
+                    <span>{formatLayoutLabel(art.layout_variant, isZh)}</span>
                     <span className="font-mono text-xs text-muted-foreground">
                       {formatArtifactSize(art.size_bytes)}
                     </span>

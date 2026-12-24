@@ -57,7 +57,11 @@ def translate_command(
         typer.Option("--format", "-f", help="Output format: pdf|epub|html|markdown|docx."),
     ] = "pdf",
     layout: Annotated[
-        LayoutVariant, typer.Option("--layout", help="Layout variant: single|two-col|bilingual.")
+        LayoutVariant,
+        typer.Option(
+            "--layout",
+            help="Layout variant: single|two-col|bilingual|facsimile|facsimile-bilingual.",
+        ),
     ] = "single",
     parser: Annotated[
         PdfParserMode, typer.Option("--parser", help="PDF parser: auto|vision|fast.")
@@ -188,7 +192,8 @@ def export_command(
         ExportFormat, typer.Option("--format", "-f", help="pdf|epub|html|markdown|docx")
     ] = "pdf",
     layout: Annotated[
-        LayoutVariant, typer.Option("--layout", help="single|two-col|bilingual")
+        LayoutVariant,
+        typer.Option("--layout", help="single|two-col|bilingual|facsimile|facsimile-bilingual"),
     ] = "single",
     output: Annotated[Path | None, typer.Option("--output", "-o", help="Output file path.")] = None,
     allow_issues: Annotated[bool, typer.Option("--allow-issues")] = False,

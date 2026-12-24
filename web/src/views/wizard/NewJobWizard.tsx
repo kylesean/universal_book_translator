@@ -19,7 +19,7 @@ import { Switch } from '@/components/ui/switch'
 import { Alert, AlertDescription } from '@/components/ui/Alert'
 import { useToast } from '@/components/ui/useToast'
 import { cn } from '@/lib/utils'
-import { type AssessResponse, type PdfParserMode } from '@/api/client'
+import { type AssessResponse, type PdfParserMode, type PdfRenderMode } from '@/api/client'
 import {
   useAssessUpload,
   useCreateJobFromPath,
@@ -29,7 +29,7 @@ import {
 } from '@/queries/useUbtQueries'
 import { useI18n } from '@/i18n/useI18n'
 import { ChoiceSelect, FieldLabel, WizardSection } from './WizardPrimitives'
-import { formatFileSize } from './wizardHelpers'
+import { describePdfModeReason, formatFileSize, isPdfSourceName } from './wizardHelpers'
 
 const LANGUAGES: ReadonlyArray<{ value: string; label: string }> = [
   { value: 'zh', label: '简体中文 (zh)' },
@@ -69,6 +69,8 @@ export function NewJobWizard() {
   const [targetLang, setTargetLang] = useState('zh')
   const [profile, setProfile] = useState('general')
   const [pdfParser, setPdfParser] = useState<PdfParserMode>('auto')
+  const [pdfRenderMode, setPdfRenderMode] = useState<PdfRenderMode>('reflow')
+  const userTouchedPdfModeRef = useRef(false)
   const [selectedProvider, setSelectedProvider] = useState('__default__')
   const [pages, setPages] = useState('')
   const [pdfPassword, setPdfPassword] = useState('')
@@ -86,7 +88,12 @@ export function NewJobWizard() {
       { file, pages: nextPages, pdfPassword: nextPass },
       {
         onSuccess: (res) => {
-          if (assessReqIdRef.current === reqId) setAssessment(res)
+          if (assessReqIdRef.current === reqId) {
+            setAssessment(res)
+            if (!userTouchedPdfModeRef.current && res.recommended_pdf_mode) {
+              setPdfRenderMode(res.recommended_pdf_mode)
+            }
+          }
         },
         onError: () => {
           if (assessReqIdRef.current === reqId) setAssessment(null)
@@ -101,6 +108,10 @@ export function NewJobWizard() {
     setShowServerPath(false)
     setServerPath('')
     setAssessment(null)
+    userTouchedPdfModeRef.current = false
+    if (!isPdfSourceName(file.name)) {
+      setPdfRenderMode('reflow')
+    }
     runAssess(file)
   }
 
@@ -111,9 +122,21 @@ export function NewJobWizard() {
   }
 
   const resolvedProvider = selectedProvider === '__default__' ? undefined : selectedProvider
+  const isPdfSelected = showServerPath
+    ? !serverPath.trim() || isPdfSourceName(serverPath)
+    : !selectedFile || isPdfSourceName(selectedFile.name)
+  const facsimileAvailable = Boolean(
+    assessment?.facsimile_available ?? sysInfo?.facsimile_available
+  )
+
+  const handleSelectPdfMode = (mode: PdfRenderMode) => {
+    userTouchedPdfModeRef.current = true
+    setPdfRenderMode(mode)
+  }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
+    const effectiveRenderMode: PdfRenderMode = isPdfSelected ? pdfRenderMode : 'reflow'
     if (showServerPath) {
       if (!serverPath.trim()) return
       pathMutation.mutate(
@@ -122,6 +145,7 @@ export function NewJobWizard() {
           target_lang: targetLang,
           profile,
           pdf_parser: pdfParser,
+          pdf_render_mode: effectiveRenderMode,
           pages: pages.trim() || null,
           pdf_password: pdfPassword || null,
           provider: resolvedProvider ?? null,
@@ -148,6 +172,7 @@ export function NewJobWizard() {
         targetLang,
         profile,
         pdfParser,
+        pdfRenderMode: effectiveRenderMode,
         pages,
         pdfPassword,
         provider: resolvedProvider,
@@ -382,28 +407,46 @@ export function NewJobWizard() {
                           : 'Encrypted PDF detected — enter PDF password in Advanced Options below.'}
                       </p>
                     ) : (
-                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                        <div>
-                          <div className="text-[11px] text-muted-foreground">{isZh ? '格式 / 页数' : 'Format / Pages'}</div>
-                          <div className="font-mono font-semibold">
-                            {assessment.format.toUpperCase()}
-                            {assessment.page_count ? ` · ${assessment.page_count}p` : ''}
+                      <div className="space-y-2.5">
+                        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">{isZh ? '格式 / 页数' : 'Format / Pages'}</div>
+                            <div className="font-mono font-semibold">
+                              {assessment.format.toUpperCase()}
+                              {assessment.page_count ? ` · ${assessment.page_count}p` : ''}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">{isZh ? '待译文本块' : 'Translatable Blocks'}</div>
+                            <div className="font-mono font-semibold">{assessment.estimated_blocks}</div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">{isZh ? '预估总 Token' : 'Est. Tokens'}</div>
+                            <div className="font-mono font-semibold">
+                              ~{assessment.estimated_tokens.toLocaleString()}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] text-muted-foreground">{isZh ? '推荐解析器' : 'Recommended Parser'}</div>
+                            <div className="font-mono font-semibold">{assessment.recommended_parser}</div>
                           </div>
                         </div>
-                        <div>
-                          <div className="text-[11px] text-muted-foreground">{isZh ? '待译文本块' : 'Translatable Blocks'}</div>
-                          <div className="font-mono font-semibold">{assessment.estimated_blocks}</div>
-                        </div>
-                        <div>
-                          <div className="text-[11px] text-muted-foreground">{isZh ? '预估总 Token' : 'Est. Tokens'}</div>
-                          <div className="font-mono font-semibold">
-                            ~{assessment.estimated_tokens.toLocaleString()}
+                        {assessment.format === 'pdf' ? (
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2 text-[11px]">
+                            <span className="text-muted-foreground">
+                              {describePdfModeReason(assessment.recommended_pdf_mode_reason, isZh)}
+                            </span>
+                            <Badge variant="secondary" className="font-mono text-[10px]">
+                              {assessment.recommended_pdf_mode === 'facsimile'
+                                ? isZh
+                                  ? '推荐：原版保真 (BabelDOC)'
+                                  : 'Recommended: Facsimile (BabelDOC)'
+                                : isZh
+                                  ? '推荐：出版重排 (Typst)'
+                                  : 'Recommended: Reflow (Typst)'}
+                            </Badge>
                           </div>
-                        </div>
-                        <div>
-                          <div className="text-[11px] text-muted-foreground">{isZh ? '推荐解析器' : 'Recommended Parser'}</div>
-                          <div className="font-mono font-semibold">{assessment.recommended_parser}</div>
-                        </div>
+                        ) : null}
                       </div>
                     )
                   ) : (
@@ -466,6 +509,84 @@ export function NewJobWizard() {
               />
             </div>
           </div>
+
+          {/* Dual-Engine PDF Delivery Mode Switcher (auto-recommended by preflight, 1-click switch) */}
+          {isPdfSelected ? (
+            <div className="mt-4 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <FieldLabel>
+                  {isZh ? 'PDF 出版交付引擎（可随时在导出页切换）' : 'PDF Delivery Engine (switchable at export)'}
+                </FieldLabel>
+                {assessment?.format === 'pdf' ? (
+                  <span className="text-[11px] text-muted-foreground">
+                    {isZh ? '已按文档特征自动预选' : 'Auto-selected from preflight'}
+                  </span>
+                ) : null}
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => handleSelectPdfMode('facsimile')}
+                  className={cn(
+                    'flex flex-col items-start gap-1 rounded-xl border p-3.5 text-left transition-colors',
+                    pdfRenderMode === 'facsimile'
+                      ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                      : 'border-border/80 bg-background/50 hover:border-primary/40'
+                  )}
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="text-sm font-semibold">
+                      {isZh ? '原版保真覆写 · BabelDOC' : 'Facsimile Overlay · BabelDOC'}
+                    </span>
+                    {assessment?.recommended_pdf_mode === 'facsimile' ? (
+                      <Badge variant="default" className="text-[10px]">
+                        {isZh ? '推荐' : 'Recommended'}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {isZh
+                      ? '1:1 保留原版排版、双栏、矢量图表与公式，支持单语覆写和原页双语对照（零重复扣费复用 UBT 译文）。'
+                      : '1:1 original layout, columns, vector charts & formulas — mono overlay or side-by-side bilingual reusing UBT translations.'}
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleSelectPdfMode('reflow')}
+                  className={cn(
+                    'flex flex-col items-start gap-1 rounded-xl border p-3.5 text-left transition-colors',
+                    pdfRenderMode === 'reflow'
+                      ? 'border-primary bg-primary/5 ring-1 ring-primary/30'
+                      : 'border-border/80 bg-background/50 hover:border-primary/40'
+                  )}
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="text-sm font-semibold">
+                      {isZh ? '出版级重排 · Typst + MiTeX' : 'Publication Reflow · Typst + MiTeX'}
+                    </span>
+                    {assessment?.recommended_pdf_mode === 'reflow' ? (
+                      <Badge variant="default" className="text-[10px]">
+                        {isZh ? '推荐' : 'Recommended'}
+                      </Badge>
+                    ) : null}
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    {isZh
+                      ? '流式出版重排与离线 MiTeX 公式编译，适合长篇书籍、扫描件及 EPUB/HTML/DOCX 多格式输出。'
+                      : 'Clean editorial reflow with offline MiTeX math — ideal for long books, scans, and multi-format EPUB/HTML/DOCX export.'}
+                  </p>
+                </button>
+              </div>
+              {pdfRenderMode === 'facsimile' && !facsimileAvailable ? (
+                <p className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                  {isZh
+                    ? '提示：当前环境尚未安装可选扩展 BabelDOC（uv sync --extra facsimile）。建单与翻译可正常执行，安装后即可直接导出原版保真 PDF，或随时切换 Typst 重排导出。'
+                    : 'Note: optional BabelDOC extra is not installed yet (uv sync --extra facsimile). Translation will still run normally; install it before exporting facsimile PDF, or switch to Typst reflow anytime.'}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
 
           {/* Collapsible Advanced Options: Page Range, PDF Password, Per-Book Glossary */}
           <Collapsible open={advancedOpen} onOpenChange={setAdvancedOpen} className="mt-4">

@@ -14,7 +14,15 @@ from pydantic import BaseModel, ConfigDict, Field
 from ubt.ir.blobs import AssetRef
 
 SourceFormat = Literal["pdf", "epub", "docx", "html", "markdown"]
-LayoutVariant = Literal["single", "two-col", "bilingual"]
+PdfRenderMode = Literal["reflow", "facsimile"]
+LayoutVariant = Literal[
+    "single",
+    "two-col",
+    "bilingual",
+    "facsimile",
+    "facsimile-bilingual",
+]
+FACSIMILE_LAYOUTS: frozenset[str] = frozenset({"facsimile", "facsimile-bilingual"})
 InlineSpanKind = Literal[
     "text",
     "bold",
@@ -245,6 +253,8 @@ class ExportOptions(BaseModel):
     layout: LayoutVariant = "single"
     title_override: str | None = None
     font_family: str | None = None
+    source_pdf_path: str | None = None
+    pages: str | None = None
 
 
 def _split_gfm_cells(row_body: str) -> tuple[str, ...]:
@@ -307,6 +317,7 @@ __all__ = [
     "CodePayload",
     "Document",
     "ExportOptions",
+    "FACSIMILE_LAYOUTS",
     "FigurePayload",
     "FootnotePayload",
     "FormulaPayload",
@@ -317,6 +328,7 @@ __all__ = [
     "ListPayload",
     "PageGeometry",
     "ParagraphPayload",
+    "PdfRenderMode",
     "QuotePayload",
     "Section",
     "SourceAnchor",

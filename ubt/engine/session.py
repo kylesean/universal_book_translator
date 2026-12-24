@@ -39,6 +39,7 @@ from ubt.formats import (
     ExportOptions,
     LayoutVariant,
     PdfParserMode,
+    PdfRenderMode,
     export_document,
     parse_document,
 )
@@ -233,6 +234,7 @@ class TranslationEngine:
         target_lang: str,
         profile: str = "general",
         pdf_parser: PdfParserMode | None = None,
+        pdf_render_mode: PdfRenderMode | None = None,
         pages: set[int] | None = None,
         pdf_password: str | None = None,
         job_id: str | None = None,
@@ -269,13 +271,22 @@ class TranslationEngine:
             pdf_password=pdf_password,
             vlm_driver=vlm_driver,
         )
+        render_mode: PdfRenderMode = (
+            pdf_render_mode if (doc.source_format == "pdf" and pdf_render_mode) else "reflow"
+        )
+        job_config: dict[str, Any] = {
+            "pdf_parser": parser_mode,
+            "pdf_render_mode": render_mode,
+        }
+        if pages:
+            job_config["pages"] = ",".join(str(p) for p in sorted(pages))
         self._store.create_job(
             job_id=jid,
             document=doc,
             source_path=src,
             target_lang=target_lang,
             profile=profile,
-            config={"pdf_parser": parser_mode},
+            config=job_config,
         )
 
         # Prefill exact TM matches in bulk + single atomic transaction (0 tokens).
@@ -1166,10 +1177,21 @@ class TranslationEngine:
             / f"{Path(job.source_path).stem}_{job.target_lang}_{layout}{suffix}"
         )
         blobs = self.blob_store(job_id)
+        pages_cfg = job.config.get("pages")
+        pages_str = (
+            str(pages_cfg).strip() if isinstance(pages_cfg, str) and pages_cfg.strip() else None
+        )
+        source_pdf_path = (
+            str(Path(job.source_path).resolve())
+            if job.source_format == "pdf" and job.source_path
+            else None
+        )
         opts = ExportOptions(
             target_lang=job.target_lang,
             layout=layout,
             font_family=font_family,
+            source_pdf_path=source_pdf_path,
+            pages=pages_str,
         )
         exported_path = export_document(
             doc,

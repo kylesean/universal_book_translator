@@ -34,6 +34,7 @@ from ubt.formats.pdf.figure_cropper import (
     extract_page_visual_regions,
 )
 from ubt.formats.protocol import (
+    FACSIMILE_LAYOUTS,
     ExportOptions,
     PdfParserMode,
     compute_sha256,
@@ -55,6 +56,7 @@ from ubt.ir import (
     SourceFormat,
     TablePayload,
 )
+from ubt.render.facsimile import compile_facsimile_pdf
 from ubt.render.typst.compiler import compile_document_to_pdf
 
 logger = logging.getLogger(__name__)
@@ -130,6 +132,23 @@ class PdfCodec:
         output_path: Path,
         options: ExportOptions,
     ) -> Path:
+        if options.layout in FACSIMILE_LAYOUTS:
+            if not options.source_pdf_path:
+                raise ValueError(
+                    f"Layout {options.layout!r} requires an original PDF source document; "
+                    "use Typst reflow layouts ('single', 'two-col', 'bilingual') for non-PDF sources."
+                )
+            written, _stats = compile_facsimile_pdf(
+                Path(options.source_pdf_path),
+                document,
+                translations,
+                output_path,
+                target_lang=options.target_lang,
+                bilingual=(options.layout == "facsimile-bilingual"),
+                pages=options.pages,
+                font_family=options.font_family,
+            )
+            return written
         return compile_document_to_pdf(document, translations, blob_store, output_path, options)
 
     def _resolve_parser(self, doc: Any, selected: list[int]) -> PdfParserMode:

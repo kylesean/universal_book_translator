@@ -7,10 +7,12 @@ from pathlib import Path
 from typing import Literal, Protocol, runtime_checkable
 
 from ubt.ir import (
+    FACSIMILE_LAYOUTS,
     BlobStore,
     Document,
     ExportOptions,
     LayoutVariant,
+    PdfRenderMode,
     SourceFormat,
     parse_gfm_table,
 )
@@ -57,9 +59,11 @@ def compute_sha256(path: Path) -> str:
 __all__ = [
     "ExportFormat",
     "ExportOptions",
+    "FACSIMILE_LAYOUTS",
     "FormatCodec",
     "LayoutVariant",
     "PdfParserMode",
+    "PdfRenderMode",
     "compute_sha256",
     "parse_gfm_table",
 ]

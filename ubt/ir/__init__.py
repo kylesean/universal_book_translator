@@ -8,6 +8,7 @@ from ubt.ir.blobs import (
     BlobStore,
 )
 from ubt.ir.models import (
+    FACSIMILE_LAYOUTS,
     Block,
     BlockPayload,
     CodePayload,
@@ -23,6 +24,7 @@ from ubt.ir.models import (
     ListPayload,
     PageGeometry,
     ParagraphPayload,
+    PdfRenderMode,
     QuotePayload,
     Section,
     SourceAnchor,
@@ -40,6 +42,7 @@ __all__ = [
     "Document",
     "EXT_TO_MEDIA_TYPE",
     "ExportOptions",
+    "FACSIMILE_LAYOUTS",
     "FigurePayload",
     "FootnotePayload",
     "FormulaPayload",
@@ -52,6 +55,7 @@ __all__ = [
     "MEDIA_TYPE_TO_EXT",
     "PageGeometry",
     "ParagraphPayload",
+    "PdfRenderMode",
     "QuotePayload",
     "Section",
     "SourceAnchor",

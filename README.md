@@ -8,7 +8,10 @@
 
 - **Five Document Formats**: Unified `FormatCodec` for **PDF**, **EPUB 3**, **DOCX**, **HTML**, and **Markdown**.
   - **Unified Two-Mode PDF Semantic Parser (`auto` / `vision` / `fast`)**: Multimodal VLM vision parsing (`vision`) with native grounded figure `bbox` cropping (plus automatic graphic-region fallback for text-only OCR VLMs) for academic papers, formulas, tables, and scans; fast local PyMuPDF two-column extractor (`fast`) for lightweight digital PDFs; and automatic routing (`auto`) with zero PyTorch/Docling bloat.
-  - **Publication-Grade Typst Typesetting + Offline MiTeX**: Editorial Chinese/Latin book & paper theme (`single`, `two-col`, or `bilingual` layouts) featuring optical Latin + Noto Serif/Sans CJK font pairing, `cjk-latin-spacing: auto`, Booktabs three-line tables, running headers/footers, crisp framed figures, and **offline vendored MiTeX (`@local/mitex:0.2.8`, Rust/WASM)** taking over LaTeX math compilation (with batched Typst probing and graceful fallback) — plus native **EPUB 3**, **HTML5**, **Markdown**, and **DOCX** deliverables.
+  - **Dual-Engine PDF Delivery (`reflow` Typst + Offline MiTeX / `facsimile` BabelDOC)**:
+    - **Publication Reflow (`single`, `two-col`, `bilingual`)**: Editorial Chinese/Latin book & paper theme featuring optical Latin + Noto Serif/Sans CJK font pairing, `cjk-latin-spacing: auto`, Booktabs three-line tables, running headers/footers, crisp framed figures, and **offline vendored MiTeX (`@local/mitex:0.2.8`, Rust/WASM)** taking over LaTeX math compilation (with batched Typst probing and graceful fallback).
+    - **Original-Layout Facsimile (`facsimile`, `facsimile-bilingual`)**: Optional **BabelDOC** (`uv sync --extra facsimile`, AGPL-3.0) overlay engine reusing UBT's verified AST translations, Book Memory, and Review Workbench edits with zero duplicate LLM calls to produce 1:1 layout-preserving mono or side-by-side bilingual PDFs — auto-recommended during preflight for multi-column / visual-rich digital PDFs.
+    - Plus native **EPUB 3**, **HTML5**, **Markdown**, and **DOCX** deliverables.
 - **Unified `WorkUnit` Engine + Shared Book Memory (LLM + MCP)**:
   - **Pre-Translation Book Memory**: Deterministic heuristic pre-scan at job creation + optional single-pass LLM pre-scan producing whole-book/chapter summaries, style guide, and a shared dynamic entity & terminology ledger — injected into `system_prefix` (preserving Prefix Prompt Caching) and per-chapter `ClaimedWorkPackage` context for both LLM workers and external MCP Agents.
   - Built-in OpenAI-compatible LLM workers use strict JSON Schema Structured Outputs, Prefix Prompt Caching, exact + sqlite-vec fuzzy Translation Memory (TM), exponential backoff, and gate-driven targeted repair.
@@ -65,8 +68,11 @@ Enforced on every commit/CI run via `uv run python scripts/dump_compiler_edges.p
 ### Install & Check Environment
 
 ```bash
-# Core + dev dependencies (PyMuPDF + Typst + MCP, zero PyTorch/CUDA bloat)
+# Core + dev dependencies (PyMuPDF + Typst + MiTeX + MCP, zero PyTorch/CUDA bloat)
 uv sync --extra dev
+
+# Optional: enable BabelDOC original-layout facsimile PDF engine (facsimile / facsimile-bilingual)
+uv sync --extra dev --extra facsimile
 
 # Verify Python, PyMuPDF, Typst, Vision VLM, and LLM configuration
 uv run ubt doctor

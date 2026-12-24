@@ -109,6 +109,10 @@ dev = [
 mcp = [
     "mcp>=2.0.0,<3",
 ]
+# Optional original-layout-preserving PDF facsimile engine (BabelDOC, AGPL-3.0).
+facsimile = [
+    "BabelDOC>=0.8.0",
+]
 
 [tool.ruff]
 target-version = "py312"
@@ -164,8 +168,10 @@ module = "defusedxml.*"
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-# Third-party packages without complete py.typed stubs.
+# Third-party packages without complete py.typed stubs or optional extras.
 module = [
+    "babeldoc",
+    "babeldoc.*",
     "lxml.*",
     "sqlite_vec.*",
 ]

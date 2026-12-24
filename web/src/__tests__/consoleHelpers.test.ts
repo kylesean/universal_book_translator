@@ -20,9 +20,16 @@ import {
 import {
   artifactFilename,
   formatArtifactSize,
+  formatLayoutLabel,
+  isFacsimileLayout,
   isPreviewableArtifact,
+  resolveDefaultExportLayout,
 } from '@/views/quality-gate/artifactHelpers'
-import { formatFileSize } from '@/views/wizard/wizardHelpers'
+import {
+  describePdfModeReason,
+  formatFileSize,
+  isPdfSourceName,
+} from '@/views/wizard/wizardHelpers'
 import { toneForStatus } from '@/views/doctor/status'
 
 describe('MissionControl eventHelpers', () => {
@@ -190,6 +197,24 @@ describe('artifact, wizard, doctor, and API URL helpers', () => {
     expect(formatFileSize(900)).toBe('900 B')
     expect(formatFileSize(1536)).toBe('2 KB')
     expect(formatFileSize(3 * 1024 * 1024)).toBe('3.0 MB')
+    expect(isPdfSourceName('paper.PDF')).toBe(true)
+    expect(isPdfSourceName('book.epub')).toBe(false)
+    expect(describePdfModeReason('academic_multi_column', true)).toContain('原版保真')
+    expect(describePdfModeReason('scanned_pdf', false)).toContain('Typst')
+    expect(isFacsimileLayout('facsimile')).toBe(true)
+    expect(isFacsimileLayout('facsimile-bilingual')).toBe(true)
+    expect(isFacsimileLayout('single')).toBe(false)
+    expect(formatLayoutLabel('facsimile-bilingual', true)).toContain('BabelDOC')
+    expect(formatLayoutLabel('single', false)).toContain('Typst')
+    expect(resolveDefaultExportLayout('pdf', { pdf_render_mode: 'facsimile' }, true)).toBe(
+      'facsimile'
+    )
+    expect(resolveDefaultExportLayout('pdf', { pdf_render_mode: 'facsimile' }, false)).toBe(
+      'single'
+    )
+    expect(resolveDefaultExportLayout('epub', { pdf_render_mode: 'facsimile' }, true)).toBe(
+      'single'
+    )
 
     expect(toneForStatus('FAIL')).toBe('fail')
     expect(toneForStatus('WARN')).toBe('warn')
