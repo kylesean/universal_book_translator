@@ -117,4 +117,5 @@ HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
 USER ubt
 
 # Note: non-loopback binding enforces Security-by-Default; pass -e UBT_API_TOKEN=... at runtime.
-CMD ["ubt", "serve", "--host", "0.0.0.0", "--port", "8000"]
+# Uses UBT_API_HOST / UBT_API_PORT from ENV (overridable via `docker run -e`).
+CMD ["ubt", "serve"]

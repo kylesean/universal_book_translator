@@ -6,40 +6,34 @@ services:
     image: universal-book-translator:latest
     container_name: ubt-app
     restart: unless-stopped
-    # Bind to the host loopback by default. Publishing on 0.0.0.0 next to the
-    # no-auth default below would expose an unauthenticated console (and the
-    # operator's LLM key) to every device on the LAN. Set UBT_BIND_ADDR=0.0.0.0
-    # deliberately, together with UBT_API_KEY.
+    # Bind to the host loopback by default. Set UBT_BIND_ADDR=0.0.0.0 only
+    # together with a strong UBT_API_TOKEN and matching UBT_ALLOWED_HOSTS.
     ports:
-      - "${UBT_BIND_ADDR:-127.0.0.1}:${UBT_PORT:-8000}:8000"
+      - "${UBT_BIND_ADDR:-127.0.0.1}:${UBT_API_PORT:-8000}:8000"
     environment:
-      # --- Outbound LLM Provider Configuration (UBT Single-Key Design) ---
-      # UBT uses a unified UBT_LLM_API_KEY for all providers (third-party names like
-      # OPENAI_API_KEY are deliberately not read).
-      # - UBT_PROVIDER=openai-chat           # Built-in protocols: openai-chat, anthropic-messages, gemini-native
-      # - UBT_LLM_API_KEY=sk-...             # Your outbound model API key
-      # - UBT_DRAFT_MODEL=gpt-4o-mini        # Draft translation model
-      # - UBT_REPAIR_MODEL=gpt-4o            # Repair/Refinement model (optional)
-      # - UBT_BASE_URL=https://api.openai.com/v1 # Custom endpoint/relay (optional)
-      # --- Network & Storage Binding ---
-      - UBT_HOST=0.0.0.0
-      - UBT_PORT=8000
+      # --- Network & Authentication (Security-by-Default) ---
+      # Non-loopback container bind (0.0.0.0) enforces UBT_API_TOKEN at startup.
+      - UBT_API_HOST=0.0.0.0
+      - UBT_API_PORT=8000
+      - UBT_API_TOKEN=${UBT_API_TOKEN:?Set UBT_API_TOKEN before starting docker compose}
+      # Add your reverse-proxy domain or LAN IP (comma-separated) for TrustedHostMiddleware:
+      - UBT_ALLOWED_HOSTS=${UBT_ALLOWED_HOSTS:-localhost,127.0.0.1}
+      # --- Persistent Storage & Sandboxed Local Source Directory ---
+      - UBT_DATA_DIR=/data
       - UBT_ALLOWED_DIRS=/data
-      - UBT_DB_DIR=/data/dbs
-      - UBT_OUTPUT_DIR=/data/output
-      # Fail closed by default: the application refuses to start without an API
-      # key unless the operator explicitly opts out. Shipping these as "1" made
-      # `docker compose up` an unauthenticated console reachable from the whole
-      # network, which is the opposite of the API layer's own default-secure
-      # design (ubt/api/security.py).
-      - UBT_ALLOW_NO_AUTH=${UBT_ALLOW_NO_AUTH:-0}
-      - UBT_ALLOW_INSECURE_BIND=${UBT_ALLOW_INSECURE_BIND:-0}
-      # Required for the default (fail-closed) startup:
-      # - UBT_API_KEY=your-secure-token
+      # --- Fallback OpenAI-Compatible LLM Configuration (overridable in Web Console) ---
+      # - UBT_API_BASE=https://api.openai.com/v1
+      # - UBT_MODEL=gpt-4o-mini
+      # - UBT_API_KEY=sk-...
+      # --- Optional Vision VLM Parser ---
+      # - UBT_PDF_PARSER=auto
+      # - UBT_VLM_ENDPOINT=http://host.docker.internal:8080/v1/chat/completions
+      # - UBT_VLM_MODEL=Qwen/Qwen2.5-VL-7B-Instruct
+      # - UBT_VLM_API_KEY=...
     volumes:
       - ./data:/data
     healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://localhost:8000/health"]
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/api/system/health"]
       interval: 30s
       timeout: 5s
       retries: 3

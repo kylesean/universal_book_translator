@@ -17,13 +17,56 @@ import re
 import uuid
 from pathlib import Path
 
+from defusedxml import ElementTree as SafeET
 from pydantic import BaseModel, ConfigDict, Field
 
+from ubt.core.text_decode import decode_markup
+
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
-_UNSAFE_SVG_RE = re.compile(
-    rb"(?:<\s*script\b|javascript\s*:|\bon[a-z]{2,}\s*=|<\s*foreignobject\b)",
+_UNSAFE_SVG_TAGS: frozenset[str] = frozenset(
+    {"script", "foreignobject", "iframe", "object", "embed", "applet", "handler"}
+)
+_UNSAFE_SVG_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b|<\?\s*xml-stylesheet\b", re.IGNORECASE)
+_UNSAFE_URI_RE = re.compile(
+    r"^\s*(?:javascript\s*:|vbscript\s*:|data\s*:\s*(?:text/html|image/svg))",
     re.IGNORECASE,
 )
+
+
+def _local_xml_name(name: str) -> str:
+    if "}" in name:
+        name = name.rsplit("}", 1)[-1]
+    if ":" in name:
+        name = name.rsplit(":", 1)[-1]
+    return name.strip().lower()
+
+
+def _assert_safe_svg(data: bytes) -> None:
+    """Parse SVG with defusedxml and reject scripts, handlers, DTDs, and unsafe URIs."""
+    decoded = decode_markup(data)
+    if _UNSAFE_SVG_DECL_RE.search(decoded):
+        raise ValueError("Unsafe SVG asset rejected (contains DTD, entity, or xml-stylesheet PI)")
+    try:
+        root = SafeET.fromstring(decoded.encode("utf-8"))
+    except Exception as exc:
+        raise ValueError(f"Unsafe or malformed SVG asset rejected: {exc}") from exc
+    for elem in root.iter():
+        if _local_xml_name(str(elem.tag)) in _UNSAFE_SVG_TAGS:
+            raise ValueError(
+                "Unsafe SVG asset rejected (contains script, foreignObject, or active tag)"
+            )
+        for attr_name, attr_val in elem.attrib.items():
+            local_attr = _local_xml_name(str(attr_name))
+            if local_attr.startswith("on") and len(local_attr) > 2:
+                raise ValueError(
+                    f"Unsafe SVG asset rejected (contains event handler {local_attr!r})"
+                )
+            compact_val = re.sub(r"[\x00-\x20]+", "", str(attr_val))
+            if _UNSAFE_URI_RE.match(compact_val):
+                raise ValueError("Unsafe SVG asset rejected (contains executable URI)")
+            if local_attr == "href" and compact_val.lower().startswith(("http://", "https://")):
+                raise ValueError("Unsafe SVG asset rejected (contains external href)")
+
 
 #: Allowlisted media types and canonical file extensions for book assets.
 MEDIA_TYPE_TO_EXT: dict[str, str] = {
@@ -88,17 +131,19 @@ class BlobStore:
             raise ValueError(f"Asset payload ({len(data)} bytes) exceeds {MAX_BLOB_BYTES} byte cap")
 
         resolved_ext, resolved_media = self._resolve_type(media_type=media_type, ext=ext)
-        if resolved_ext == "svg" and _UNSAFE_SVG_RE.search(data):
-            raise ValueError(
-                "Unsafe SVG asset rejected (contains script, event handler, or foreignObject)"
-            )
+        if resolved_ext == "svg":
+            _assert_safe_svg(data)
         digest = hashlib.sha256(data).hexdigest()
         target = self._path_for(digest, resolved_ext)
         if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             tmp = target.with_suffix(f".{resolved_ext}.tmp.{os.getpid()}.{uuid.uuid4().hex[:8]}")
-            tmp.write_bytes(data)
-            tmp.replace(target)
+            try:
+                tmp.write_bytes(data)
+                tmp.replace(target)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
 
         return AssetRef(
             sha256=digest,
@@ -116,6 +161,8 @@ class BlobStore:
         clean_ext = ref.ext.lstrip(".").lower()
         if clean_ext not in EXT_TO_MEDIA_TYPE:
             raise ValueError(f"Unsupported asset extension: {ref.ext!r}")
+        if ref.media_type.lower() not in MEDIA_TYPE_TO_EXT:
+            raise ValueError(f"Unsupported asset media_type: {ref.media_type!r}")
         candidate = self._path_for(ref.sha256, clean_ext).resolve()
         try:
             candidate.relative_to(self._root)

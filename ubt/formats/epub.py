@@ -6,11 +6,12 @@ import html
 import posixpath
 import zipfile
 from pathlib import Path
+from urllib.parse import unquote
 
 from bs4 import BeautifulSoup, Tag
 from defusedxml import ElementTree as SafeET
 
-from ubt.core.text_decode import decode_markup
+from ubt.core.text_decode import decode_markup, strip_xml_control_chars
 from ubt.core.xml_safety import strip_doctype_declarations
 from ubt.core.zip_safety import ZipReadBudget, read_member
 from ubt.formats.html import _render_block_html
@@ -99,7 +100,7 @@ class EpubCodec:
             manifest_items: dict[str, tuple[str, str]] = {}
             for item in opf_root.findall(".//opf:manifest/opf:item", _OPF_NS):
                 item_id = item.get("id") or ""
-                href = item.get("href") or ""
+                href = unquote((item.get("href") or "").split("#", 1)[0])
                 media_type = item.get("media-type") or ""
                 if item_id and href:
                     full_href = posixpath.normpath(posixpath.join(opf_dir, href))
@@ -118,7 +119,8 @@ class EpubCodec:
                 if raw is None:
                     continue
                 chap_dir = posixpath.dirname(chap_href)
-                soup = BeautifulSoup(decode_markup(raw), "lxml")
+                safe_chap = strip_doctype_declarations(decode_markup(raw))
+                soup = BeautifulSoup(safe_chap, "lxml")
                 body = soup.body or soup
                 for noisy in body.find_all(["script", "style", "noscript"]):
                     noisy.decompose()
@@ -189,20 +191,14 @@ class EpubCodec:
                         headers: list[str] = []
                         rows: list[tuple[str, ...]] = []
                         for tr in elem.find_all("tr"):
-                            ths = [
-                                th.get_text(" ", strip=True)
-                                for th in tr.find_all("th", recursive=False)
-                            ]
-                            tds = [
-                                td.get_text(" ", strip=True)
-                                for td in tr.find_all("td", recursive=False)
-                            ]
-                            if ths and not headers:
-                                headers = ths
-                            elif tds:
-                                rows.append(tuple(tds))
-                            elif ths:
-                                rows.append(tuple(ths))
+                            cells = tr.find_all(["th", "td"], recursive=False)
+                            if not cells:
+                                continue
+                            vals = [c.get_text(" ", strip=True) for c in cells]
+                            if not headers and all(c.name == "th" for c in cells):
+                                headers = vals
+                            else:
+                                rows.append(tuple(vals))
                         if headers or rows:
                             _push(TablePayload(headers=tuple(headers), rows=tuple(rows)))
                     elif name in {"figure", "img"}:
@@ -259,9 +255,19 @@ class EpubCodec:
         for blk in document.blocks:
             blocks_by_sec.setdefault(blk.section_id, []).append(blk)
 
-        sections = document.sections or (
+        sections = list(document.sections) or [
             Section(section_id="sec_0000", title=title, level=1, order=0),
-        )
+        ]
+        known_sec_ids = {s.section_id for s in sections}
+        orphan_secs: list[Section] = []
+        for sec_id in blocks_by_sec:
+            if sec_id not in known_sec_ids:
+                known_sec_ids.add(sec_id)
+                orphan_secs.append(
+                    Section(section_id=sec_id, title=title, level=1, order=len(orphan_secs))
+                )
+        if orphan_secs:
+            sections = orphan_secs + sections
         manifest_entries: list[str] = [
             '<item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>'
         ]
@@ -293,11 +299,13 @@ class EpubCodec:
                 )
                 for b in sec_blocks
             ]
+            safe_sec_title = html.escape(strip_xml_control_chars(sec.title))
+            safe_lang = html.escape(strip_xml_control_chars(options.target_lang), quote=True)
             chap_xhtml = (
                 '<?xml version="1.0" encoding="utf-8"?>\n'
                 '<html xmlns="http://www.w3.org/1999/xhtml" '
-                f'xml:lang="{html.escape(options.target_lang, quote=True)}">\n'
-                f"<head><title>{html.escape(sec.title)}</title></head>\n"
+                f'xml:lang="{safe_lang}">\n'
+                f"<head><title>{safe_sec_title}</title></head>\n"
                 "<body>\n" + "\n".join(p for p in body_parts if p) + "\n</body>\n</html>\n"
             )
             chapter_files.append((chap_name, chap_xhtml))
@@ -305,18 +313,21 @@ class EpubCodec:
                 f'<item id="{chap_id}" href="{chap_name}" media-type="application/xhtml+xml"/>'
             )
             spine_entries.append(f'<itemref idref="{chap_id}"/>')
-            nav_items.append(f'<li><a href="{chap_name}">{html.escape(sec.title)}</a></li>')
+            nav_items.append(f'<li><a href="{chap_name}">{safe_sec_title}</a></li>')
 
         for img_idx, (img_href, (img_media, _)) in enumerate(packaged_images.items()):
             manifest_entries.append(
-                f'<item id="img_{img_idx:04d}" href="{html.escape(img_href, quote=True)}" '
-                f'media-type="{html.escape(img_media, quote=True)}"/>'
+                f'<item id="img_{img_idx:04d}" href="{html.escape(strip_xml_control_chars(img_href), quote=True)}" '
+                f'media-type="{html.escape(strip_xml_control_chars(img_media), quote=True)}"/>'
             )
 
+        safe_title = html.escape(strip_xml_control_chars(title))
+        safe_doc_id = html.escape(strip_xml_control_chars(document.doc_id))
+        safe_lang_text = html.escape(strip_xml_control_chars(options.target_lang))
         nav_xhtml = (
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">\n'
-            f"<head><title>{html.escape(title)}</title></head>\n"
+            f"<head><title>{safe_title}</title></head>\n"
             '<body><nav epub:type="toc"><h1>Table of Contents</h1><ol>\n'
             + "\n".join(nav_items)
             + "\n</ol></nav></body>\n</html>\n"
@@ -325,9 +336,9 @@ class EpubCodec:
             '<?xml version="1.0" encoding="utf-8"?>\n'
             '<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">\n'
             '<metadata xmlns:dc="http://purl.org/dc/elements/1.1/">\n'
-            f'<dc:identifier id="uid">{html.escape(document.doc_id)}</dc:identifier>\n'
-            f"<dc:title>{html.escape(title)}</dc:title>\n"
-            f"<dc:language>{html.escape(options.target_lang)}</dc:language>\n"
+            f'<dc:identifier id="uid">{safe_doc_id}</dc:identifier>\n'
+            f"<dc:title>{safe_title}</dc:title>\n"
+            f"<dc:language>{safe_lang_text}</dc:language>\n"
             "</metadata>\n"
             "<manifest>\n" + "\n".join(manifest_entries) + "\n</manifest>\n"
             "<spine>\n" + "\n".join(spine_entries) + "\n</spine>\n"
@@ -375,7 +386,8 @@ def _ingest_epub_image(
 ) -> AssetRef | None:
     if not src or src.startswith(("http://", "https://", "data:")):
         return None
-    member = posixpath.normpath(posixpath.join(chap_dir, src))
+    clean_src = unquote(src.split("#", 1)[0])
+    member = posixpath.normpath(posixpath.join(chap_dir, clean_src))
     if member.startswith(".."):
         return None
     raw = read_member(zf, member, budget)

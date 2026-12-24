@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import uuid
 from pathlib import Path
 from typing import Any
@@ -106,20 +107,31 @@ def export_document(
         except OSError:
             pass
     out.parent.mkdir(parents=True, exist_ok=True)
-    tmp_out = out.with_name(f".{out.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}{out.suffix}")
+    stage_dir = out.parent / f".ubt_stage_{os.getpid()}_{uuid.uuid4().hex[:8]}"
+    stage_dir.mkdir(parents=True, exist_ok=True)
+    stage_out = stage_dir / out.name
     codec = resolve_exporter(export_format)
     try:
-        written = codec.export(
-            document,
-            translations,
-            blob_store,
-            tmp_out,
-            options or ExportOptions(),
+        written = Path(
+            codec.export(
+                document,
+                translations,
+                blob_store,
+                stage_out,
+                options or ExportOptions(),
+            )
         )
-        Path(written).replace(out)
-    except Exception:
-        tmp_out.unlink(missing_ok=True)
-        raise
+        # Companion asset directory (e.g. Markdown `<stem>_assets/`) uses the
+        # canonical output stem because `stage_out.name == out.name`.
+        stage_assets = stage_dir / f"{out.stem}_assets"
+        if stage_assets.is_dir():
+            target_assets = out.parent / f"{out.stem}_assets"
+            target_assets.mkdir(parents=True, exist_ok=True)
+            for item in stage_assets.iterdir():
+                item.replace(target_assets / item.name)
+        written.replace(out)
+    finally:
+        shutil.rmtree(stage_dir, ignore_errors=True)
     return out
 
 

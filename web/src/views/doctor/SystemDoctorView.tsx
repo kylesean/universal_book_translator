@@ -45,7 +45,6 @@ import {
   useTestProvider,
   useUpsertProvider,
 } from '@/queries/useUbtQueries'
-import { useUiStore } from '@/store/uiStore'
 import { useI18n } from '@/i18n/useI18n'
 import {
   DoctorMetric,
@@ -77,9 +76,9 @@ export function SystemDoctorView() {
   const testProviderMutation = useTestProvider()
   const deleteProviderMutation = useDeleteProvider()
 
-  const storedToken = useUiStore((s) => s.apiToken)
-  const [tokenInput, setTokenInput] = useState(storedToken)
+  const [tokenInput, setTokenInput] = useState('')
   const [savingToken, setSavingToken] = useState(false)
+  const [testingProviderName, setTestingProviderName] = useState<string | null>(null)
 
   // Provider editor dialog state
   const [editorOpen, setEditorOpen] = useState(false)
@@ -160,6 +159,7 @@ export function SystemDoctorView() {
   }
 
   const handleTestProvider = (name: string) => {
+    setTestingProviderName(name)
     testProviderMutation.mutate(name, {
       onSuccess: (res) => {
         setProbeResults((prev) => ({ ...prev, [name]: res }))
@@ -171,6 +171,7 @@ export function SystemDoctorView() {
         )
       },
       onError: (err) => toast.push(err.message, 'error'),
+      onSettled: () => setTestingProviderName((cur) => (cur === name ? null : cur)),
     })
   }
 
@@ -179,10 +180,12 @@ export function SystemDoctorView() {
     try {
       if (!tokenInput.trim()) {
         await signOut()
+        setTokenInput('')
         toast.push(isZh ? '已清除当前会话 Token' : 'Cleared session token', 'info')
       } else {
         const ok = await signIn(tokenInput.trim())
         if (ok) {
+          setTokenInput('')
           toast.push(isZh ? 'API Token 验证成功' : 'API token verified', 'success')
           void refetch()
           void refetchInfo()
@@ -401,10 +404,10 @@ export function SystemDoctorView() {
                           variant="outline"
                           size="sm"
                           className="h-7 text-xs"
-                          disabled={testProviderMutation.isPending}
+                          disabled={testingProviderName === prov.name}
                           onClick={() => handleTestProvider(prov.name)}
                         >
-                          {testProviderMutation.isPending ? (
+                          {testingProviderName === prov.name ? (
                             <Loader2 className="animate-spin" />
                           ) : (
                             <PlugZap />

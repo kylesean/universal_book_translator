@@ -10,7 +10,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup, Tag
 
-from ubt.core.text_decode import decode_markup, sanitize_xml_text
+from ubt.core.text_decode import decode_markup, strip_xml_control_chars
 from ubt.formats.protocol import ExportOptions, compute_sha256, parse_gfm_table
 from ubt.ir import (
     AssetRef,
@@ -29,6 +29,7 @@ from ubt.ir import (
     SourceFormat,
     TablePayload,
 )
+from ubt.ir.blobs import MAX_BLOB_BYTES
 
 _BLOCK_TAGS = (
     "h1",
@@ -82,6 +83,8 @@ class HtmlCodec:
 
         def _add(payload: object, *, translatable: bool = True) -> None:
             nonlocal order
+            if current_section_id == "sec_0000" and not sections:
+                sections.append(Section(section_id="sec_0000", title=title, level=1, order=0))
             blocks.append(
                 Block(
                     block_id=f"b{order:05d}",
@@ -143,18 +146,14 @@ class HtmlCodec:
                 headers: list[str] = []
                 rows: list[tuple[str, ...]] = []
                 for tr in elem.find_all("tr"):
-                    ths = [
-                        th.get_text(" ", strip=True) for th in tr.find_all("th", recursive=False)
-                    ]
-                    tds = [
-                        td.get_text(" ", strip=True) for td in tr.find_all("td", recursive=False)
-                    ]
-                    if ths and not headers:
-                        headers = ths
-                    elif tds:
-                        rows.append(tuple(tds))
-                    elif ths:
-                        rows.append(tuple(ths))
+                    cells = tr.find_all(["th", "td"], recursive=False)
+                    if not cells:
+                        continue
+                    vals = [c.get_text(" ", strip=True) for c in cells]
+                    if not headers and all(c.name == "th" for c in cells):
+                        headers = vals
+                    else:
+                        rows.append(tuple(vals))
                 if headers or rows:
                     _add(TablePayload(headers=tuple(headers), rows=tuple(rows)), translatable=True)
             elif name in {"figure", "img"}:
@@ -246,6 +245,8 @@ def _ingest_html_image(
         return None
     if src.startswith("data:") and ";base64," in src:
         header, b64_data = src.split(";base64,", 1)
+        if len(b64_data) > (MAX_BLOB_BYTES * 4 // 3) + 4:
+            return None
         media = header[5:].strip().lower()
         try:
             raw = base64.b64decode(b64_data, validate=True)
@@ -262,13 +263,15 @@ def _ingest_html_image(
     if not candidate.is_file():
         return None
     try:
+        if candidate.stat().st_size > MAX_BLOB_BYTES:
+            return None
         return blob_store.put_bytes(candidate.read_bytes(), ext=candidate.suffix, alt=alt)
-    except ValueError:
+    except (OSError, ValueError):
         return None
 
 
 def _esc(text: str, *, quote: bool = False) -> str:
-    return html.escape(sanitize_xml_text(text), quote=quote)
+    return html.escape(strip_xml_control_chars(text), quote=quote)
 
 
 def _render_block_html(
@@ -341,7 +344,7 @@ def _render_block_html(
             )
         b64 = base64.b64encode(blob_store.read_bytes(p.asset)).decode("ascii")
         return (
-            f'<figure><img src="data:{p.asset.media_type};base64,{b64}" '
+            f'<figure><img src="data:{_esc(p.asset.media_type, quote=True)};base64,{b64}" '
             f'alt="{_esc(cap, quote=True)}" />{cap_html}</figure>'
         )
     text = (tr or blk.source_text).strip()

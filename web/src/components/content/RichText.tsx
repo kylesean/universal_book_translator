@@ -1,9 +1,20 @@
-import ReactMarkdown from 'react-markdown'
+import React from 'react'
+import ReactMarkdown, { type Options as ReactMarkdownOptions } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import remarkBreaks from 'remark-breaks'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
+
+const REMARK_PLUGINS: ReactMarkdownOptions['remarkPlugins'] = [
+  remarkGfm,
+  remarkMath,
+  remarkBreaks,
+]
+const REHYPE_PLUGINS: ReactMarkdownOptions['rehypePlugins'] = [
+  [rehypeKatex, { trust: false, maxExpand: 1000, maxSize: 10 }],
+]
+const INLINE_ANCHOR_RE = /<(?:\u200b)?\/?(?:f|n|obj)\b/i
 
 import { useI18n } from '@/i18n/useI18n'
 import {
@@ -62,7 +73,7 @@ function imageHost(src: string | undefined): string {
 }
 
 /** One renderer for review, translation memory and any future text surface. */
-export function RichText({
+export const RichText = React.memo(function RichText({
   text,
   source = false,
   className,
@@ -72,9 +83,16 @@ export function RichText({
   if (!text.trim()) {
     return <span className="text-muted-foreground">—</span>
   }
-  if (source && !hasStructuredMarkup(text)) {
+  if (!hasStructuredMarkup(text) && !INLINE_ANCHOR_RE.test(text)) {
     return (
-      <p className={cn('break-words whitespace-pre-wrap', className)}>
+      <p
+        className={cn(
+          'break-words whitespace-pre-wrap',
+          density === 'compact' && 'text-xs leading-relaxed',
+          source && 'text-foreground/90',
+          className
+        )}
+      >
         {text}
       </p>
     )
@@ -90,8 +108,8 @@ export function RichText({
       )}
     >
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath, remarkBreaks]}
-        rehypePlugins={[[rehypeKatex, { trust: false, maxExpand: 1000, maxSize: 10 }]]}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
         components={{
           a: ({ href, children }) => (
             <a href={href} target="_blank" rel="noreferrer">
@@ -165,4 +183,4 @@ export function RichText({
       </ReactMarkdown>
     </div>
   )
-}
+})

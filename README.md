@@ -1,6 +1,6 @@
 # Universal Book Translator (UBT)
 
-**Book & long-form document translation compiler** — translating books, academic papers, and technical manuals through a deterministic compiler pipeline: single immutable Document AST, content-addressed `BlobStore`, unified `WorkUnit` protocol shared identically by built-in Structured-Outputs LLM workers and external MCP Agents, six deterministic hard-invariant verification gates, and Typst publication typesetting.
+**Book & long-form document translation compiler** — translating books, academic papers, and technical manuals through a deterministic compiler pipeline: single immutable Document AST, content-addressed `BlobStore`, unified `WorkUnit` protocol shared identically by built-in Structured-Outputs LLM workers and external MCP Agents, deterministic hard-invariant verification gates (+ non-blocking advisories), and Typst publication typesetting.
 
 ---
 
@@ -40,7 +40,7 @@ Normalized SQLite WAL Store (single-writer async actor: jobs, blocks, work_units
 Unified TranslationEngine: Exact TM Pre-fill ─► WorkUnit Leases (LLM Structured Outputs OR MCP Agent) ─► Targeted Repair
   │
   ▼  4. Verify & Publish (ubt/gates/, ubt/render/typst/, ubt/formats/)
-6 Hard-Invariant Gates ─► Typst PDF (single / two-col / bilingual) / EPUB 3 / HTML5 / DOCX / Markdown
+4 Blocking Hard-Invariant Gates (+ Strict Glossary & Advisories) ─► Typst PDF (single / two-col / bilingual) / EPUB 3 / HTML5 / DOCX / Markdown
 ```
 
 ### Strict 9-Layer DAG
@@ -102,7 +102,7 @@ The Web Console provides six integrated views backed by `/api` REST + SSE endpoi
 | `/jobs` | **Jobs Dashboard** | Search, status filtering, quick jump to live progress / review / quality gate, and job deletion. |
 | `/jobs/:id` | **Mission Control** | Real-time SSE progress streaming, leveled event log search/filtering (`INFO`/`WARN`/`ERROR`), cancel/retry controls, and work-unit telemetry. |
 | `/jobs/:id/review` | **Review Workbench** | Virtualized block editor with side-by-side **source PDF page PNG preview**, inline KaTeX math rendering, Reading Flow mode, keyboard shortcuts (`j`/`k`, `Cmd/Ctrl+Enter`), and manual TM-protected post-edits. |
-| `/jobs/:id/quality` | **Quality Gate & Export** | Six hard-invariant gate scorecards, filterable issue list with **inline quick post-edit drawer**, one-click re-export across formats/layouts, and CSP-sandboxed HTML/PDF preview drawer. |
+| `/jobs/:id/quality` | **Quality Gate & Export** | Hard-invariant gate scorecards and advisory breakdown, filterable issue list with **inline quick post-edit drawer**, one-click re-export across formats/layouts, and CSP-sandboxed HTML/PDF preview drawer. |
 | `/assets` | **Language Assets** | Strict/preferred Glossary CRUD with **CSV/JSON import & export**, plus Translation Memory search, bulk eviction, and inspection. |
 | `/system` | **System Settings** | **Multi-Provider CRUD** (OpenAI-compatible cloud or local endpoints like `llama-swap`/Ollama/vLLM, default selection, live `/v1/models` connectivity test), `ubt doctor` diagnostics, and runtime settings. |
 
@@ -182,10 +182,14 @@ Settings are loaded from environment variables (or `.env`) with the `UBT_` prefi
 | `UBT_WORK_UNIT_MAX_CHARS` | `3500` | Target character budget per work unit (`200`–`20000`). |
 | `UBT_MAX_REPAIR_ROUNDS` | `2` | Automated gate-driven repair passes (`0`–`5`). |
 | `UBT_PDF_PARSER` | `auto` | Default PDF parser mode (`auto`, `vision`, `fast`). |
+| `UBT_VLM_ENDPOINT` | *(none)* | Optional OpenAI-compatible Vision VLM endpoint for `vision`/`auto` PDF parsing. |
+| `UBT_VLM_MODEL` | *(none)* | Model identifier for Vision VLM PDF parsing. |
+| `UBT_VLM_API_KEY` | *(none)* | Optional API key (`SecretStr`) for Vision VLM endpoint. |
 | `UBT_REQUEST_TIMEOUT_S` | `120.0` | Per-request LLM HTTP timeout in seconds (`5`–`600`). |
 | `UBT_API_HOST` / `UBT_API_PORT` | `127.0.0.1` / `8000` | API server bind address and port. |
 | `UBT_API_TOKEN` | *(none)* | Bearer / session token (mandatory when binding outside loopback). |
-| `UBT_ALLOWED_DIRS` | `""` | Comma-separated allowlist for local `source_path` access (disabled by default; uploads always work). |
+| `UBT_ALLOWED_HOSTS` | *(loopback only)* | Comma-separated Host header allowlist for `TrustedHostMiddleware` (set to your domain/LAN IP when binding non-loopback). |
+| `UBT_ALLOWED_DIRS` | `""` | Comma-separated allowlist for local `source_path` access (defaults to `UBT_DATA_DIR`; uploads always work). |
 | `UBT_MAX_UPLOAD_MB` | `100` | Maximum file upload size in MiB (`1`–`2048`). |
 
 ---

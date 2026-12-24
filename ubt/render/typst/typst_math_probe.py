@@ -41,23 +41,27 @@ class TypstMathProbe:
     probe is pure-cache, that wrong verdict is then reused for the whole run.
     """
 
-    def __init__(self, binary: str = "typst") -> None:
+    def __init__(self, binary: str = "typst", *, target_lang: str | None = None) -> None:
         self._cache: dict[str, bool] = {}
         self._binary = binary
+        self._target_lang = target_lang
 
     @staticmethod
     def _normalize(body: str) -> str:
-        clean = (body or "").strip()
-        if clean.startswith("$") and clean.endswith("$") and len(clean) >= 2:
-            clean = clean[1:-1].strip()
-        return clean
+        return (body or "").strip()
+
+    @staticmethod
+    def _is_probeable(clean: str) -> bool:
+        return bool(
+            clean and "$" not in clean and "//" not in clean.replace(" ", "") and "/*" not in clean
+        )
 
     def check(self, body: str) -> bool:
         clean = self._normalize(body)
         if clean in self._cache:
             return self._cache[clean]
         ok = False
-        if clean and "//" not in clean.replace(" ", "") and "/*" not in clean:
+        if self._is_probeable(clean):
             ok = self._compile_source(_PROBE_DOC.format(body=clean.replace("\n", " ")))
         self._cache[clean] = ok
         return ok
@@ -74,10 +78,7 @@ class TypstMathProbe:
         pending = [
             clean
             for clean in dict.fromkeys(self._normalize(body) for body in bodies)
-            if clean
-            and clean not in self._cache
-            and "//" not in clean.replace(" ", "")
-            and "/*" not in clean
+            if clean not in self._cache and self._is_probeable(clean)
         ]
         self._probe_batch(pending)
 
@@ -105,7 +106,12 @@ class TypstMathProbe:
             with tempfile.TemporaryDirectory() as tmp:
                 typ_path = f"{tmp}/probemath.typ"
                 Path(typ_path).write_text(source, encoding="utf-8")
-                ok, _ = typst_compile(typ_path, f"{tmp}/probemath.pdf", binary=self._binary)
+                ok, _ = typst_compile(
+                    typ_path,
+                    f"{tmp}/probemath.pdf",
+                    binary=self._binary,
+                    target_lang=self._target_lang,
+                )
             return ok
         except Exception:  # probe must never break a render
             logger.debug("Typst math probe failed", exc_info=True)

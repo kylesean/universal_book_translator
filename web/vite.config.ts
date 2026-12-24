@@ -16,6 +16,23 @@ export default defineConfig({
             if (id.includes('@tanstack/react-query') || id.includes('zustand')) {
               return 'vendor-state'
             }
+            if (id.includes('/katex/')) {
+              return 'vendor-katex'
+            }
+            if (
+              id.includes('react-markdown') ||
+              id.includes('remark-') ||
+              id.includes('rehype-') ||
+              id.includes('unified') ||
+              id.includes('micromark') ||
+              id.includes('mdast') ||
+              id.includes('hast')
+            ) {
+              return 'vendor-markdown'
+            }
+            if (id.includes('@radix-ui/')) {
+              return 'vendor-radix'
+            }
           }
           return undefined
         },

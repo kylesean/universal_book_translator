@@ -247,6 +247,33 @@ class ExportOptions(BaseModel):
     font_family: str | None = None
 
 
+def _split_gfm_cells(row_body: str) -> tuple[str, ...]:
+    """Split a GFM pipe-table row honoring escaped pipes (``\\|``) and escaped backslashes."""
+    cells: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(row_body)
+    while i < n:
+        ch = row_body[i]
+        if ch == "\\" and i + 1 < n and row_body[i + 1] == "|":
+            buf.append("|")
+            i += 2
+            continue
+        if ch == "\\" and i + 1 < n and row_body[i + 1] == "\\":
+            buf.append("\\\\")
+            i += 2
+            continue
+        if ch == "|":
+            cells.append("".join(buf).strip())
+            buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    cells.append("".join(buf).strip())
+    return tuple(cells)
+
+
 def parse_gfm_table(markdown_text: str) -> tuple[tuple[str, ...], tuple[tuple[str, ...], ...]]:
     """Parse a GFM pipe-table into ``(headers, rows)`` tuples."""
     raw_rows: list[tuple[str, ...]] = []
@@ -254,12 +281,18 @@ def parse_gfm_table(markdown_text: str) -> tuple[tuple[str, ...], tuple[tuple[st
         stripped = line.strip()
         if not stripped or not stripped.startswith("|"):
             continue
-        if stripped.startswith("|"):
-            stripped = stripped[1:]
-        if stripped.endswith("|") and not stripped.endswith(r"\|"):
-            stripped = stripped[:-1]
-        cells = tuple(c.strip().replace(r"\|", "|") for c in re.split(r"(?<!\\)\|", stripped))
-        if cells and all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
+        stripped = stripped[1:]
+        # Strip a trailing unescaped pipe (count preceding backslashes for parity)
+        if stripped.endswith("|"):
+            bs = 0
+            j = len(stripped) - 2
+            while j >= 0 and stripped[j] == "\\":
+                bs += 1
+                j -= 1
+            if bs % 2 == 0:
+                stripped = stripped[:-1]
+        cells = _split_gfm_cells(stripped)
+        if cells and all(re.fullmatch(r":?-{1,}:?", c) for c in cells):
             continue
         raw_rows.append(cells)
     if not raw_rows:

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
@@ -73,7 +73,7 @@ export function ReviewWorkbench() {
   const { data: summary } = useJobSummary(jobId)
   const { data: blocks = [], isLoading } = useJobBlocks(jobId, blockFilter)
   const { data: issues = [] } = useJobIssues(jobId)
-  const { data: glossary = [] } = useGlossaries()
+  const { data: glossary = [] } = useGlossaries(jobId || undefined)
   const editMutation = useEditBlock(jobId)
   const exportMutation = useExportJob(jobId)
 
@@ -88,17 +88,19 @@ export function ReviewWorkbench() {
 
   const updateDrafts = useCallback(
     (updater: (prev: Record<string, string>) => Record<string, string>) => {
-      const current = draftsByJob[jobId] ?? readDrafts(jobId)
-      const next = updater(current)
-      try {
-        if (Object.keys(next).length === 0) sessionStorage.removeItem(DRAFT_PREFIX + jobId)
-        else sessionStorage.setItem(DRAFT_PREFIX + jobId, JSON.stringify(next))
-      } catch {
-        // ignore storage refusal
-      }
-      setDraftsByJob((all) => ({ ...all, [jobId]: next }))
+      setDraftsByJob((all) => {
+        const current = all[jobId] ?? readDrafts(jobId)
+        const next = updater(current)
+        try {
+          if (Object.keys(next).length === 0) sessionStorage.removeItem(DRAFT_PREFIX + jobId)
+          else sessionStorage.setItem(DRAFT_PREFIX + jobId, JSON.stringify(next))
+        } catch {
+          // ignore storage refusal
+        }
+        return { ...all, [jobId]: next }
+      })
     },
-    [draftsByJob, jobId]
+    [jobId]
   )
 
   const issuesByBlock = useMemo(() => {
@@ -148,6 +150,7 @@ export function ReviewWorkbench() {
   const activeDraft = activeBlock
     ? drafts[activeBlock.block_id] ?? activeBlock.translated_text ?? ''
     : ''
+  const deferredDraft = useDeferredValue(activeDraft)
 
   const matchedTerms = useMemo(() => {
     if (!activeBlock) return []
@@ -163,6 +166,7 @@ export function ReviewWorkbench() {
         {
           onSuccess: () => {
             updateDrafts((prev) => {
+              if (prev[blk.block_id] !== nextText) return prev
               const next = { ...prev }
               delete next[blk.block_id]
               return next
@@ -593,8 +597,8 @@ export function ReviewWorkbench() {
                     <div className="mb-1.5 font-mono text-[11px] uppercase tracking-wider text-muted-foreground">
                       {isZh ? '排版与公式实时预览' : 'Editorial & KaTeX Preview'}
                     </div>
-                    <React.Suspense fallback={<p className="text-sm">{activeDraft}</p>}>
-                      <RichText text={activeDraft} source={false} />
+                    <React.Suspense fallback={<p className="text-sm">{deferredDraft}</p>}>
+                      <RichText text={deferredDraft} source={false} />
                     </React.Suspense>
                   </div>
                 ) : null}

@@ -165,7 +165,7 @@ def status_command(
 
         summary = engine.store.get_job_summary(job_id)
         if summary is None:
-            console.print(f"[red]Job not found:[/] {job_id}")
+            console.print(f"[red]Job not found:[/] {rich_escape(job_id)}")
             raise typer.Exit(code=1)
         if as_json:
             typer.echo(summary.model_dump_json(indent=2))
@@ -207,7 +207,7 @@ def export_command(
             f"[bold green]Exported[/] {res.artifact.path} ({res.artifact.size_bytes} bytes)"
         )
     except Exception as exc:
-        console.print(f"[bold red]Export failed:[/] {exc}")
+        console.print(f"[bold red]Export failed:[/] {rich_escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     finally:
         engine.close()

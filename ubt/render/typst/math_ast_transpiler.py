@@ -104,43 +104,39 @@ def has_latex_environments(latex: str) -> bool:
     return re.search(r"\\begin\s*\{", latex) is not None
 
 
+_VALID_ALIGN_OPT_RE = re.compile(r"^\s*\[(?:[lcrbt|]+)\]\s*$")
+_LEADING_ALIGN_OPT_RE = re.compile(r"^\s*\[(?:[lcrbt|]+)\]\s*")
+_MAX_AST_DEPTH = 48
+
+
 def _drop_leading_group(nodes: list[LatexNode]) -> list[LatexNode]:
-    """Drop a leading brace group (an environment's mandatory ``{...}`` arg)."""
+    """Drop at most ONE leading brace group (an environment's mandatory ``{n}`` arg)."""
     out = list(nodes)
     while out:
         head = out[0]
-        if isinstance(head, LatexGroupNode):
-            out.pop(0)
-            continue
         if isinstance(head, LatexCharsNode) and not head.chars.strip():
             out.pop(0)
             continue
+        if isinstance(head, LatexGroupNode):
+            out.pop(0)
         break
     return out
 
 
 def _drop_leading_optional(nodes: list[LatexNode]) -> list[LatexNode]:
-    """Drop a leading ``[...]`` optional argument, wherever pylatexenc put it.
-
-    For starred matrices the argument is not a distinct node: it is the prefix
-    of the first ``LatexCharsNode`` (``\\begin{pmatrix*}[r] 1`` -> ``'[r] 1 '``),
-    so the bracket run is stripped from that node's ``chars``.
-    """
+    """Drop at most ONE leading ``[l|c|r|t|b]`` alignment arg, preserving math like ``[x]``."""
     out = list(nodes)
     while out:
         head = out[0]
-        if _is_optional_arg_node(head):
+        if isinstance(head, LatexCharsNode) and not head.chars.strip():
             out.pop(0)
             continue
+        if _is_optional_arg_node(head):
+            out.pop(0)
+            break
         if isinstance(head, LatexCharsNode):
-            if not head.chars.strip():
-                out.pop(0)
-                continue
-            match = re.match(r"^\s*\[[^\]]*\]\s*", head.chars)
+            match = _LEADING_ALIGN_OPT_RE.match(head.chars)
             if match:
-                # ``latex_verbatim()`` recomputes from ``pos``/``len`` against
-                # the original source, so shifting those (not ``chars``) is what
-                # actually drops the ``[...]`` prefix from the emitted cell.
                 offset = match.end()
                 head.pos += offset
                 head.len -= offset
@@ -153,17 +149,11 @@ def _drop_leading_optional(nodes: list[LatexNode]) -> list[LatexNode]:
 
 
 def _is_optional_arg_node(node: LatexNode) -> bool:
-    """Whether ``node`` is a ``[...]`` optional argument rather than content."""
-    macro = getattr(node, "macroname", None)
-    if isinstance(node, LatexMacroNode) and macro in ("[", "]"):
-        return True
-    # ``pylatexenc`` may attach an optional-argument node as ``nodeargd``; the
-    # ArgumentParserNode is not a content node, so treat any non-content node
-    # whose verbatim form is bracketed as the optional argument.
+    """Whether ``node`` is an alignment ``[l|c|r|t|b]`` optional argument rather than content."""
     verbatim = getattr(node, "latex_verbatim", None)
     if callable(verbatim):
         text = verbatim().strip()
-        if text.startswith("[") and text.endswith("]"):
+        if _VALID_ALIGN_OPT_RE.match(text):
             return True
     return False
 
@@ -244,8 +234,10 @@ class TypstMathASTVisitor:
             logger.debug("Failed to transpile LaTeX AST for %r: %s", latex[:60], exc)
             return None
 
-    def transpile_nodes(self, nodes: Sequence[LatexNode]) -> str:
+    def transpile_nodes(self, nodes: Sequence[LatexNode], _depth: int = 0) -> str:
         """Transpile a sequence of nodes, transforming environments and leaf chunks."""
+        if _depth > _MAX_AST_DEPTH:
+            raise _LeafTranspileFailure("LaTeX AST nesting depth exceeded")
         parts: list[str] = []
         chunk: list[LatexNode] = []
 
@@ -256,7 +248,7 @@ class TypstMathASTVisitor:
                     if chunk_str:
                         parts.append(chunk_str)
                     chunk = []
-                env_str = self._transpile_environment(n)
+                env_str = self._transpile_environment(n, _depth + 1)
                 if env_str:
                     parts.append(env_str)
             else:
@@ -288,11 +280,11 @@ class TypstMathASTVisitor:
             return res
         return chunk_latex
 
-    def _transpile_cell(self, cell_nodes: Sequence[LatexNode]) -> str:
+    def _transpile_cell(self, cell_nodes: Sequence[LatexNode], _depth: int = 0) -> str:
         """Transpile an individual cell in a matrix, case, or alignment."""
-        return self.transpile_nodes(cell_nodes)
+        return self.transpile_nodes(cell_nodes, _depth)
 
-    def _transpile_environment(self, env_node: LatexEnvironmentNode) -> str | None:
+    def _transpile_environment(self, env_node: LatexEnvironmentNode, _depth: int = 0) -> str | None:
         """Transpile a LaTeXEnvironmentNode into Typst syntax."""
         env_name = env_node.environmentname
         nodelist = list(env_node.nodelist or [])
@@ -312,7 +304,7 @@ class TypstMathASTVisitor:
             delim = _MATRIX_DELIMS[env_name]
             rendered_rows: list[str] = []
             for row in grid:
-                rendered_cells = [self._transpile_cell(c) for c in row]
+                rendered_cells = [self._transpile_cell(c, _depth) for c in row]
                 rendered_rows.append(", ".join(rendered_cells))
             body = "; ".join(rendered_rows)
             delim_str = "#none" if delim == "#none" else f'"{delim}"'

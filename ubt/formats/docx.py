@@ -14,7 +14,8 @@ from docx.oxml.text.paragraph import CT_P
 from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph as DocxParagraph
 
-from ubt.core.text_decode import sanitize_xml_text
+from ubt.core.exceptions import DocumentParseError
+from ubt.core.text_decode import strip_xml_control_chars
 from ubt.core.xml_safety import assert_no_doctype
 from ubt.core.zip_safety import ZipReadBudget, read_member
 from ubt.formats.protocol import ExportOptions, compute_sha256, parse_gfm_table
@@ -54,17 +55,27 @@ class DocxCodec:
         path = Path(source_path).resolve()
         sha = compute_sha256(path)
         doc_id = f"docx_{sha[:12]}"
-        # Enforce ZIP decompression budget & XXE/DOCTYPE safety before handing to python-docx
+        # Enforce ZIP decompression budget across ALL members (XML + media) and
+        # fail closed on budget exhaustion or XXE/DOCTYPE declarations, then parse
+        # from the validated in-memory bytes to eliminate TOCTOU.
+        raw_archive = path.read_bytes()
         budget = ZipReadBudget()
-        with zipfile.ZipFile(path, "r") as zf:
+        with zipfile.ZipFile(io.BytesIO(raw_archive), "r") as zf:
+            seen_names: set[str] = set()
             for info in zf.infolist():
                 if info.is_dir():
                     continue
+                if info.filename in seen_names:
+                    raise DocumentParseError(f"Duplicate ZIP entry in DOCX: {info.filename!r}")
+                seen_names.add(info.filename)
+                member_bytes = read_member(zf, info.filename, budget=budget)
+                if member_bytes is None:
+                    raise DocumentParseError(
+                        f"DOCX member {info.filename!r} exceeded decompression safety budget"
+                    )
                 if info.filename.lower().endswith((".xml", ".rels")):
-                    raw_xml = read_member(zf, info.filename, budget=budget)
-                    if raw_xml is not None:
-                        assert_no_doctype(raw_xml, context=f"DOCX member {info.filename!r}")
-        docx_doc = DocxDocument(str(path))
+                    assert_no_doctype(member_bytes, context=f"DOCX member {info.filename!r}")
+        docx_doc = DocxDocument(io.BytesIO(raw_archive))
 
         title = (docx_doc.core_properties.title or "").strip() or path.stem
         sections: list[Section] = []
@@ -74,6 +85,8 @@ class DocxCodec:
 
         def _add(payload: object, *, translatable: bool = True) -> None:
             nonlocal order
+            if current_section_id == "sec_0000" and not sections:
+                sections.append(Section(section_id="sec_0000", title=title, level=1, order=0))
             blocks.append(
                 Block(
                     block_id=f"b{order:05d}",
@@ -177,24 +190,26 @@ class DocxCodec:
         out_path = Path(output_path)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_doc: Any = DocxDocument()
-        out_doc.core_properties.title = sanitize_xml_text(options.title_override or document.title)
+        out_doc.core_properties.title = strip_xml_control_chars(
+            options.title_override or document.title
+        )
 
         for blk in document.blocks:
             p = blk.payload
             tr = translations.get(blk.block_id)
             if isinstance(p, HeadingPayload):
-                text = sanitize_xml_text((tr or p.text).strip())
+                text = strip_xml_control_chars((tr or p.text).strip())
                 out_doc.add_heading(text, level=min(p.level, 4))
                 if bilingual and tr and tr.strip() != p.text.strip():
-                    out_doc.add_paragraph(sanitize_xml_text(p.text.strip()))
+                    out_doc.add_paragraph(strip_xml_control_chars(p.text.strip()))
             elif isinstance(p, (ParagraphPayload, QuotePayload)):
-                text = sanitize_xml_text((tr or p.text).strip())
+                text = strip_xml_control_chars((tr or p.text).strip())
                 if bilingual and tr and tr.strip() != p.text.strip():
-                    out_doc.add_paragraph(sanitize_xml_text(p.text.strip()))
+                    out_doc.add_paragraph(strip_xml_control_chars(p.text.strip()))
                 out_doc.add_paragraph(text)
             elif isinstance(p, ListPayload):
                 style = "List Number" if p.ordered else "List Bullet"
-                for line in sanitize_xml_text(tr or blk.source_text).splitlines():
+                for line in strip_xml_control_chars(tr or blk.source_text).splitlines():
                     cleaned = re.sub(r"^(?:[-*+]\s+|\d+[.)]\s+)", "", line.strip()).strip()
                     if cleaned:
                         out_doc.add_paragraph(cleaned, style=style)
@@ -203,16 +218,18 @@ class DocxCodec:
                 all_rows = ([headers] if headers else []) + list(rows)
                 if all_rows:
                     cols = max(len(r) for r in all_rows)
-                    tbl = out_doc.add_table(rows=len(all_rows), cols=cols)
-                    for r_idx, row in enumerate(all_rows):
-                        for c_idx, cell_val in enumerate(row):
-                            tbl.cell(r_idx, c_idx).text = sanitize_xml_text(cell_val)
+                    if cols > 0:
+                        tbl = out_doc.add_table(rows=len(all_rows), cols=cols)
+                        for r_idx, row in enumerate(all_rows):
+                            for c_idx, cell_val in enumerate(row):
+                                tbl.cell(r_idx, c_idx).text = strip_xml_control_chars(cell_val)
             elif isinstance(p, (CodePayload, FormulaPayload)):
-                out_doc.add_paragraph(sanitize_xml_text(blk.source_text))
+                out_doc.add_paragraph(strip_xml_control_chars(blk.source_text))
             elif isinstance(p, FigurePayload):
-                if blob_store.exists(p.asset) and p.asset.ext in {"png", "jpg", "gif"}:
+                clean_ext = p.asset.ext.lstrip(".").lower()
+                if blob_store.exists(p.asset) and clean_ext in {"png", "jpg", "jpeg", "gif"}:
                     out_doc.add_picture(io.BytesIO(blob_store.read_bytes(p.asset)))
-                cap = sanitize_xml_text((tr or p.caption or "").strip())
+                cap = strip_xml_control_chars((tr or p.caption or "").strip())
                 if cap:
                     out_doc.add_paragraph(cap)
 

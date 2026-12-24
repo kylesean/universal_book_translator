@@ -9,6 +9,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import sys
 import threading
 import time
@@ -35,6 +36,7 @@ from fastapi import (
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from ubt import __version__
@@ -288,12 +290,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allowed_hosts.append(cleaned_h)
     if "*" not in allowed_hosts:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
+    # Compress JSON/HTML/JS/CSS responses >= 1 KiB (cuts /blocks, /tm, and bundle transfers ~75%)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
 
     # Server-side revocable session store (random session IDs -> expiry) & login rate limiter
     expected_token = cfg.api_token.get_secret_value().strip() if cfg.api_token else ""
     session_ttl_s = 12 * 3600.0
+    max_sessions = 4096
+    max_failure_buckets = 4096
     sessions: dict[str, float] = {}
     auth_failures: dict[str, list[float]] = defaultdict(list)
+
+    def _prune_auth_maps(now: float) -> None:
+        if len(sessions) > max_sessions // 2:
+            expired = [sid for sid, exp in sessions.items() if exp <= now]
+            for sid in expired:
+                sessions.pop(sid, None)
+            while len(sessions) >= max_sessions:
+                sessions.pop(next(iter(sessions)), None)
+        if len(auth_failures) > max_failure_buckets // 2:
+            stale_ips = [
+                ip
+                for ip, stamps in auth_failures.items()
+                if not any(now - t < 60.0 for t in stamps)
+            ]
+            for ip in stale_ips:
+                auth_failures.pop(ip, None)
+            while len(auth_failures) >= max_failure_buckets:
+                auth_failures.pop(next(iter(auth_failures)), None)
 
     def _is_authenticated(request: Request) -> bool:
         if not expected_token:
@@ -320,10 +344,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if parsed.scheme not in {"http", "https"} or not parsed.netloc:
             return False
         req_host = (request.headers.get("host") or "").strip().lower()
-        if parsed.netloc.lower() == req_host:
+        req_scheme = (
+            request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
+            or request.url.scheme.lower()
+        )
+        if parsed.netloc.lower() == req_host and parsed.scheme.lower() == req_scheme:
             return True
-        # Permit loopback dev origins (e.g. Vite :3000 -> FastAPI :8000)
-        return parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+        # Permit loopback dev origins (e.g. Vite :3000 -> FastAPI :8000) only when bound to loopback
+        return cfg.api_host in _LOOPBACK_HOSTS and parsed.hostname in {
+            "127.0.0.1",
+            "localhost",
+            "::1",
+        }
 
     @app.middleware("http")
     async def _auth_middleware(request: Request, call_next: Any) -> Any:
@@ -345,7 +377,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     content={"detail": "Unauthorized: valid Bearer token or X-API-Key required."},
                 )
-        return await call_next(request)
+        response = await call_next(request)
+        if request.url.path.startswith("/assets/"):
+            response.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        return response
 
     router = APIRouter(prefix="/api")
 
@@ -382,32 +417,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         provider_name: str | None = None,
         repair_flagged: bool = False,
     ) -> None:
-        job = await engine.store.run(engine.store.get_job, job_id)
-        if job is None:
-            return
-        client, max_conc = await engine.store.run(
-            engine.resolve_llm_client,
-            target_lang=job.target_lang,
-            dry_run=dry_run,
-            provider_name=provider_name,
-        )
+        client: Any = None
         try:
+            job = await engine.store.run(engine.store.get_job, job_id)
+            if job is None:
+                return
+            client, max_conc = await engine.store.run(
+                engine.resolve_llm_client,
+                target_lang=job.target_lang,
+                dry_run=dry_run,
+                provider_name=provider_name,
+            )
             await engine.run_llm_worker(
                 job_id,
                 llm_client=client,
                 concurrency=max_conc,
                 repair_flagged=repair_flagged,
             )
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:  # noqa: BLE001 - background worker must record failure status
             await engine.store.run(engine.store.set_job_status, job_id, "failed", detail=str(exc))
         finally:
             if isinstance(client, OpenAICompatibleClient):
                 await client.aclose()
 
+    def _allowed_source_roots() -> list[Path]:
+        allowed = cfg.parsed_allowed_dirs()
+        if not allowed:
+            return [cfg.data_dir.resolve()]
+        data_root = cfg.data_dir.resolve()
+        if data_root not in allowed:
+            return [*allowed, data_root]
+        return allowed
+
     def _validate_local_source(raw_path: str) -> Path:
         resolved = Path(raw_path).expanduser().resolve()
         if not resolved.is_file():
-            raise HTTPException(status_code=404, detail=f"Source file not found: {resolved}")
+            raise HTTPException(status_code=404, detail="Source file not found")
         allowed = cfg.parsed_allowed_dirs()
         if not allowed:
             allowed = [cfg.data_dir.resolve()]
@@ -417,6 +464,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail="Source path is outside allowed directories (default: UBT_DATA_DIR)",
             )
         return resolved
+
+    async def _read_bounded_upload(upload: UploadFile, max_bytes: int, label: str) -> bytes:
+        data = await upload.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"{label} exceeds {max_bytes // (1024 * 1024)} MiB limit",
+            )
+        return data
 
     # --- System ------------------------------------------------------------
 
@@ -498,6 +554,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def create_auth_session(request: Request, req: AuthSessionRequest) -> JSONResponse:
         client_ip = request.client.host if request.client else "unknown"
         now = time.monotonic()
+        _prune_auth_maps(now)
         recent = [ts for ts in auth_failures[client_ip] if now - ts < 60.0]
         auth_failures[client_ip] = recent
         if len(recent) >= 10:
@@ -564,9 +621,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if req.run_llm:
+            await engine.store.run(
+                engine.store.set_job_status,
+                summary.job.job_id,
+                "running",
+                detail="Running translation worker",
+            )
             _schedule_job_background(
                 summary.job.job_id, dry_run=req.dry_run, provider_name=req.provider
             )
+            refreshed = await engine.store.run(engine.store.get_job_summary, summary.job.job_id)
+            if refreshed is not None:
+                return refreshed
         return summary
 
     @router.post("/jobs/assess", response_model=AssessResponse)
@@ -631,6 +697,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         suffix = Path(raw_name).suffix.lower()
         if suffix not in SUPPORTED_SUFFIXES:
             raise HTTPException(status_code=400, detail=f"Unsupported file extension: {suffix!r}")
+        # Validate optional glossary before persisting upload or creating a job so
+        # malformed glossary payloads never leave behind orphaned jobs/files.
+        parsed_glossary: list[tuple[str, str, bool, str]] = []
+        if glossary_file is not None:
+            g_bytes = await _read_bounded_upload(glossary_file, 2 * 1024 * 1024, "Glossary upload")
+            try:
+                parsed_glossary = parse_glossary_import(
+                    g_bytes, glossary_file.filename or "glossary.csv"
+                )
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
         safe_stem = _SAFE_FILENAME_RE.sub("_", Path(raw_name).stem).strip("._") or "document"
         upload_dir = cfg.data_dir / "uploads" / uuid.uuid4().hex[:8]
         upload_dir.mkdir(parents=True, exist_ok=True)
@@ -638,6 +716,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
         max_bytes = cfg.max_upload_mb * 1024 * 1024
         written_bytes = 0
+        created_ok = False
         try:
             with dest.open("wb") as out_fh:
                 while chunk := await file.read(65536):
@@ -648,14 +727,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             detail=f"Upload exceeds {cfg.max_upload_mb} MiB limit",
                         )
                     out_fh.write(chunk)
-        except HTTPException:
-            dest.unlink(missing_ok=True)
-            raise
-        if written_bytes == 0:
-            dest.unlink(missing_ok=True)
-            raise HTTPException(status_code=400, detail="Uploaded file is empty")
+            if written_bytes == 0:
+                raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
-        try:
             page_set = parse_pages_spec(pages)
             summary = await asyncio.to_thread(
                 engine.create_job,
@@ -666,25 +740,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 pages=page_set,
                 pdf_password=pdf_password or None,
             )
-            if glossary_file is not None:
-                g_bytes = await glossary_file.read(2 * 1024 * 1024)
-                for src_t, trg_t, strict_t, notes_t in parse_glossary_import(
-                    g_bytes, glossary_file.filename or "glossary.csv"
-                ):
-                    await engine.store.run(
-                        engine.store.upsert_glossary_term,
-                        scope=summary.job.job_id,
-                        source_term=src_t,
-                        target_term=trg_t,
-                        strict=strict_t,
-                        notes=notes_t,
-                    )
+            created_ok = True
+            if parsed_glossary:
+                await engine.store.run(
+                    engine.store.upsert_glossary_terms_batch,
+                    summary.job.job_id,
+                    parsed_glossary,
+                )
+        except HTTPException:
+            raise
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        finally:
+            if not created_ok:
+                shutil.rmtree(upload_dir, ignore_errors=True)
         if run_llm:
+            await engine.store.run(
+                engine.store.set_job_status,
+                summary.job.job_id,
+                "running",
+                detail="Running translation worker",
+            )
             _schedule_job_background(
                 summary.job.job_id, dry_run=dry_run, provider_name=provider or None
             )
+            refreshed = await engine.store.run(engine.store.get_job_summary, summary.job.job_id)
+            if refreshed is not None:
+                return refreshed
         return summary
 
     @router.get("/jobs/{job_id}", response_model=JobSummary)
@@ -701,6 +783,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         task = active_tasks.pop(job_id, None)
         if task is not None and not task.done():
             task.cancel()
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
+                await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
         deleted = await engine.store.run(engine.delete_job, job_id)
         if not deleted:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
@@ -715,6 +799,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         task = active_tasks.pop(job_id, None)
         if task is not None and not task.done():
             task.cancel()
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
+                await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
         await engine.store.run(
             engine.store.set_job_status, job_id, "cancelled", detail="Cancelled via API"
         )
@@ -758,6 +844,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         job_id: str,
         after_seq: int = Query(default=0, ge=0),
     ) -> StreamingResponse:
+        _validate_job_id(job_id)
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
@@ -773,22 +860,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             loop = asyncio.get_running_loop()
             wake_event = asyncio.Event()
             sub = (loop, wake_event)
+            batch_limit = 200
             with waiters_lock:
                 event_waiters[job_id].add(sub)
             try:
                 while True:
                     wake_event.clear()
-                    events = await engine.store.run(
-                        engine.store.list_events, job_id, after_seq=cursor
-                    )
-                    for ev in events:
-                        cursor = max(cursor, ev.seq)
-                        yield (
-                            f"id: {ev.seq}\n"
-                            f"event: {ev.kind}\n"
-                            f"data: {json.dumps(ev.model_dump(mode='json'), ensure_ascii=False)}\n\n"
+                    # Drain all available events in batches before checking terminal status
+                    # so reconnect/catch-up never silently drops events beyond 200.
+                    while True:
+                        events = await engine.store.run(
+                            engine.store.list_events,
+                            job_id,
+                            after_seq=cursor,
+                            limit=batch_limit,
                         )
-                        last_ping = time.monotonic()
+                        for ev in events:
+                            cursor = max(cursor, ev.seq)
+                            yield (
+                                f"id: {ev.seq}\n"
+                                f"event: {ev.kind}\n"
+                                f"data: {json.dumps(ev.model_dump(mode='json'), ensure_ascii=False)}\n\n"
+                            )
+                            last_ping = time.monotonic()
+                        if len(events) < batch_limit:
+                            break
+                        if await request.is_disconnected():
+                            return
 
                     cur_job = await engine.store.run(engine.store.get_job, job_id)
                     if cur_job is None or cur_job.status != "running":
@@ -859,7 +957,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(
                 status_code=400, detail="Source page preview is only available for PDF jobs"
             )
-        src_path = Path(job.source_path)
+        src_path = Path(job.source_path).expanduser().resolve()
+        if not any(src_path.is_relative_to(root) for root in _allowed_source_roots()):
+            raise HTTPException(status_code=403, detail="Source PDF is outside allowed directories")
         if not src_path.is_file():
             raise HTTPException(status_code=404, detail="Source PDF no longer available on disk")
         try:
@@ -881,6 +981,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @router.patch("/jobs/{job_id}/blocks/{block_id}", response_model=BlockEditResult)
     async def edit_block(job_id: str, block_id: str, req: EditBlockRequest) -> BlockEditResult:
+        _validate_job_id(job_id)
         try:
             return await engine.store.run(engine.edit_block, job_id, block_id, req.translated_text)
         except KeyError as exc:
@@ -888,6 +989,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @router.get("/jobs/{job_id}/issues", response_model=list[GateResultRecord])
     async def list_issues(job_id: str) -> list[GateResultRecord]:
+        _validate_job_id(job_id)
         return await engine.store.run(engine.store.list_gate_results, job_id, only_failed=True)
 
     @router.get("/jobs/{job_id}/glossary-candidates", response_model=list[GlossaryCandidate])
@@ -911,6 +1013,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @router.post("/jobs/{job_id}/work/claim", response_model=ClaimWorkResponse)
     async def claim_work(job_id: str, req: ClaimWorkRequest) -> ClaimWorkResponse:
+        _validate_job_id(job_id)
         try:
             pkgs = await engine.store.run(
                 engine.claim_work,
@@ -925,6 +1028,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @router.post("/jobs/{job_id}/work/submit", response_model=SubmitWorkResult)
     async def submit_work(job_id: str, req: SubmitWorkRequest) -> SubmitWorkResult:
+        _validate_job_id(job_id)
         try:
             return await engine.store.run(
                 engine.submit_work,
@@ -1034,22 +1138,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         file: Annotated[UploadFile, File()],
         scope: Annotated[str, Form()] = "global",
     ) -> dict[str, int]:
-        raw = await file.read(5 * 1024 * 1024)
+        raw = await _read_bounded_upload(file, 5 * 1024 * 1024, "Glossary import")
         try:
             parsed = parse_glossary_import(raw, file.filename or "glossary.csv")
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        imported = 0
-        for src_t, trg_t, strict_t, notes_t in parsed:
-            await engine.store.run(
-                engine.store.upsert_glossary_term,
-                scope=scope,
-                source_term=src_t,
-                target_term=trg_t,
-                strict=strict_t,
-                notes=notes_t,
-            )
-            imported += 1
+        imported = await engine.store.run(
+            engine.store.upsert_glossary_terms_batch,
+            scope,
+            parsed,
+        )
         return {"imported": imported}
 
     @router.get("/glossaries/export")
@@ -1089,7 +1187,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         source_lang: Annotated[str, Form()] = "en",
         target_lang: Annotated[str, Form()] = "zh",
     ) -> dict[str, int]:
-        raw = await file.read(10 * 1024 * 1024)
+        raw = await _read_bounded_upload(file, 10 * 1024 * 1024, "TM import")
         try:
             parsed = parse_tm_import(
                 raw,
@@ -1099,16 +1197,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        imported = 0
-        for sl, tl, st, tt in parsed:
-            await engine.store.run(
-                engine.store.put_tm_entry,
-                source_lang=sl,
-                target_lang=tl,
-                source_text=st,
-                target_text=tt,
-            )
-            imported += 1
+        imported = await engine.store.run(engine.store.put_tm_entries_batch, parsed)
         return {"imported": imported}
 
     @router.get("/tm/export")
@@ -1147,10 +1236,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         async def spa_fallback(full_path: str) -> FileResponse:
             if full_path.startswith("api/"):
                 raise HTTPException(status_code=404, detail="API endpoint not found")
+            sec_headers = {
+                "X-Content-Type-Options": "nosniff",
+                "X-Frame-Options": "DENY",
+            }
             candidate = (static_dir / full_path).resolve()
             if full_path and candidate.is_relative_to(static_dir.resolve()) and candidate.is_file():
-                return FileResponse(str(candidate))
-            return FileResponse(str(index_html))
+                return FileResponse(str(candidate), headers=sec_headers)
+            return FileResponse(str(index_html), headers=sec_headers)
 
     return app
 

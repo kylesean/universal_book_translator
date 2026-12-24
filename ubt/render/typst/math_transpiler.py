@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from functools import lru_cache
 
 from ubt.core.math_symbols import INLINE_SYMBOLS
 from ubt.core.text_decode import sanitize_xml_text
@@ -288,6 +289,8 @@ def _styled_unicode_to_typst(ch: str) -> str | None:
 
 def _expand_styled_unicode_in_math(text: str) -> str:
     """Replace Unicode Script/Fraktur/Double-Struck chars with cal()/frak()/bb() before NFKC."""
+    if text.isascii():
+        return text
     cleaned = text.replace("\ufe00", "").replace("\ufe01", "")
     out: list[str] = []
     for i, ch in enumerate(cleaned):
@@ -302,28 +305,49 @@ def _expand_styled_unicode_in_math(text: str) -> str:
     return "".join(out)
 
 
+_MAX_MATH_RECURSION = 48
+
+
+class _MathDepthExceeded(Exception):
+    """Internal signal when nested LaTeX math constructs exceed the safe depth cap."""
+
+
+def _is_escaped_at(text: str, idx: int) -> bool:
+    """Return True if ``text[idx]`` is preceded by an odd number of backslashes."""
+    bs = 0
+    j = idx - 1
+    while j >= 0 and text[j] == "\\":
+        bs += 1
+        j -= 1
+    return (bs % 2) == 1
+
+
 def _extract_braced_chunk(text: str, start: int) -> tuple[str, int] | None:
-    """Extract a balanced `{...}` chunk starting at text[start]."""
+    """Extract a balanced `{...}` chunk starting at text[start], honoring escaped braces."""
     if start >= len(text) or text[start] != "{":
         return None
     depth = 0
     for i in range(start, len(text)):
-        if text[i] == "{":
+        if text[i] == "{" and not _is_escaped_at(text, i):
             depth += 1
-        elif text[i] == "}":
+        elif text[i] == "}" and not _is_escaped_at(text, i):
             depth -= 1
             if depth == 0:
                 return text[start + 1 : i], i + 1
     return None
 
 
-def _convert_binoms(text: str) -> str:
+def _convert_binoms(text: str, _depth: int = 0) -> str:
     r"""Convert LaTeX ``\binom{n}{k}`` to Typst ``binom(n, k)``.
 
     Two brace arguments, like ``\frac``, so it needs its own pass: the command
     table only maps names to glyphs and cannot consume arguments. A formula
     containing one previously failed closed (3 on the gold corpus).
     """
+    if _depth > _MAX_MATH_RECURSION:
+        raise _MathDepthExceeded
+    if r"\binom" not in text:
+        return text
     out: list[str] = []
     i = 0
     while i < len(text):
@@ -341,7 +365,9 @@ def _convert_binoms(text: str) -> str:
                     bot, after_bot = bot_res
                     if out and (out[-1].isalnum() or out[-1] in "_^"):
                         out.append(" ")
-                    out.append(f"binom({_convert_binoms(top)}, {_convert_binoms(bot)})")
+                    out.append(
+                        f"binom({_convert_binoms(top, _depth + 1)}, {_convert_binoms(bot, _depth + 1)})"
+                    )
                     i = after_bot
                     continue
         out.append(text[i])
@@ -349,7 +375,7 @@ def _convert_binoms(text: str) -> str:
     return "".join(out)
 
 
-def _convert_fractions(text: str) -> str:
+def _convert_fractions(text: str, _depth: int = 0) -> str:
     """Convert LaTeX \\frac{num}{den} to Typst frac(num, den) with balanced brace support.
 
     A separator is emitted before the converted call when the preceding
@@ -357,6 +383,10 @@ def _convert_fractions(text: str) -> str:
     ``a_b\\frac{1}{2}`` became ``a_bfrac(1, 2)`` and the word-run quoter read
     ``bfrac`` as one word (the same defect as :func:`_convert_sqrts`).
     """
+    if _depth > _MAX_MATH_RECURSION:
+        raise _MathDepthExceeded
+    if r"\frac" not in text:
+        return text
     out: list[str] = []
     i = 0
     while i < len(text):
@@ -372,8 +402,8 @@ def _convert_fractions(text: str) -> str:
                 den_res = _extract_braced_chunk(text, after_num)
                 if den_res is not None:
                     den_content, after_den = den_res
-                    rec_num = _convert_fractions(num_content)
-                    rec_den = _convert_fractions(den_content)
+                    rec_num = _convert_fractions(num_content, _depth + 1)
+                    rec_den = _convert_fractions(den_content, _depth + 1)
                     if out and (out[-1].isalnum() or out[-1] in "_^"):
                         out.append(" ")
                     out.append(f"frac({rec_num}, {rec_den})")
@@ -384,7 +414,7 @@ def _convert_fractions(text: str) -> str:
     return "".join(out)
 
 
-def _convert_sqrts(text: str) -> str:
+def _convert_sqrts(text: str, _depth: int = 0) -> str:
     """Convert LaTeX \\sqrt{arg} to Typst sqrt(arg) with balanced brace support.
 
     A separator is emitted before the converted call when the preceding
@@ -394,6 +424,10 @@ def _convert_sqrts(text: str) -> str:
     ``tsqrt`` as one word and emitted ``beta_#"tsqrt" (x)``, a formula whose
     root was lost (measured on the gold corpus, 6 formulas).
     """
+    if _depth > _MAX_MATH_RECURSION:
+        raise _MathDepthExceeded
+    if r"\sqrt" not in text:
+        return text
     out: list[str] = []
     i = 0
     while i < len(text):
@@ -417,11 +451,11 @@ def _convert_sqrts(text: str) -> str:
             arg_res = _extract_braced_chunk(text, pos)
             if arg_res is not None:
                 arg_content, after_arg = arg_res
-                rec_arg = _convert_sqrts(arg_content)
+                rec_arg = _convert_sqrts(arg_content, _depth + 1)
                 if out and (out[-1].isalnum() or out[-1] in "_^"):
                     out.append(" ")
                 if degree:
-                    out.append(f"root({_convert_sqrts(degree)}, {rec_arg})")
+                    out.append(f"root({_convert_sqrts(degree, _depth + 1)}, {rec_arg})")
                 else:
                     out.append(f"sqrt({rec_arg})")
                 i = after_arg
@@ -440,19 +474,45 @@ _FONT_FN: dict[str, str] = {
     "bm": "bold",
     "mathit": "italic",
 }
+_FONT_CMDS_ORDERED: tuple[tuple[str, str, int], ...] = tuple(
+    (cmd, "\\" + cmd, len(cmd) + 1) for cmd in sorted(_FONT_FN.keys(), key=len, reverse=True)
+)
+
+_CTRL_TO_SPACE_RE = re.compile(r"[\x00-\x1f\x7f]")
+_BARE_HASH_RE = re.compile(r"(?<!\\)(?:\\\\)*#")
+_BARE_DOLLAR_RE = re.compile(r"(?<!\\)(?:\\\\)*\$")
+_GREEK_NEXT_RE = re.compile(r"(?<=[\u0370-\u03ff])(?=[\u0370-\u03ffA-Za-z])")
+_LATIN_GREEK_RE = re.compile(r"(?<=[A-Za-z])(?=[\u0370-\u03ff])")
+_TAG_RE = re.compile(r"\\tag\{([^{}]*)\}")
+_XRIGHTARROW_RE = re.compile(r"\\xrightarrow(?:\[[^\]]*\])?\{([^{}]*)\}")
+_XLEFTARROW_RE = re.compile(r"\\xleftarrow(?:\[[^\]]*\])?\{([^{}]*)\}")
+_MATH_LINEBREAK_RE = re.compile(r"\\\\(?![A-Za-z])")
+_ACCENT_NAMES = "hat|tilde|vec|bar|overline|underline|dot|ddot"
+_ACCENT_CALL_RE = re.compile(
+    rf"\\({_ACCENT_NAMES})\s*((?:bb|frak|cal|bold|italic|frac|sqrt|root|binom)\((?:[^()]|\([^()]*\))*\))"
+)
+_ACCENT_OVER_CMD_RE = re.compile(rf"\\({_ACCENT_NAMES})\s*(\\[a-zA-Z]+)")
+_NESTED_LATEX_CMD_RE = re.compile(r"\\[A-Za-z]+")
+_SENTINEL_RESTORE_RE = re.compile(r"\x01(\d+)\x02")
+_REJOIN_QUOTED_RE = re.compile(r'((?:#"(?:[^"\\]|\\.)*"\s*){2,})')
+_REJOIN_SEAM_RE = re.compile(r'"\s+#"')
+_QUOTED_BEFORE_PAREN_RE = re.compile(r'(#"(?:[^"\\]|\\.)*")(?=\()')
+_STRIP_QUOTED_STR_RE = re.compile(r'#"(?:[^"\\]|\\.)*"')
 
 
-def _convert_font_styles(text: str) -> str:
+def _convert_font_styles(text: str, _depth: int = 0) -> str:
     """Convert LaTeX \\mathbf{arg}, \\mathcal{arg}, etc. to Typst bold(arg), cal(arg) with balanced braces."""
+    if _depth > _MAX_MATH_RECURSION:
+        raise _MathDepthExceeded
+    if "\\" not in text or not any(prefix in text for _, prefix, _ in _FONT_CMDS_ORDERED):
+        return text
     out: list[str] = []
     i = 0
-    font_cmds = tuple(sorted(_FONT_FN.keys(), key=len, reverse=True))
     while i < len(text):
         matched = False
         if text[i] == "\\":
-            for cmd in font_cmds:
-                cmd_len = len(cmd) + 1  # include backslash
-                if text.startswith("\\" + cmd, i) and (
+            for cmd, prefix, cmd_len in _FONT_CMDS_ORDERED:
+                if text.startswith(prefix, i) and (
                     i + cmd_len == len(text) or not text[i + cmd_len].isalpha()
                 ):
                     pos = i + cmd_len
@@ -462,7 +522,7 @@ def _convert_font_styles(text: str) -> str:
                         braced = _extract_braced_chunk(text, pos)
                         if braced is not None:
                             content, after_chunk = braced
-                            inner = _convert_font_styles(content)
+                            inner = _convert_font_styles(content, _depth + 1)
                             call = f"{_FONT_FN[cmd]}({inner})"
                             if out and (out[-1][-1].isalnum() or out[-1][-1] == "\\"):
                                 out.append(" ")
@@ -476,6 +536,7 @@ def _convert_font_styles(text: str) -> str:
     return "".join(out)
 
 
+@lru_cache(maxsize=4096)
 def typstify_math(body: str) -> str | None:
     """Translate a LaTeX inline-math body to compilable Typst math.
 
@@ -489,53 +550,44 @@ def typstify_math(body: str) -> str | None:
     if not body:
         return None
 
-    body = re.sub(r"[\x00-\x1f\x7f]", " ", sanitize_xml_text(body))
+    body = _CTRL_TO_SPACE_RE.sub(" ", sanitize_xml_text(body))
     # Convert Script (𝒞 -> cal(C)), Fraktur (𝔈 -> frak(E)), and Double-Struck (ℝ -> bb(R))
     # BEFORE NFKC, because NFKC would flatten them to plain ASCII Latin letters (C, E, R).
     body = _expand_styled_unicode_in_math(body)
     body = unicodedata.normalize("NFKC", body).strip()
-    # A bare ``#`` enters Typst code mode and a bare ``"`` opens a string, so
-    # either makes the formula unrepresentable. ``\#`` is the LaTeX *escape*
-    # for a literal hash (used as a counter name, ``\#L``), so it is exempt:
-    # without the exemption the escape was rejected before the conversion pass
-    # that turns it into Typst's ``hash`` glyph could run.
-    if body.replace(r"\#", "").count("#") or '"' in body or "//" in body.replace(" ", ""):
+    if (
+        _BARE_HASH_RE.search(body)
+        or _BARE_DOLLAR_RE.search(body)
+        or '"' in body
+        or "//" in body.replace(" ", "")
+        or "/*" in body
+    ):
         return None
 
     body = _normalize_latex_spacing(body)
 
-    # The AST path runs AFTER normalization: the extractors emit a spaced
-    # dialect (``\begin { pmatrix }``), so gating on the raw body let the real
-    # Docling spelling slip past the environment check and fail closed with
-    # ``None`` — the matrix then rendered as plain text. Normalizing first makes
-    # the gate and the AST see the same, canonical ``\begin{pmatrix}`` shape.
     if has_latex_environments(body):
         ast_res = transpile_latex_ast(body, leaf_transpiler=typstify_math)
         if ast_res is not None:
             return ast_res
 
-    # LaTeX's ``\|`` is the double-vertical-bar NORM delimiter (``\Vert``):
-    # left unmapped it slipped past the ``\\([a-zA-Z]+)`` command regex and
-    # rendered as Typst's single bar, silently halving every norm in the book
-    # (measured: ``\|y - X\beta\|_2^2`` printed ``|y − Xβ|₂²``).
     body = body.replace(r"\|", r"\Vert ")
     body = _DOUBLE_BACKSLASH_CMD_RE.sub(r"\\\1", body)
     body = body.replace("≔", ":=").replace("⊧", " models ")
-    # Separate adjacent Greek characters (e.g. σγ from 𝜎𝛾) so Typst doesn't
-    # tokenize them as a single unknown identifier.
-    body = re.sub(r"(?<=[\u0370-\u03ff])(?=[\u0370-\u03ffA-Za-z])", " ", body)
-    body = re.sub(r"(?<=[A-Za-z])(?=[\u0370-\u03ff])", " ", body)
-    # Bare superscripts/subscripts (e.g. $^{-3}$) attach to an empty string in Typst
+    if not body.isascii():
+        body = _GREEK_NEXT_RE.sub(" ", body)
+        body = _LATIN_GREEK_RE.sub(" ", body)
     if body.startswith(("^", "_")):
         body = '""' + body
 
-    # Equation tags (\tag{2}) -> upright spaced tag via \text{(2)}
-    body = re.sub(r"\\tag\{([^{}]*)\}", r" quad \\text{(\1)}", body)
-    # Extensible arrows (\xrightarrow{f} -> stretch(arrow.r)^(f))
-    body = re.sub(r"\\xrightarrow(?:\[[^\]]*\])?\{([^{}]*)\}", r" stretch(arrow.r)^(\1) ", body)
-    body = re.sub(r"\\xleftarrow(?:\[[^\]]*\])?\{([^{}]*)\}", r" stretch(arrow.l)^(\1) ", body)
-    # Display-math explicit line breaks `\\` (not followed by a command letter) -> placeholder
-    body = re.sub(r"\\\\(?![A-Za-z])", " \x03 ", body)
+    if r"\tag{" in body:
+        body = _TAG_RE.sub(r" quad \\text{(\1)}", body)
+    if r"\xrightarrow" in body:
+        body = _XRIGHTARROW_RE.sub(r" stretch(arrow.r)^(\1) ", body)
+    if r"\xleftarrow" in body:
+        body = _XLEFTARROW_RE.sub(r" stretch(arrow.l)^(\1) ", body)
+    if r"\\" in body:
+        body = _MATH_LINEBREAK_RE.sub(" \x03 ", body)
 
     # LaTeX explicit spacing and delimiter sizing modifiers
     body = _LATEX_SPACES_RE.sub(" ", body)
@@ -551,12 +603,15 @@ def typstify_math(body: str) -> str | None:
     # Unicode rather than emitting markup the compiler rejects.
     # ``boldsymbol``/``bm`` are LaTeX's bold-for-anything (including symbols),
     # which Typst's ``bold`` also accepts, so they share the mapping.
-    body = _convert_font_styles(body)
+    try:
+        body = _convert_font_styles(body)
 
-    # Convert \frac{a}{b} -> frac(a, b) and \sqrt{a} -> sqrt(a) with balanced brace support
-    body = _convert_fractions(body)
-    body = _convert_sqrts(body)
-    body = _convert_binoms(body)
+        # Convert \frac{a}{b} -> frac(a, b) and \sqrt{a} -> sqrt(a) with balanced brace support
+        body = _convert_fractions(body)
+        body = _convert_sqrts(body)
+        body = _convert_binoms(body)
+    except _MathDepthExceeded:
+        return None
     # ``\#`` is an escaped hash and the command regex below only matches
     # letters, so it is rewritten here. Typst spells the glyph ``hash``.
     body = body.replace(r"\#", " hash ")
@@ -566,47 +621,33 @@ def typstify_math(body: str) -> str | None:
     # -> \hat cal(T), the font pass above rewrote it) must take the *whole* call.
     # The single-character form below would otherwise steal the call's first
     # letter: ``hat(c)al(T)`` — a silent mis-render.
-    _accent_names = "hat|tilde|vec|bar|overline|underline|dot|ddot"
-
     def _accent_call(match: re.Match[str]) -> str:
         return _accent_typst(match.group(1), match.group(2))
 
-    _accent_call_re = re.compile(
-        rf"\\({_accent_names})\s*((?:bb|frak|cal|bold|italic)\((?:[^()]|\([^()]*\))*\))"
-    )
-    # A bare accent whose operand is another LaTeX command takes that whole
-    # command as its argument: LaTeX's ``\hat\alpha`` accents alpha, so the
-    # command must survive *inside* the call (``hat(\alpha)``) and be
-    # substituted normally afterwards. Left alone it produced None.
-    _accent_over_cmd_re = re.compile(rf"\\({_accent_names})\s*(\\[a-zA-Z]+)")
+    if "\\" in body:
+        for _ in range(4):
+            previous = body
+            body = _ACCENT_CALL_RE.sub(_accent_call, body)
+            body = _ACCENT_OVER_CMD_RE.sub(_accent_call, body)
+            body = _ACCENT_CMD_RE.sub(_accent_call, body)
+            body = _ACCENT_BARE_CMD_RE.sub(_accent_call, body)
+            if body == previous:
+                break
 
-    def _accent_over_cmd(match: re.Match[str]) -> str:
-        return _accent_typst(match.group(1), match.group(2))
-
-    for _ in range(4):
-        previous = body
-        body = _accent_call_re.sub(_accent_call, body)
-        body = _accent_over_cmd_re.sub(_accent_over_cmd, body)
-        body = _ACCENT_CMD_RE.sub(_accent_call, body)
-        body = _ACCENT_BARE_CMD_RE.sub(_accent_call, body)
-        if body == previous:
-            break
-
-    # A ``\text{...}`` label that contains CJK is emitted already quoted, because
-    # the word-run quoter below would otherwise split it on its ASCII words. It
-    # must then be *hidden* from that quoter, which cannot tell an already-quoted
-    # label from bare source: ``\text{总 token 数}`` became
-    # ``#"总 #"token" 数"`` -- the inner quotes close the label early and Typst
-    # fails with ``unknown variable: token``, losing the whole document (measured
-    # on switch-transformers, a figure caption). Park the label behind a
-    # non-word sentinel and restore it once quoting is done.
     cjk_labels: list[str] = []
+
+    def _shield_label(text: str) -> str:
+        cjk_labels.append(text)
+        return f"\x01{len(cjk_labels) - 1}\x02"
 
     def _textlike(match: re.Match[str]) -> str:
         argument = match.group(1)
-        if any(ord(c) > 127 for c in argument):
-            cjk_labels.append(argument)
-            return f"\x01{len(cjk_labels) - 1}\x02"
+        if not argument:
+            return ""
+        if any(ord(c) > 127 for c in argument) or (
+            any(c.isalpha() for c in argument) and not _NESTED_LATEX_CMD_RE.search(argument)
+        ):
+            return _shield_label(argument)
         # A one-letter label never reached the word-run quoter (it demands two
         # letters), so ``\mathrm{d}x`` produced the bare identifier ``dx`` and
         # Typst failed with ``unknown variable: dx`` — the whole formula then
@@ -672,46 +713,30 @@ def typstify_math(body: str) -> str | None:
         return f'#"{word}"'
 
     quoted = _WORD_RUN_RE.sub(_quote, marked).replace("\0", "")
-    # Restore the CJK labels the quoter was shielded from. ``re.escape`` is not
-    # needed: the replacement is a literal string, and a backslash in a label
-    # would have to survive Typst's string syntax, which it does verbatim.
-    quoted = re.sub(
-        r"\x01(\d+)\x02",
-        lambda m: f'#"{cjk_labels[int(m.group(1))]}"',
-        quoted,
-    )
 
-    # ``\text{tokens per batch}`` is one upright label, but the word-run quoter
-    # above split it into ``#"tokens" #"per" #"batch"``. That renders the same
-    # in *display* math, but NOT in a script position: ``A_(#"i" #"j")``
-    # typesets ``A_i j`` with a space, while ``A_#"ij"`` typesets ``A_ij``.
-    # Re-join a run of adjacent quoted strings into one, keeping the whitespace
-    # that separated them.
+    # Restore shielded labels, escaping backslashes and double quotes so Typst
+    # string literals (``#"..."``) never terminate early or emit invalid escapes.
+    def _escape_typst_math_label(label: str) -> str:
+        escaped = label.replace("\\", "\\\\").replace('"', '\\"')
+        return f'#"{escaped}"'
+
+    if cjk_labels:
+        quoted = _SENTINEL_RESTORE_RE.sub(
+            lambda m: _escape_typst_math_label(cjk_labels[int(m.group(1))]),
+            quoted,
+        )
+
     def _rejoin_quoted(match: re.Match[str]) -> str:
-        # ``#"a" #"b" #"c"`` -> ``#"a b c"``: keep the leading ``#`` (a bare
-        # string is not a value in math mode, and ``_LABEL_GROUP_RE`` below
-        # deliberately refuses to match a bare ``"``), then turn each ``" #"``
-        # seam back into the space it stood for.
-        return match.group(1).replace('" #"', " ")
+        return _REJOIN_SEAM_RE.sub(" ", match.group(1))
 
-    res = re.sub(r'((?:#"[^"]*"\s*){2,})', _rejoin_quoted, quoted)
-    # Bare strings choke inside ``_{...}`` groups (``A_{#"g0"}`` renders
-    # literally); a pure-label group (strings + separators only, no math)
-    # collapses to one code string (``A_#"g0"``), which parses cleanly.
+    res = _REJOIN_QUOTED_RE.sub(_rejoin_quoted, quoted)
     res = _LABEL_GROUP_RE.sub(_collapse_label_group, res)
-    # Avoid #"foo"(...) being parsed as a Typst code function call
-    res = re.sub(r'(#"[^"]*")(?=\()', r"\1 ", res)
-    # A script operator with no operand fails the *whole* document: ``$a^$``
-    # compiles to ``error: expected expression``, and the publish path answers a
-    # compile failure by raising ``DocumentParseError`` -- so one dangling ``^``
-    # anywhere in the book loses every page. The model emits these when it
-    # re-encodes a flattened superscript as LaTeX (``x²`` -> ``x^``) or drops a
-    # brace. ``x^2``/``a^{}`` are fine; only ``^``/``_`` directly followed by
-    # another script operator or by end-of-body is broken. Attach an empty
-    # string, the same spelling the leading-script guard above uses, which Typst
-    # accepts in every position.
+    res = _QUOTED_BEFORE_PAREN_RE.sub(r"\1 ", res)
     res = _DANGLING_SCRIPT_RE.sub(r'\1""', res)
-    return res.replace("\x03", "\\")
+    final = res.replace("\x03", "\\")
+    if "#" in final and "#" in _STRIP_QUOTED_STR_RE.sub("", final):
+        return None
+    return final
 
 
 #: A subscript/superscript with nothing to attach to (see the call site).
@@ -976,8 +1001,10 @@ _LATEX_TO_UNICODE_FALLBACK: dict[str, str] = {
 }
 
 
-def _convert_fractions_to_slash(text: str) -> str:
+def _convert_fractions_to_slash(text: str, _depth: int = 0) -> str:
     """Convert LaTeX \\frac{num}{den} to (num)/(den) with balanced brace support."""
+    if _depth > _MAX_MATH_RECURSION or r"\frac" not in text:
+        return text
     out: list[str] = []
     i = 0
     while i < len(text):
@@ -993,8 +1020,8 @@ def _convert_fractions_to_slash(text: str) -> str:
                 den_res = _extract_braced_chunk(text, after_num)
                 if den_res is not None:
                     den_content, after_den = den_res
-                    rec_num = _convert_fractions_to_slash(num_content)
-                    rec_den = _convert_fractions_to_slash(den_content)
+                    rec_num = _convert_fractions_to_slash(num_content, _depth + 1)
+                    rec_den = _convert_fractions_to_slash(den_content, _depth + 1)
                     num_str = (
                         rec_num
                         if (
@@ -1017,6 +1044,7 @@ def _convert_fractions_to_slash(text: str) -> str:
     return "".join(out)
 
 
+@lru_cache(maxsize=2048)
 def clean_math_fallback_text(content: str) -> str:
     """Degrade an uncompilable LaTeX math span to clean readable Unicode text.
 

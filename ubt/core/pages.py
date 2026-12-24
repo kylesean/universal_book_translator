@@ -28,7 +28,7 @@ def parse_pages_spec(spec: str | None) -> set[int] | None:
             out.add(val)
         if len(out) > _MAX_PAGE_SPEC_COUNT:
             raise ValueError(f"Page specification exceeds {_MAX_PAGE_SPEC_COUNT} pages cap")
-    return out
+    return out or None
 
 
 __all__ = ["parse_pages_spec"]

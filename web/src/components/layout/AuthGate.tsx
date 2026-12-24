@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { KeyRound, Loader2, ShieldAlert } from 'lucide-react'
-import { checkHealth, getStoredApiKey, signIn } from '@/api/client'
+import { checkHealth, getStoredApiKey, signIn, subscribeAuthExpired } from '@/api/client'
+import { useUiStore } from '@/store/uiStore'
 import { useI18n } from '@/i18n/useI18n'
 import { Button } from '@/components/ui/button'
 
@@ -27,39 +28,55 @@ export function AuthGate({ children }: AuthGateProps) {
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
 
-  const verify = useCallback(async () => {
+  const verify = useCallback(async (signal?: AbortSignal) => {
     try {
       await checkHealth()
     } catch {
       // A failed health probe is not an auth answer; the panels' own error
       // states handle an unreachable server, so do not block the console.
-      setState('signed-in')
+      if (!signal?.aborted) setState('signed-in')
       return
     }
     // Health is exempt from the gate, so it proves reachability but not the
     // key. Probe a gated route: the session cookie (when set) makes it pass
     // even without a stored key.
-    const stored = getStoredApiKey()
-    const res = await fetch('/api/jobs', {
-      credentials: 'same-origin',
-      headers: stored ? { Authorization: `Bearer ${stored}` } : undefined,
-    })
-    if (res.ok) {
+    try {
+      const stored = getStoredApiKey()
+      const res = await fetch('/api/jobs', {
+        credentials: 'same-origin',
+        headers: stored ? { Authorization: `Bearer ${stored}` } : undefined,
+        signal,
+      })
+      if (signal?.aborted) return
+      if (res.ok) {
+        setState('signed-in')
+        return
+      }
+      if (res.status === 401) {
+        useUiStore.getState().setApiToken('')
+        setState('signed-out')
+        return
+      }
       setState('signed-in')
-      return
+    } catch {
+      if (!signal?.aborted) setState('signed-in')
     }
-    if (res.status === 401) {
-      setState('signed-out')
-      return
-    }
-    setState('signed-in')
   }, [])
 
   useEffect(() => {
+    const controller = new AbortController()
     // Mount-time probe: every setState inside `verify` runs after its `await`,
     // so there is no synchronous cascade for the rule to be about.
     // oxlint-disable-next-line react/set-state-in-effect
-    void verify()
+    void verify(controller.signal)
+    const unsub = subscribeAuthExpired(() => {
+      setFailed(false)
+      setState('signed-out')
+    })
+    return () => {
+      controller.abort()
+      unsub()
+    }
   }, [verify])
 
   const submit = async (event: React.FormEvent) => {

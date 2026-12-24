@@ -48,7 +48,7 @@ atexit.register(_close_cached_engines)
 
 
 def _engine(settings: Settings | None = None) -> tuple[TranslationEngine, Settings]:
-    """Return a cached TranslationEngine keyed by resolved DB path, plus fresh Settings."""
+    """Return a cached TranslationEngine keyed by resolved DB path, refreshed with latest Settings."""
     cfg = settings or Settings()
     key = str(cfg.db_path.expanduser().resolve())
     with _ENGINE_CACHE_LOCK:
@@ -56,18 +56,22 @@ def _engine(settings: Settings | None = None) -> tuple[TranslationEngine, Settin
         if eng is None:
             eng = TranslationEngine(cfg)
             _ENGINE_CACHE[key] = eng
+        else:
+            eng._settings = cfg  # keep mutable runtime env overrides fresh
         return eng, cfg
 
 
 def _validate_source_path(source_path: str, settings: Settings) -> Path:
     resolved = Path(source_path).expanduser().resolve()
-    if not resolved.is_file():
-        raise ToolError(f"Source file does not exist: {resolved}")
     allowed = settings.parsed_allowed_dirs()
     if not allowed:
-        allowed = [settings.data_dir.resolve(), Path.cwd().resolve()]
+        allowed = [settings.data_dir.resolve()]
     if not any(resolved.is_relative_to(root) for root in allowed):
-        raise ToolError(f"Source path {resolved} is outside allowed directories")
+        raise ToolError(
+            "Source path is outside allowed directories (configure UBT_ALLOWED_DIRS or place under UBT_DATA_DIR)"
+        )
+    if not resolved.is_file():
+        raise ToolError(f"Source file does not exist: {Path(source_path).name}")
     return resolved
 
 
@@ -119,7 +123,7 @@ def ubt_claim_work(
             job_id,
             worker_id=worker_id,
             limit=max(1, min(limit, 8)),
-            lease_seconds=lease_seconds,
+            lease_seconds=max(30, min(lease_seconds, 3600)),
         )
         return {"job_id": job_id, "packages": [p.model_dump(mode="json") for p in pkgs]}
     except Exception as exc:
@@ -178,10 +182,11 @@ async def ubt_run_llm_job(
     """Run the built-in concurrent LLM worker over all pending WorkUnits of ``job_id``."""
     eng, _ = _engine()
     try:
-        job = eng.store.get_job(job_id)
+        job = await eng.store.run(eng.store.get_job, job_id)
         if job is None:
             raise ToolError(f"Job not found: {job_id}")
-        client, prov_conc = eng.resolve_llm_client(
+        client, prov_conc = await eng.store.run(
+            eng.resolve_llm_client,
             target_lang=job.target_lang,
             dry_run=dry_run,
             provider_name=provider,
@@ -224,6 +229,8 @@ def ubt_list_jobs(limit: int = 50) -> dict[str, Any]:
 def ubt_list_issues(job_id: str) -> dict[str, Any]:
     """List all failed hard-invariant gate findings for ``job_id``."""
     eng, _ = _engine()
+    if eng.store.get_job(job_id) is None:
+        raise ToolError(f"Job not found: {job_id}")
     findings = eng.store.list_gate_results(job_id, only_failed=True)
     return {"job_id": job_id, "issues": [f.model_dump(mode="json") for f in findings]}
 

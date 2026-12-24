@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookA,
   Check,
@@ -36,8 +36,28 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/useToast'
-import { RichText } from '@/components/content/RichText'
 import { api, triggerBrowserDownload, type GlossaryTerm } from '@/api/client'
+
+const LazyRichText = React.lazy(() =>
+  import('@/components/content/RichText').then((m) => ({ default: m.RichText }))
+)
+
+const RICH_MARKUP_RE = /[$`*_#[\]|]/
+
+function FastPassage({ text, source }: { text: string; source: boolean }) {
+  if (!RICH_MARKUP_RE.test(text)) {
+    return <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground/90">{text}</p>
+  }
+  return (
+    <React.Suspense
+      fallback={
+        <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground/90">{text}</p>
+      }
+    >
+      <LazyRichText text={text} source={source} density="compact" />
+    </React.Suspense>
+  )
+}
 import {
   useBulkEvictTm,
   useDeleteGlossary,
@@ -65,7 +85,7 @@ function TmPassage({ text, source }: { text: string; source: boolean }) {
   return (
     <div className="group/passage relative w-full text-left">
       <div className="line-clamp-4 pr-7">
-        <RichText text={text} source={source} density="compact" />
+        <FastPassage text={text} source={source} />
       </div>
       <button
         type="button"
@@ -88,6 +108,7 @@ export function LanguageAssetsView() {
 
   const [glossarySearch, setGlossarySearch] = useState('')
   const [tmSearch, setTmSearch] = useState('')
+  const [debouncedTmSearch, setDebouncedTmSearch] = useState('')
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingTerm, setEditingTerm] = useState<GlossaryTerm | null>(null)
   const [termScope, setTermScope] = useState('global')
@@ -98,8 +119,13 @@ export function LanguageAssetsView() {
   const [confirmDeleteTmId, setConfirmDeleteTmId] = useState<number | null>(null)
   const [confirmBulkEvict, setConfirmBulkEvict] = useState(false)
 
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedTmSearch(tmSearch), 250)
+    return () => window.clearTimeout(timer)
+  }, [tmSearch])
+
   const { data: terms = [], isLoading: glossaryLoading } = useGlossaries()
-  const { data: tmEntries = [], isLoading: tmLoading } = useTmEntries(tmSearch)
+  const { data: tmEntries = [], isLoading: tmLoading } = useTmEntries(debouncedTmSearch)
 
   const upsertMutation = useUpsertGlossary()
   const deleteTermMutation = useDeleteGlossary()

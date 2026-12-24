@@ -65,7 +65,7 @@ def _font_args(target_lang: str | None) -> list[str]:
     if directory is None:
         return []
     args = ["--font-path", str(directory)]
-    if can_isolate(target_lang):
+    if can_isolate(target_lang, directory=directory):
         args.append("--ignore-system-fonts")
     return args
 
@@ -99,9 +99,9 @@ def typst_compile(
     # only a language whose script the set actually covers is sealed off; the
     # rest keep system fonts and the report says ``bundled: false``.
     font_args = _font_args(target_lang)
-    resolved_root = (
-        str(Path(root_dir).resolve()) if root_dir else str(Path(typ_path).resolve().parent)
-    )
+    resolved_typ = str(Path(typ_path).resolve())
+    resolved_pdf = str(Path(pdf_path).resolve())
+    resolved_root = str(Path(root_dir).resolve()) if root_dir else str(Path(resolved_typ).parent)
     try:
         proc = subprocess.run(
             [
@@ -112,8 +112,8 @@ def typst_compile(
                 "--creation-timestamp",
                 str(REPRODUCIBLE_TIMESTAMP),
                 *font_args,
-                typ_path,
-                pdf_path,
+                resolved_typ,
+                resolved_pdf,
             ],
             capture_output=True,
             text=True,

@@ -116,7 +116,8 @@ export function MissionControl() {
     fixed: number
     remaining: number
   } | null>(null)
-  const seenRepairFinishSeqRef = useRef<number>(0)
+  const seenRepairFinishSeqByJobRef = useRef<Record<string, number>>({})
+  const lastEventSeqByJobRef = useRef<Record<string, number>>({})
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
   const [layout, setLayout] = useState<LayoutVariant>('single')
   const [allowIssuesByJob, setAllowIssuesByJob] = useState<Record<string, boolean>>({})
@@ -133,58 +134,100 @@ export function MissionControl() {
   const activeRepairResult =
     lastRepairResult && lastRepairResult.jobId === activeJobId ? lastRepairResult : null
 
+  // Re-open SSE only when switching jobs or transitioning into `running` after an earlier stream closed.
   useEffect(() => {
     if (!activeJobId) return
-    return subscribeJobEvents(activeJobId, (frame) => {
-      setEventLog((prev) => {
-        const base = prev.jobId === activeJobId ? prev.items : []
-        if (base.some((e) => e.seq === frame.seq)) return prev
-        return { jobId: activeJobId, items: [...base.slice(-199), frame] }
-      })
-      if (frame.kind === 'repair_progress') {
-        setRepairProgress({
-          jobId: activeJobId,
-          current: Number(frame.payload.current ?? 0),
-          total: Number(frame.payload.total ?? 0),
-          fixed: Number(frame.payload.fixed ?? 0),
-          blockId: String(frame.payload.block_id ?? ''),
-        })
+    const afterSeq = lastEventSeqByJobRef.current[activeJobId] ?? 0
+    const openedAt = Date.now()
+    let invalidateTimer: number | null = null
+    let needsJobsInvalidation = false
+    let errorNotified = false
+
+    const scheduleInvalidate = (includeJobs: boolean) => {
+      if (includeJobs) needsJobsInvalidation = true
+      if (invalidateTimer !== null) return
+      invalidateTimer = window.setTimeout(() => {
+        invalidateTimer = null
         void qc.invalidateQueries({ queryKey: queryKeys.job(activeJobId) })
         void qc.invalidateQueries({ queryKey: queryKeys.issues(activeJobId) })
-      } else if (frame.kind === 'repair_finished') {
-        const attempted = Number(frame.payload.attempted ?? 0)
-        const fixed = Number(frame.payload.fixed ?? 0)
-        const remaining = Number(frame.payload.remaining ?? 0)
-        setRepairProgress(null)
-        setLastRepairResult({ jobId: activeJobId, attempted, fixed, remaining })
-        void qc.invalidateQueries({ queryKey: queryKeys.job(activeJobId) })
-        void qc.invalidateQueries({ queryKey: queryKeys.issues(activeJobId) })
-        void qc.invalidateQueries({ queryKey: queryKeys.jobs })
-        if (frame.seq > seenRepairFinishSeqRef.current) {
-          seenRepairFinishSeqRef.current = frame.seq
-          if (remaining === 0) {
-            toast.push(
-              isZh
-                ? `自动重译完成：全部 ${attempted} 个告警块已通过门禁！`
-                : `Auto-repair complete: all ${attempted} block(s) passed!`,
-              'success'
-            )
-          } else {
-            toast.push(
-              isZh
-                ? `自动重译已完成：已修复 ${fixed} 块，仍有 ${remaining} 块未能自动通过，建议前往审校工作台微调或强制导出`
-                : `Auto-repair finished: fixed ${fixed}, ${remaining} still need manual review`,
-              'info'
-            )
-          }
+        if (needsJobsInvalidation) {
+          needsJobsInvalidation = false
+          void qc.invalidateQueries({ queryKey: queryKeys.jobs })
         }
-      } else if (frame.kind === 'job_status' || frame.kind === 'work_completed') {
-        void qc.invalidateQueries({ queryKey: queryKeys.job(activeJobId) })
-        void qc.invalidateQueries({ queryKey: queryKeys.issues(activeJobId) })
-        void qc.invalidateQueries({ queryKey: queryKeys.jobs })
-      }
-    })
-  }, [activeJobId, jobStatus, isZh, qc, toast])
+      }, 250)
+    }
+
+    const unsubscribe = subscribeJobEvents(
+      activeJobId,
+      (frame) => {
+        errorNotified = false
+        lastEventSeqByJobRef.current[activeJobId] = Math.max(
+          lastEventSeqByJobRef.current[activeJobId] ?? 0,
+          frame.seq
+        )
+        setEventLog((prev) => {
+          const base = prev.jobId === activeJobId ? prev.items : []
+          if (base.some((e) => e.seq === frame.seq)) return prev
+          return { jobId: activeJobId, items: [...base.slice(-199), frame] }
+        })
+        if (frame.kind === 'repair_progress') {
+          setRepairProgress({
+            jobId: activeJobId,
+            current: Number(frame.payload.current ?? 0),
+            total: Number(frame.payload.total ?? 0),
+            fixed: Number(frame.payload.fixed ?? 0),
+            blockId: String(frame.payload.block_id ?? ''),
+          })
+          scheduleInvalidate(false)
+        } else if (frame.kind === 'repair_finished') {
+          const attempted = Number(frame.payload.attempted ?? 0)
+          const fixed = Number(frame.payload.fixed ?? 0)
+          const remaining = Number(frame.payload.remaining ?? 0)
+          setRepairProgress(null)
+          setLastRepairResult({ jobId: activeJobId, attempted, fixed, remaining })
+          scheduleInvalidate(true)
+          const prevSeen = seenRepairFinishSeqByJobRef.current[activeJobId] ?? 0
+          const isHistoricalReplay = afterSeq === 0 && Date.now() - openedAt < 1000
+          if (frame.seq > prevSeen) {
+            seenRepairFinishSeqByJobRef.current[activeJobId] = frame.seq
+            if (!isHistoricalReplay) {
+              if (remaining === 0) {
+                toast.push(
+                  isZh
+                    ? `自动重译完成：全部 ${attempted} 个告警块已通过门禁！`
+                    : `Auto-repair complete: all ${attempted} block(s) passed!`,
+                  'success'
+                )
+              } else {
+                toast.push(
+                  isZh
+                    ? `自动重译已完成：已修复 ${fixed} 块，仍有 ${remaining} 块未能自动通过，建议前往审校工作台微调或强制导出`
+                    : `Auto-repair finished: fixed ${fixed}, ${remaining} still need manual review`,
+                  'info'
+                )
+              }
+            }
+          }
+        } else if (frame.kind === 'job_status' || frame.kind === 'work_completed') {
+          scheduleInvalidate(true)
+        }
+      },
+      () => {
+        if (!errorNotified && isRunning) {
+          errorNotified = true
+          toast.push(
+            isZh ? '实时事件流连接中断，正在自动重连…' : 'Live event stream interrupted; reconnecting…',
+            'info'
+          )
+        }
+      },
+      afterSeq
+    )
+    return () => {
+      if (invalidateTimer !== null) window.clearTimeout(invalidateTimer)
+      unsubscribe()
+    }
+  }, [activeJobId, isRunning, isZh, qc, toast])
 
   const events = useMemo(
     () => (eventLog.jobId === activeJobId ? eventLog.items : []),

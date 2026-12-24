@@ -13,7 +13,11 @@ if TYPE_CHECKING:
 
 _TYPST_SPECIAL_RE = re.compile(r'([\\#*_$@<>`\[\]="\/])')
 _SAFE_LANG_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$")
+_DISPLAY_MATH_RE = re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", re.DOTALL)
 _INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$")
+_CURRENCY_TOKEN_RE = re.compile(
+    r"(?<!\\)\$\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:million|billion|trillion|thousand|[kKmMbB%]))?(?![A-Za-z_\\^=+\-*/])"
+)
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _MD_BOLD_RE = re.compile(r"\*\*([^\n*](?:[^\n]*?[^\n*])?)\*\*")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^\n*\s](?:[^\n*]*?[^\n*\s])?)\*(?!\*)")
@@ -21,7 +25,13 @@ _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^\n*\s](?:[^\n*]*?[^\n*\s])?)\*(?!\*)")
 _LANG_MAP: dict[str, str] = {
     "zh": ', lang: "zh", region: "CN"',
     "zh-cn": ', lang: "zh", region: "CN"',
+    "zh-hans": ', lang: "zh", region: "CN"',
     "zh-tw": ', lang: "zh", region: "TW"',
+    "zh-hant": ', lang: "zh", region: "TW"',
+    "zh-hant-tw": ', lang: "zh", region: "TW"',
+    "zh-hk": ', lang: "zh", region: "HK"',
+    "zh-hant-hk": ', lang: "zh", region: "HK"',
+    "zh-mo": ', lang: "zh", region: "MO"',
     "ja": ', lang: "ja"',
     "ko": ', lang: "ko"',
     "en": ', lang: "en"',
@@ -30,6 +40,9 @@ _LANG_MAP: dict[str, str] = {
     "es": ', lang: "es"',
     "ru": ', lang: "ru"',
     "ar": ', lang: "ar"',
+    "he": ', lang: "he"',
+    "th": ', lang: "th"',
+    "hi": ', lang: "hi"',
 }
 
 
@@ -56,14 +69,49 @@ def typst_lang_arguments(target_lang: str) -> str:
     return f', lang: "{safe}"'
 
 
-def extract_inline_math_candidates(text: str) -> list[str]:
-    """Return transpiled Typst math bodies for every inline ``$...$`` span in ``text``."""
-    code_spans = [(m.start(), m.end()) for m in _INLINE_CODE_RE.finditer(text)]
-    candidates: list[str] = []
-    for m in _INLINE_MATH_RE.finditer(text):
-        if any(s <= m.start() < e for s, e in code_spans):
+def _tokenize_prose(text: str) -> list[tuple[int, int, str, str]]:
+    """Tokenize inline code, display ``$$...$$``, and non-currency inline ``$...$`` spans."""
+    tokens: list[tuple[int, int, str, str]] = []
+    reserved: list[tuple[int, int]] = []
+
+    def _overlaps(start: int, end: int) -> bool:
+        return any(not (end <= s or start >= e) for s, e in reserved)
+
+    for m in _INLINE_CODE_RE.finditer(text):
+        tokens.append((m.start(), m.end(), "code", m.group(1)))
+        reserved.append((m.start(), m.end()))
+
+    for m in _DISPLAY_MATH_RE.finditer(text):
+        if _overlaps(m.start(), m.end()):
             continue
-        transpiled = typstify_math(m.group(1).strip())
+        tokens.append((m.start(), m.end(), "display_math", m.group(1)))
+        reserved.append((m.start(), m.end()))
+
+    currency_spans: list[tuple[int, int]] = [
+        (m.start(), m.end())
+        for m in _CURRENCY_TOKEN_RE.finditer(text)
+        if not _overlaps(m.start(), m.end())
+    ]
+
+    for m in _INLINE_MATH_RE.finditer(text):
+        if _overlaps(m.start(), m.end()):
+            continue
+        if any(s == m.start() or s == m.end() - 1 for s, _ in currency_spans):
+            continue
+        tokens.append((m.start(), m.end(), "math", m.group(1)))
+        reserved.append((m.start(), m.end()))
+
+    tokens.sort(key=lambda t: t[0])
+    return tokens
+
+
+def extract_inline_math_candidates(text: str) -> list[str]:
+    """Return transpiled Typst math bodies for every math span in ``text``."""
+    candidates: list[str] = []
+    for _start, _end, kind, body in _tokenize_prose(text):
+        if kind not in {"math", "display_math"}:
+            continue
+        transpiled = typstify_math(body.strip())
         if transpiled:
             candidates.append(transpiled)
     return candidates
@@ -98,15 +146,8 @@ def _render_italic_segment(text: str) -> str:
 
 
 def render_typst_prose(text: str, *, math_probe: TypstMathProbe | None = None) -> str:
-    """Render prose containing inline ``$...$`` math, `` `...` `` code, and Markdown emphasis."""
-    tokens: list[tuple[int, int, str, str]] = []
-    for m in _INLINE_CODE_RE.finditer(text):
-        tokens.append((m.start(), m.end(), "code", m.group(1)))
-    for m in _INLINE_MATH_RE.finditer(text):
-        if any(s <= m.start() < e for s, e, _, _ in tokens):
-            continue
-        tokens.append((m.start(), m.end(), "math", m.group(1)))
-    tokens.sort(key=lambda t: t[0])
+    """Render prose containing inline/display math, `` `...` `` code, and Markdown emphasis."""
+    tokens = _tokenize_prose(text)
 
     out: list[str] = []
     pos = 0
@@ -121,18 +162,22 @@ def render_typst_prose(text: str, *, math_probe: TypstMathProbe | None = None) -
             ok = bool(transpiled) and (
                 math_probe.check(transpiled) if (math_probe is not None and transpiled) else True
             )
-            out.append(
-                f"${transpiled}$"
-                if (ok and transpiled)
-                else escape_typst(clean_math_fallback_text(body))
-            )
+            if ok and transpiled:
+                out.append(f"$ {transpiled} $" if kind == "display_math" else f"${transpiled}$")
+            else:
+                out.append(escape_typst(clean_math_fallback_text(body)))
         pos = end
     if pos < len(text):
         out.append(_render_plain_markdown_segment(text[pos:]))
     return "".join(out)
 
 
-def render_typst_table(markdown_table: str, *, math_probe: TypstMathProbe | None = None) -> str:
+def render_typst_table(
+    markdown_table: str,
+    *,
+    math_probe: TypstMathProbe | None = None,
+    font_expr: str = "ubt_sans_font",
+) -> str:
     """Render a GFM pipe table into a publication-grade Booktabs (three-line) Typst ``#table``."""
     headers, rows = parse_gfm_table(markdown_table)
     all_rows = ([headers] if headers else []) + list(rows)
@@ -153,9 +198,11 @@ def render_typst_table(markdown_table: str, *, math_probe: TypstMathProbe | None
     cells_markup: list[str] = ['  table.hline(stroke: 1.05pt + rgb("#1f2937")),']
     if headers:
         padded = list(headers) + [""] * (cols - len(headers))
-        header_cells = ", ".join(
-            f"[*{render_typst_prose(c, math_probe=math_probe)}*]" for c in padded
-        )
+        rendered_headers: list[str] = []
+        for c in padded:
+            cell_rendered = render_typst_prose(c, math_probe=math_probe).strip()
+            rendered_headers.append(f"[*{cell_rendered}*]" if cell_rendered else "[]")
+        header_cells = ", ".join(rendered_headers)
         cells_markup.append(f"  table.header({header_cells}),")
         cells_markup.append('  table.hline(stroke: 0.55pt + rgb("#64748b")),')
     for row in rows:
@@ -172,9 +219,9 @@ def render_typst_table(markdown_table: str, *, math_probe: TypstMathProbe | None
     inset_spec = "(x: 4pt, y: 4pt)" if cols >= 7 else "(x: 6pt, y: 5pt)"
     return (
         "#block(breakable: true, above: 1.05em, below: 1.05em, width: 100%)[\n"
-        f'  #set text(font: ("Noto Sans", "Liberation Sans", "Noto Sans CJK SC", "Source Han Sans SC"), size: {font_pt}pt, fill: rgb("#1f2937"))\n'
+        f'  #set text(font: {font_expr}, size: {font_pt}pt, fill: rgb("#1f2937"))\n'
         "  #set par(leading: 0.65em, justify: false)\n"
-        f"  #table(\n"
+        "  #table(\n"
         f"    columns: ({col_spec}),\n"
         f"    inset: {inset_spec},\n"
         "    stroke: none,\n"

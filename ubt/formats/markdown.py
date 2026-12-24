@@ -67,6 +67,8 @@ class MarkdownCodec:
 
         def _add(payload: object, *, translatable: bool = True) -> None:
             nonlocal order
+            if current_section_id == "sec_0000" and not sections:
+                sections.append(Section(section_id="sec_0000", title=title, level=1, order=0))
             blocks.append(
                 Block(
                     block_id=f"b{order:05d}",
@@ -208,6 +210,7 @@ class MarkdownCodec:
                     or _HEADING_RE.match(cur_s)
                     or _FENCE_RE.match(cur_s)
                     or cur_s.startswith("$$")
+                    or _IMG_RE.match(cur_s)
                     or _LIST_UL_RE.match(cur)
                     or _LIST_OL_RE.match(cur)
                     or _QUOTE_RE.match(cur)
@@ -315,8 +318,12 @@ def _try_ingest_local_image(
     if not candidate.is_file():
         return None
     try:
+        from ubt.ir.blobs import MAX_BLOB_BYTES
+
+        if candidate.stat().st_size > MAX_BLOB_BYTES:
+            return None
         return blob_store.put_bytes(candidate.read_bytes(), ext=candidate.suffix, alt=alt)
-    except ValueError:
+    except (OSError, ValueError):
         return None
 
 

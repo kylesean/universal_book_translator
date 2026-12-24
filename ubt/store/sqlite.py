@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
+import os
 import secrets
 import sqlite3
 import threading
 from collections import OrderedDict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -47,6 +49,8 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 10000;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -16384;
 
 CREATE TABLE IF NOT EXISTS schema_meta (
     key TEXT PRIMARY KEY,
@@ -118,6 +122,7 @@ CREATE TABLE IF NOT EXISTS gate_results (
     evidence_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_gate_results_job_block ON gate_results(job_id, block_id);
+CREATE INDEX IF NOT EXISTS idx_gate_results_job_passed ON gate_results(job_id, passed);
 
 CREATE TABLE IF NOT EXISTS glossary_terms (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -139,6 +144,7 @@ CREATE TABLE IF NOT EXISTS tm_entries (
     updated_at TEXT NOT NULL,
     UNIQUE(source_lang, target_lang, source_hash)
 );
+CREATE INDEX IF NOT EXISTS idx_tm_target_updated ON tm_entries(target_lang, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS events (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -202,6 +208,13 @@ class SqliteJobStore:
         self._doc_cache: OrderedDict[str, tuple[Document, dict[str, Block]]] = OrderedDict()
         self._event_listeners: list[Callable[[str], None]] = []
         self._vec_enabled = False
+        if str(self._db_path) != ":memory:":
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                fd = os.open(str(self._db_path), os.O_CREAT | os.O_RDWR, 0o600)
+                os.close(fd)
+            except OSError:  # non-POSIX or read-only mount may reject open mode
+                logger.debug("Could not pre-create %s with 0o600", self._db_path)
         self._conn = sqlite3.connect(
             str(self._db_path),
             check_same_thread=False,
@@ -216,10 +229,28 @@ class SqliteJobStore:
             )
             self._init_vec_extension_unlocked()
         if str(self._db_path) != ":memory:":
-            try:
-                self._db_path.chmod(0o600)
-            except OSError:  # non-POSIX or read-only mount may reject chmod
-                logger.debug("Could not restrict permissions on %s", self._db_path)
+            for candidate in (
+                self._db_path,
+                self._db_path.with_name(f"{self._db_path.name}-wal"),
+                self._db_path.with_name(f"{self._db_path.name}-shm"),
+            ):
+                if candidate.exists():
+                    try:
+                        candidate.chmod(0o600)
+                    except OSError:  # non-POSIX or read-only mount may reject chmod
+                        logger.debug("Could not restrict permissions on %s", candidate)
+
+    @contextlib.contextmanager
+    def _tx(self, *, immediate: bool = True) -> Iterator[None]:
+        """Run an explicit SQLite transaction (required under ``isolation_level=None``)."""
+        self._conn.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+        try:
+            yield
+            self._conn.execute("COMMIT")
+        except BaseException:
+            if self._conn.in_transaction:
+                self._conn.execute("ROLLBACK")
+            raise
 
     def _init_vec_extension_unlocked(self) -> None:
         try:
@@ -235,6 +266,16 @@ class SqliteJobStore:
                 f"tm_id INTEGER PRIMARY KEY, embedding float[{TM_VEC_DIM}] distance_metric=cosine)"
             )
             self._vec_enabled = True
+            # Prune orphaned tm_vec rows whose tm_entries rows were deleted while vec was disabled
+            orphans = self._conn.execute(
+                """
+                SELECT v.tm_id FROM tm_vec v
+                LEFT JOIN tm_entries e ON e.id = v.tm_id
+                WHERE e.id IS NULL
+                """
+            ).fetchall()
+            for r in orphans:
+                self._conn.execute("DELETE FROM tm_vec WHERE tm_id = ?", (int(r["tm_id"]),))
             # Backfill any pre-existing TM entries that predate tm_vec creation
             missing = self._conn.execute(
                 """
@@ -419,7 +460,7 @@ class SqliteJobStore:
         self._notify_event_listeners(job_id)
 
     def delete_job(self, job_id: str) -> bool:
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             self._doc_cache.pop(job_id, None)
             self._conn.execute("DELETE FROM glossary_terms WHERE scope = ?", (job_id,))
             cur = self._conn.execute("DELETE FROM jobs WHERE job_id = ?", (job_id,))
@@ -525,6 +566,164 @@ class SqliteJobStore:
         assert blk is not None
         return blk
 
+    def edit_block_atomic(
+        self,
+        job_id: str,
+        block_id: str,
+        translated_text: str,
+        *,
+        status: BlockState,
+        gate_results: Sequence[GateResultRecord],
+        tm_pair: tuple[str, str, str] | None = None,
+        expected_revision: int | None = None,
+    ) -> BlockRecord | None:
+        """Atomically update a block, its gate results, and optional TM entry.
+
+        When ``expected_revision`` is provided, performs an optimistic-concurrency
+        check and returns ``None`` if the block was modified concurrently.
+        """
+        now = _utc_now()
+        with self._lock, self._tx():
+            if expected_revision is not None:
+                cur = self._conn.execute(
+                    """
+                    UPDATE blocks
+                    SET translated_text = ?, status = ?, revision = revision + 1, updated_at = ?
+                    WHERE job_id = ? AND block_id = ? AND revision = ?
+                    """,
+                    (translated_text, status, now, job_id, block_id, expected_revision),
+                )
+                if cur.rowcount == 0:
+                    exists = self._conn.execute(
+                        "SELECT 1 FROM blocks WHERE job_id = ? AND block_id = ?",
+                        (job_id, block_id),
+                    ).fetchone()
+                    if exists is None:
+                        raise KeyError(f"Block {block_id!r} not found in job {job_id!r}")
+                    return None
+            else:
+                cur = self._conn.execute(
+                    """
+                    UPDATE blocks
+                    SET translated_text = ?, status = ?, revision = revision + 1, updated_at = ?
+                    WHERE job_id = ? AND block_id = ?
+                    """,
+                    (translated_text, status, now, job_id, block_id),
+                )
+                if cur.rowcount == 0:
+                    raise KeyError(f"Block {block_id!r} not found in job {job_id!r}")
+
+            row = self._conn.execute(
+                "SELECT * FROM blocks WHERE job_id = ? AND block_id = ?",
+                (job_id, block_id),
+            ).fetchone()
+            assert row is not None
+            updated_blk = _row_to_block(row)
+
+            self._conn.execute(
+                "DELETE FROM gate_results WHERE job_id = ? AND block_id = ?",
+                (job_id, block_id),
+            )
+            for rec in gate_results:
+                self._conn.execute(
+                    """
+                    INSERT INTO gate_results(
+                        job_id, block_id, revision, gate, severity, passed, message, evidence_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        job_id,
+                        block_id,
+                        updated_blk.revision,
+                        rec.gate,
+                        rec.severity,
+                        1 if rec.passed else 0,
+                        rec.message,
+                        json.dumps(rec.evidence, ensure_ascii=False),
+                    ),
+                )
+
+            if tm_pair is not None:
+                src_lang, trg_lang, src_text = tm_pair
+                sh = _text_hash(src_text)
+                self._conn.execute(
+                    """
+                    INSERT INTO tm_entries(source_lang, target_lang, source_hash, source_text, target_text, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_lang, target_lang, source_hash) DO UPDATE SET
+                        target_text = excluded.target_text,
+                        updated_at = excluded.updated_at
+                    """,
+                    (src_lang, trg_lang, sh, src_text.strip(), translated_text.strip(), now),
+                )
+                tm_row = self._conn.execute(
+                    "SELECT id FROM tm_entries WHERE source_lang = ? AND target_lang = ? AND source_hash = ?",
+                    (src_lang, trg_lang, sh),
+                ).fetchone()
+                if tm_row is not None:
+                    self._upsert_tm_vec_unlocked(int(tm_row["id"]), src_text)
+
+            self._conn.execute("UPDATE jobs SET updated_at = ? WHERE job_id = ?", (now, job_id))
+            self._append_event_unlocked(
+                job_id, "block_updated", {"block_id": block_id, "status": status}
+            )
+        self._notify_event_listeners(job_id)
+        return updated_blk
+
+    def reverify_block_atomic(
+        self,
+        job_id: str,
+        block_id: str,
+        *,
+        status: BlockState,
+        revision: int,
+        gate_results: Sequence[GateResultRecord],
+    ) -> None:
+        """Update a block's status and gate findings without bumping ``revision``."""
+        self.reverify_blocks_batch(job_id, [(block_id, status, revision, gate_results)])
+
+    def reverify_blocks_batch(
+        self,
+        job_id: str,
+        updates: Sequence[tuple[str, BlockState | None, int, Sequence[GateResultRecord]]],
+    ) -> None:
+        """Atomically persist reverified statuses and gate findings for many blocks in one tx."""
+        if not updates:
+            return
+        now = _utc_now()
+        with self._lock, self._tx():
+            for block_id, status, revision, gate_results in updates:
+                if status is not None:
+                    self._conn.execute(
+                        "UPDATE blocks SET status = ?, updated_at = ? WHERE job_id = ? AND block_id = ? AND status != ?",
+                        (status, now, job_id, block_id, status),
+                    )
+                self._conn.execute(
+                    "DELETE FROM gate_results WHERE job_id = ? AND block_id = ?",
+                    (job_id, block_id),
+                )
+                if gate_results:
+                    self._conn.executemany(
+                        """
+                        INSERT INTO gate_results(
+                            job_id, block_id, revision, gate, severity, passed, message, evidence_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        [
+                            (
+                                job_id,
+                                block_id,
+                                revision,
+                                rec.gate,
+                                rec.severity,
+                                1 if rec.passed else 0,
+                                rec.message,
+                                json.dumps(rec.evidence, ensure_ascii=False),
+                            )
+                            for rec in gate_results
+                        ],
+                    )
+
     def prefill_block_translations_atomic(
         self,
         job_id: str,
@@ -628,6 +827,16 @@ class SqliteJobStore:
         with self._lock:
             self._conn.execute("BEGIN IMMEDIATE")
             try:
+                job_row = self._conn.execute(
+                    "SELECT status FROM jobs WHERE job_id = ?", (job_id,)
+                ).fetchone()
+                if job_row is None or str(job_row["status"]) in {
+                    "cancelled",
+                    "failed",
+                    "completed",
+                }:
+                    self._conn.execute("COMMIT")
+                    return []
                 rows = self._conn.execute(
                     """
                     SELECT * FROM work_units
@@ -1034,6 +1243,110 @@ class SqliteJobStore:
             cur = self._conn.execute("DELETE FROM glossary_terms WHERE id = ?", (term_id,))
             return cur.rowcount > 0
 
+    def upsert_glossary_terms_batch(
+        self,
+        scope: str,
+        terms: Sequence[tuple[str, str, bool, str]],
+    ) -> int:
+        """Atomically upsert many ``(source, target, strict, notes)`` glossary terms in one tx."""
+        if not terms:
+            return 0
+        rows = [
+            (scope, src.strip(), trg.strip(), 1 if strict else 0, notes.strip())
+            for src, trg, strict, notes in terms
+            if src.strip() and trg.strip()
+        ]
+        if not rows:
+            return 0
+        with self._lock, self._tx():
+            self._conn.executemany(
+                """
+                INSERT INTO glossary_terms(scope, source_term, target_term, strict, notes)
+                VALUES (?, ?, ?, ?, ?)
+                ON CONFLICT(scope, source_term) DO UPDATE SET
+                    target_term = excluded.target_term,
+                    strict = excluded.strict,
+                    notes = excluded.notes
+                """,
+                rows,
+            )
+        return len(rows)
+
+    def put_tm_entries_batch(
+        self,
+        entries: Sequence[tuple[str, str, str, str]],
+    ) -> int:
+        """Atomically upsert many ``(source_lang, target_lang, source_text, target_text)`` TM rows."""
+        if not entries:
+            return 0
+        now = _utc_now()
+        prepared: list[tuple[str, str, str, str, str, str]] = []
+        for sl, tl, st, tt in entries:
+            st_c = st.strip()
+            tt_c = tt.strip()
+            if st_c and tt_c:
+                prepared.append((sl, tl, _text_hash(st_c), st_c, tt_c, now))
+        if not prepared:
+            return 0
+        # Pre-compute embeddings outside the SQLite write lock so vector hashing
+        # never stalls concurrent DB readers.
+        vec_payloads: list[tuple[str, str, str, bytes]] | None = None
+        if self._vec_enabled:
+            vec_payloads = [
+                (sl, tl, sh, embed_text_bytes(st_c)) for sl, tl, sh, st_c, _tt_c, _now in prepared
+            ]
+        with self._lock, self._tx():
+            self._conn.executemany(
+                """
+                INSERT INTO tm_entries(source_lang, target_lang, source_hash, source_text, target_text, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(source_lang, target_lang, source_hash) DO UPDATE SET
+                    target_text = excluded.target_text,
+                    updated_at = excluded.updated_at
+                """,
+                prepared,
+            )
+            if vec_payloads is not None and self._vec_enabled:
+                # Batch-fetch tm_ids per (source_lang, target_lang) and executemany vec updates
+                emb_by_key: dict[tuple[str, str, str], bytes] = {
+                    (sl, tl, sh): emb for sl, tl, sh, emb in vec_payloads
+                }
+                by_pair: dict[tuple[str, str], list[str]] = {}
+                for sl, tl, sh in emb_by_key:
+                    by_pair.setdefault((sl, tl), []).append(sh)
+                del_ids: list[tuple[int]] = []
+                ins_vecs: list[tuple[int, bytes]] = []
+                for (sl, tl), hashes in by_pair.items():
+                    for i in range(0, len(hashes), 400):
+                        chunk = hashes[i : i + 400]
+                        ph = ",".join("?" for _ in chunk)
+                        rows = self._conn.execute(
+                            f"""
+                            SELECT id, source_hash FROM tm_entries
+                            WHERE source_lang = ? AND target_lang = ? AND source_hash IN ({ph})
+                            """,
+                            (sl, tl, *chunk),
+                        ).fetchall()
+                        for r in rows:
+                            tm_id = int(r["id"])
+                            del_ids.append((tm_id,))
+                            ins_vecs.append((tm_id, emb_by_key[(sl, tl, str(r["source_hash"]))]))
+                if del_ids:
+                    self._conn.executemany("DELETE FROM tm_vec WHERE tm_id = ?", del_ids)
+                    self._conn.executemany(
+                        "INSERT INTO tm_vec(tm_id, embedding) VALUES (?, ?)", ins_vecs
+                    )
+        return len(prepared)
+
+    def has_tm_entries(self, target_lang: str) -> bool:
+        """Fast O(1) indexed check for whether any TM rows exist for ``target_lang``."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM tm_entries WHERE target_lang = ? LIMIT 1",
+                (target_lang,),
+            ).fetchone()
+        return row is not None
+
     def put_tm_entry(
         self,
         *,
@@ -1044,7 +1357,7 @@ class SqliteJobStore:
     ) -> TmEntry:
         sh = _text_hash(source_text)
         now = _utc_now()
-        with self._lock:
+        with self._lock, self._tx():
             self._conn.execute(
                 """
                 INSERT INTO tm_entries(source_lang, target_lang, source_hash, source_text, target_text, updated_at)
@@ -1123,32 +1436,43 @@ class SqliteJobStore:
         query_hash = _text_hash(cleaned)
         if self._vec_enabled:
             q_bytes = embed_text_bytes(cleaned)
-            fetch_k = max(20, limit * 8)
-            with self._lock:
-                rows = self._conn.execute(
-                    """
-                    SELECT e.*, v.distance
-                    FROM tm_vec v
-                    JOIN tm_entries e ON e.id = v.tm_id
-                    WHERE v.embedding MATCH ? AND k = ?
-                    ORDER BY v.distance ASC
-                    """,
-                    (q_bytes, fetch_k),
-                ).fetchall()
+            # Iteratively widen k when post-filtering across multiple language pairs
+            # under-fills ``limit``, avoiding starvation when identical source strings
+            # exist in many target languages.
             matches: list[tuple[TmEntry, float]] = []
-            for r in rows:
-                if str(r["target_lang"]) != target_lang:
-                    continue
-                if source_lang != "auto" and str(r["source_lang"]) not in {source_lang, "auto"}:
-                    continue
-                if str(r["source_hash"]) == query_hash:
-                    continue
-                sim = max(0.0, min(1.0, 1.0 - float(r["distance"])))
-                if sim >= min_similarity:
-                    matches.append((_row_to_tm(r), round(sim, 4)))
-                if len(matches) >= limit:
+            exhausted = False
+            for fetch_k in (max(20, limit * 8), max(100, limit * 32), 512):
+                with self._lock:
+                    rows = self._conn.execute(
+                        """
+                        SELECT e.*, v.distance
+                        FROM tm_vec v
+                        JOIN tm_entries e ON e.id = v.tm_id
+                        WHERE v.embedding MATCH ? AND k = ?
+                        ORDER BY v.distance ASC
+                        """,
+                        (q_bytes, fetch_k),
+                    ).fetchall()
+                matches = []
+                min_sim_seen = 1.0
+                for r in rows:
+                    sim = max(0.0, min(1.0, 1.0 - float(r["distance"])))
+                    min_sim_seen = min(min_sim_seen, sim)
+                    if str(r["target_lang"]) != target_lang:
+                        continue
+                    if source_lang != "auto" and str(r["source_lang"]) not in {source_lang, "auto"}:
+                        continue
+                    if str(r["source_hash"]) == query_hash:
+                        continue
+                    if sim >= min_similarity:
+                        matches.append((_row_to_tm(r), round(sim, 4)))
+                    if len(matches) >= limit:
+                        break
+                if len(matches) >= limit or len(rows) < fetch_k or min_sim_seen < min_similarity:
+                    exhausted = True
                     break
-            return matches
+            if matches or exhausted:
+                return matches
 
         q_vec = embed_text_vector(cleaned)
         with self._lock:
@@ -1172,11 +1496,11 @@ class SqliteJobStore:
     def list_tm_entries(self, *, query: str | None = None, limit: int = 200) -> list[TmEntry]:
         with self._lock:
             if query and query.strip():
-                like = f"%{query.strip()}%"
+                like = f"%{_escape_like(query.strip())}%"
                 rows = self._conn.execute(
                     """
                     SELECT * FROM tm_entries
-                    WHERE source_text LIKE ? OR target_text LIKE ?
+                    WHERE source_text LIKE ? ESCAPE '\\' OR target_text LIKE ? ESCAPE '\\'
                     ORDER BY updated_at DESC, id DESC
                     LIMIT ?
                     """,
@@ -1190,7 +1514,7 @@ class SqliteJobStore:
         return [_row_to_tm(r) for r in rows]
 
     def delete_tm_entry(self, tm_id: int) -> bool:
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             if self._vec_enabled:
                 self._conn.execute("DELETE FROM tm_vec WHERE tm_id = ?", (tm_id,))
             cur = self._conn.execute("DELETE FROM tm_entries WHERE id = ?", (tm_id,))
@@ -1200,14 +1524,14 @@ class SqliteJobStore:
         clauses: list[str] = []
         params: list[Any] = []
         if query and query.strip():
-            like = f"%{query.strip()}%"
-            clauses.append("(source_text LIKE ? OR target_text LIKE ?)")
+            like = f"%{_escape_like(query.strip())}%"
+            clauses.append("(source_text LIKE ? ESCAPE '\\' OR target_text LIKE ? ESCAPE '\\')")
             params.extend([like, like])
         if target_lang and target_lang.strip():
             clauses.append("target_lang = ?")
             params.append(target_lang.strip())
         where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             if self._vec_enabled:
                 id_rows = self._conn.execute(
                     f"SELECT id FROM tm_entries{where_sql}", params
@@ -1258,16 +1582,21 @@ class SqliteJobStore:
         clean_name = name.strip()
         if not clean_name:
             raise ValueError("Provider name cannot be empty")
+        clean_base = api_base.strip().rstrip("/")
         now = _utc_now()
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             existing = self._conn.execute(
-                "SELECT api_key, is_default FROM providers WHERE name = ?", (clean_name,)
+                "SELECT api_base, api_key, is_default FROM providers WHERE name = ?", (clean_name,)
             ).fetchone()
-            final_key = (
-                api_key.strip()
-                if api_key is not None and api_key.strip() != ""
-                else (str(existing["api_key"]) if existing is not None else "")
-            )
+            # Never carry a stored API key over to a different api_base URL: doing so
+            # would allow redirecting a saved provider to an attacker host to capture its key.
+            base_changed = existing is not None and str(existing["api_base"]) != clean_base
+            if api_key is not None and api_key.strip() != "":
+                final_key = api_key.strip()
+            elif existing is not None and not base_changed:
+                final_key = str(existing["api_key"])
+            else:
+                final_key = ""
             has_any = self._conn.execute("SELECT COUNT(*) FROM providers").fetchone()[0]
             make_default = is_default or (existing is None and has_any == 0)
             if make_default:
@@ -1291,7 +1620,7 @@ class SqliteJobStore:
                 """,
                 (
                     clean_name,
-                    api_base.strip().rstrip("/"),
+                    clean_base,
                     model.strip(),
                     final_key,
                     float(timeout_s),
@@ -1308,7 +1637,7 @@ class SqliteJobStore:
 
     def set_default_provider(self, name: str) -> ProviderRecord | None:
         clean_name = name.strip()
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             row = self._conn.execute(
                 "SELECT * FROM providers WHERE name = ?", (clean_name,)
             ).fetchone()
@@ -1327,7 +1656,7 @@ class SqliteJobStore:
 
     def delete_provider(self, name: str) -> bool:
         clean_name = name.strip()
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             cur = self._conn.execute("DELETE FROM providers WHERE name = ?", (clean_name,))
             if cur.rowcount == 0:
                 return False
@@ -1384,7 +1713,7 @@ class SqliteJobStore:
         ).hexdigest()[:12]
         art_id = f"art_{scoped_digest}_{fmt}_{layout_variant}"
         now = _utc_now()
-        with self._lock, self._conn:
+        with self._lock, self._tx():
             self._conn.execute(
                 """
                 INSERT OR REPLACE INTO artifacts(
@@ -1418,10 +1747,13 @@ class SqliteJobStore:
         return [_row_to_artifact(r) for r in rows]
 
     def get_job_summary(self, job_id: str) -> JobSummary | None:
-        job = self.get_job(job_id)
-        if job is None:
-            return None
         with self._lock:
+            job_row = self._conn.execute(
+                "SELECT * FROM jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if job_row is None:
+                return None
+            job = _row_to_job(job_row)
             b_rows = self._conn.execute(
                 "SELECT translatable, status, COUNT(*) AS n FROM blocks WHERE job_id = ? GROUP BY translatable, status",
                 (job_id,),
@@ -1433,6 +1765,9 @@ class SqliteJobStore:
             g_rows = self._conn.execute(
                 "SELECT severity, COUNT(*) AS n FROM gate_results WHERE job_id = ? AND passed = 0 GROUP BY severity",
                 (job_id,),
+            ).fetchall()
+            a_rows = self._conn.execute(
+                "SELECT * FROM artifacts WHERE job_id = ? ORDER BY created_at DESC", (job_id,)
             ).fetchall()
         total_blocks = sum(int(r["n"]) for r in b_rows)
         translatable_blocks = sum(int(r["n"]) for r in b_rows if int(r["translatable"]) == 1)
@@ -1460,7 +1795,7 @@ class SqliteJobStore:
             completed_work_units=completed_wus,
             open_critical_issues=crit,
             open_major_issues=maj,
-            artifacts=tuple(self.list_artifacts(job_id)),
+            artifacts=tuple(_row_to_artifact(r) for r in a_rows),
         )
 
     def _append_event_unlocked(self, job_id: str, kind: str, payload: dict[str, Any]) -> int:
@@ -1469,6 +1804,11 @@ class SqliteJobStore:
             (job_id, kind, json.dumps(payload, ensure_ascii=False), _utc_now()),
         )
         return int(cur.lastrowid or 0)
+
+
+def _escape_like(term: str) -> str:
+    """Escape SQLite LIKE wildcards (``\\``, ``%``, ``_``) for ``ESCAPE '\\'``."""
+    return term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
 def _row_to_job(row: sqlite3.Row) -> JobRecord:

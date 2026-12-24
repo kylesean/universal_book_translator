@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import ipaddress
 import json
 import tempfile
 import time
@@ -32,12 +33,42 @@ __all__ = [
 ]
 
 
+_BLOCKED_METADATA_HOSTS: frozenset[str] = frozenset(
+    {"metadata.google.internal", "metadata.goog", "instance-data"}
+)
+
+
+def _is_blocked_metadata_host(hostname: str | None) -> bool:
+    if not hostname:
+        return True
+    host = hostname.strip().lower().rstrip(".")
+    if host in _BLOCKED_METADATA_HOSTS:
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_link_local or str(ip) == "fd00:ec2::254"
+
+
+def _parse_strict_bool(value: Any, *, default: bool = True) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    return str(value).strip().lower() not in {"0", "false", "no", "off", ""}
+
+
 def validate_provider_url(api_base: str) -> str:
-    """Validate that a provider API base URL uses http(s) and has a host."""
+    """Validate that a provider API base URL uses http(s) and avoids cloud metadata IPs."""
     cleaned = api_base.strip().rstrip("/")
     parsed = urlparse(cleaned)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError(f"Invalid provider api_base URL: {api_base!r}")
+    if _is_blocked_metadata_host(parsed.hostname):
+        raise ValueError(f"Provider api_base host is blocked (metadata/link-local): {api_base!r}")
     return cleaned
 
 
@@ -49,7 +80,12 @@ def parse_glossary_import(raw: bytes, filename: str) -> list[tuple[str, str, boo
     rows: list[tuple[str, str, bool, str]] = []
     if filename.lower().endswith(".json") or text.startswith(("[", "{")):
         parsed = json.loads(text)
-        items = parsed if isinstance(parsed, list) else parsed.get("terms", [])
+        if isinstance(parsed, list):
+            items = parsed
+        elif isinstance(parsed, dict):
+            items = parsed.get("terms", [])
+        else:
+            raise ValueError("JSON glossary must be a list of term objects")
         if not isinstance(items, list):
             raise ValueError("JSON glossary must be a list of term objects")
         for item in items:
@@ -58,7 +94,7 @@ def parse_glossary_import(raw: bytes, filename: str) -> list[tuple[str, str, boo
             src = str(item.get("source_term") or item.get("source") or "").strip()
             trg = str(item.get("target_term") or item.get("target") or "").strip()
             if src and trg:
-                strict = bool(item.get("strict", True))
+                strict = _parse_strict_bool(item.get("strict", True), default=True)
                 notes = str(item.get("notes") or "").strip()
                 rows.append((src, trg, strict, notes))
         return rows
@@ -131,7 +167,12 @@ def parse_tm_import(
         return entries
 
     parsed = json.loads(text)
-    items = parsed if isinstance(parsed, list) else parsed.get("entries", [])
+    if isinstance(parsed, list):
+        items = parsed
+    elif isinstance(parsed, dict):
+        items = parsed.get("entries", [])
+    else:
+        raise ValueError("JSON TM payload must be a list of entries")
     if not isinstance(items, list):
         raise ValueError("JSON TM payload must be a list of entries")
     for item in items:
@@ -181,13 +222,40 @@ def assess_document_file(
                         "recommended_parser": "auto",
                     }
             page_count = int(len(pdf))
-            sample_n = min(5, page_count)
+            selected = [p for p in range(1, page_count + 1) if pages is None or p in pages]
+            sample_step = max(1, len(selected) // 5) if selected else 1
+            sample_pages = selected[::sample_step][:5]
             low_text = 0
-            for i in range(sample_n):
-                if len(str(pdf[i].get_text("text") or "").strip()) < 40:
+            for pno in sample_pages:
+                if len(str(pdf[pno - 1].get_text("text") or "").strip()) < 40:
                     low_text += 1
-            if sample_n > 0 and low_text * 2 >= sample_n:
+            if sample_pages and low_text * 2 >= len(sample_pages):
                 recommended_parser = "vision"
+
+            # Fast zero-rasterization preflight directly on the already-open PDF handle:
+            # skips 200 DPI figure cropping and avoids opening the file a second time.
+            est_blocks = 0
+            est_chars = 0
+            for pno in selected:
+                page = pdf[pno - 1]
+                for blk in page.get_text("blocks", clip=page.cropbox):
+                    # blk = (x0, y0, x1, y1, text, block_no, block_type); type 0 == text
+                    if len(blk) >= 7 and int(blk[6]) == 0:
+                        txt = str(blk[4] or "").strip()
+                        if txt:
+                            est_blocks += 1
+                            est_chars += len(txt)
+            est_tokens = max(0, int((est_chars / 3.5) * 2.3))
+            return {
+                "filename": filename,
+                "format": "pdf",
+                "page_count": page_count,
+                "estimated_blocks": est_blocks,
+                "estimated_chars": est_chars,
+                "estimated_tokens": est_tokens,
+                "encrypted": False,
+                "recommended_parser": recommended_parser,
+            }
 
     with tempfile.TemporaryDirectory(prefix="ubt_assess_") as tmp_dir:
         blobs = BlobStore(Path(tmp_dir) / "blobs")

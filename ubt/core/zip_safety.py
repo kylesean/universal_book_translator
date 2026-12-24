@@ -108,6 +108,9 @@ def read_member(
                 break
             total_read += len(chunk)
             if total_read > hard_limit:
+                # Charge the work already spent so repeated forged-header bombs
+                # cannot bypass MAX_TOTAL_BYTES via zero-cost aborted reads.
+                budget.spent += total_read
                 logger.warning(
                     "zip: aborting member %r — actual decompressed size exceeded %d-byte cap "
                     "(declared %d bytes)",

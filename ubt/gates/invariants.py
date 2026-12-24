@@ -18,6 +18,7 @@ Non-blocking advisories (``severity="info", passed=True``):
 from __future__ import annotations
 
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
@@ -25,6 +26,7 @@ from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 
+from ubt.core.zip_safety import ZipReadBudget, read_member
 from ubt.formats.protocol import parse_gfm_table
 from ubt.gates.models import GateFinding
 from ubt.ir import Block, TablePayload
@@ -41,9 +43,12 @@ _CITATION_RE = re.compile(r"\[\d+(?:\s*[-–,]\s*\d+)*\]")
 _FOOTNOTE_REF_RE = re.compile(r"\[\^[^\]]+\]")
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _LEAKED_LATEX_RE = re.compile(r"\\(?:textbf|textit|emph|section|subsection|begin\{|end\{)")
+_DISPLAY_MARKER_RE = re.compile(r"(?<!\\)\$\$")
 _DISPLAY_MATH_RE = re.compile(r"\$\$([\s\S]*?)\$\$")
 _INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$")
-_CURRENCY_DOLLAR_RE = re.compile(r"(?<!\\)\$\s?\d[\d,]*(?:\.\d+)?(?:\s?[KkMmBbTt]\b|%|\+)?")
+_CURRENCY_DOLLAR_RE = re.compile(
+    r"(?<!\\)\$\s*(?:-|\()?\d[\d,]*(?:\.\d+)?\)?(?:\s*(?:million|billion|trillion|thousand|[KkMmBbTt]\b|%|\+))?(?![A-Za-z_\\^=+\-*/])"
+)
 _UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)\$")
 _REPETITION_RE = re.compile(r"(.{12,}?)\1{3,}")
 _NUMERIC_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:[.,]\d+)?(?:\s?[%KkMmBb])?(?![A-Za-z0-9_])")
@@ -175,9 +180,11 @@ def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
     """Gate 2: balanced math delimiters, display+inline Typst transpilability, no leaked macros."""
     findings: list[GateFinding] = []
     trg = translated_text
+    # Strip inline code first so literal backticked `` `$$` `` or `` `$` `` never trip math checks.
+    without_code = _INLINE_CODE_RE.sub("", trg)
 
     # 1. Validate balanced `$$` display math delimiters
-    display_marker_count = len(re.findall(r"(?<!\\)\$\$", trg))
+    display_marker_count = len(_DISPLAY_MARKER_RE.findall(without_code))
     if display_marker_count % 2 != 0:
         findings.append(
             GateFinding(
@@ -191,7 +198,7 @@ def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
         )
 
     # 2. Validate every display math body (`$$...$$`)
-    for m in _DISPLAY_MATH_RE.finditer(trg):
+    for m in _DISPLAY_MATH_RE.finditer(without_code):
         expr = m.group(1).strip()
         if not expr:
             continue
@@ -206,12 +213,12 @@ def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
                 )
             )
 
-    # 3. Strip valid display math and inline code before inspecting single `$`
-    stripped_display = _INLINE_CODE_RE.sub("", _DISPLAY_MATH_RE.sub("", trg))
-    # Remove genuine inline `$math$` pairs first; any remaining currency `$100` is NOT math
-    without_inline_math = _INLINE_MATH_RE.sub("", stripped_display)
-    without_currency = _CURRENCY_DOLLAR_RE.sub("", without_inline_math)
-    stray_dollars = len(_UNESCAPED_DOLLAR_RE.findall(without_currency))
+    # 3. Strip valid display math and literal currency tokens BEFORE pairing single `$`
+    # so "$5 million ... $x$" never pairs the currency "$" with the math "$".
+    stripped_display = _DISPLAY_MATH_RE.sub("", without_code)
+    without_currency_first = _CURRENCY_DOLLAR_RE.sub("", stripped_display)
+    without_inline_math = _INLINE_MATH_RE.sub("", without_currency_first)
+    stray_dollars = len(_UNESCAPED_DOLLAR_RE.findall(without_inline_math))
     if stray_dollars > 0:
         findings.append(
             GateFinding(
@@ -239,12 +246,9 @@ def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
         )
 
     # 5. Check inline math bodies transpile cleanly via Typst transpiler & have balanced braces
-    for m in _INLINE_MATH_RE.finditer(stripped_display):
+    for m in _INLINE_MATH_RE.finditer(without_currency_first):
         expr = m.group(1).strip()
         if not expr:
-            continue
-        # Skip accidental match spanning two currency amounts like "$10 and $20"
-        if re.match(r"^\d[\d,]*(?:\.\d+)?\s+\w+", expr):
             continue
         if not _balanced_braces(expr) or not typstify_math(expr):
             findings.append(
@@ -356,11 +360,10 @@ def check_table_structure(block: Block, translated_text: str) -> list[GateFindin
         return []
 
     trg_headers, trg_rows = parse_gfm_table(translated_text)
-    trg_total_rows = (1 if trg_headers else 0) + len(trg_rows)
-    trg_cols = max(
-        [len(trg_headers)] + [len(r) for r in trg_rows],
-        default=0,
-    )
+    all_trg_rows = ([trg_headers] if trg_headers else []) + list(trg_rows)
+    trg_total_rows = len(all_trg_rows)
+    trg_cols = max((len(r) for r in all_trg_rows), default=0)
+    ragged_rows = [idx for idx, r in enumerate(all_trg_rows) if len(r) != src_cols]
     findings: list[GateFinding] = []
     if trg_total_rows != src_total_rows:
         findings.append(
@@ -373,7 +376,7 @@ def check_table_structure(block: Block, translated_text: str) -> list[GateFindin
                 evidence={"expected_rows": src_total_rows, "actual_rows": trg_total_rows},
             )
         )
-    if trg_cols != src_cols:
+    if trg_cols != src_cols or (all_trg_rows and ragged_rows):
         findings.append(
             GateFinding(
                 gate="table_structure",
@@ -381,15 +384,30 @@ def check_table_structure(block: Block, translated_text: str) -> list[GateFindin
                 passed=False,
                 message=f"Table column count mismatch: expected {src_cols}, got {trg_cols}",
                 block_id=block.block_id,
-                evidence={"expected_cols": src_cols, "actual_cols": trg_cols},
+                evidence={
+                    "expected_cols": src_cols,
+                    "actual_cols": trg_cols,
+                    "ragged_row_indices": ragged_rows[:5],
+                },
             )
         )
     return findings
 
 
+def _is_ascii_word_char(ch: str) -> bool:
+    return ch.isascii() and (ch.isalnum() or ch == "_")
+
+
 @lru_cache(maxsize=512)
 def _compiled_glossary_pattern(term: str) -> re.Pattern[str]:
-    return re.compile(rf"(?<!\w){re.escape(term)}(?!\w)", re.IGNORECASE)
+    """Compile a script-aware matcher: ASCII word boundaries only on ASCII edges.
+
+    Python's ``\\w`` matches CJK ideographs, so wrapping a Chinese term in
+    ``(?<!\\w)...(?!\\w)`` prevented matching inside unspaced CJK text.
+    """
+    prefix = r"(?<![A-Za-z0-9_])" if _is_ascii_word_char(term[0]) else ""
+    suffix = r"(?![A-Za-z0-9_])" if _is_ascii_word_char(term[-1]) else ""
+    return re.compile(rf"{prefix}{re.escape(term)}{suffix}", re.IGNORECASE)
 
 
 def check_glossary_enforcement(
@@ -398,16 +416,17 @@ def check_glossary_enforcement(
     glossary: Sequence[GlossaryTerm],
 ) -> list[GateFinding]:
     """Gate 5: strict glossary terms matched in source must appear as mandated target term."""
-    src_lower = block.source_text.lower()
-    trg_lower = translated_text.lower()
+    src_norm = unicodedata.normalize("NFC", block.source_text)
+    trg_norm = unicodedata.normalize("NFC", translated_text)
     findings: list[GateFinding] = []
     for term in glossary:
-        src_clean = term.source_term.strip()
-        trg_clean = term.target_term.strip()
+        src_clean = unicodedata.normalize("NFC", term.source_term.strip())
+        trg_clean = unicodedata.normalize("NFC", term.target_term.strip())
         if not term.strict or not src_clean or not trg_clean:
             continue
-        pat = _compiled_glossary_pattern(src_clean)
-        if pat.search(src_lower) and trg_clean.lower() not in trg_lower:
+        src_pat = _compiled_glossary_pattern(src_clean)
+        trg_pat = _compiled_glossary_pattern(trg_clean)
+        if src_pat.search(src_norm) and not trg_pat.search(trg_norm):
             findings.append(
                 GateFinding(
                     gate="glossary_enforcement",
@@ -502,10 +521,16 @@ def check_artifact_integrity(
                             message="EPUB missing required container.xml or content.opf",
                         )
                     ]
-                # Validate XML well-formedness of OPF and every chapter XHTML
+                # Validate XML well-formedness of OPF and every chapter XHTML with bounded zip reads
+                budget = ZipReadBudget()
                 for member in sorted(names):
                     if member.endswith((".xhtml", ".opf", ".xml")):
-                        ET.fromstring(zf.read(member))
+                        raw = read_member(zf, member, budget)
+                        if raw is None:
+                            raise ValueError(
+                                f"EPUB member {member!r} exceeded decompression budget"
+                            )
+                        ET.fromstring(raw)
         except Exception as exc:
             return [
                 GateFinding(
@@ -529,7 +554,11 @@ def check_artifact_integrity(
                             message="DOCX missing word/document.xml",
                         )
                     ]
-                ET.fromstring(zf.read("word/document.xml"))
+                budget = ZipReadBudget()
+                raw_doc_xml = read_member(zf, "word/document.xml", budget)
+                if raw_doc_xml is None:
+                    raise ValueError("DOCX word/document.xml exceeded decompression budget")
+                ET.fromstring(raw_doc_xml)
         except Exception as exc:
             return [
                 GateFinding(

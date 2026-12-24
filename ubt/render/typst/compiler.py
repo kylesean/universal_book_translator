@@ -56,6 +56,47 @@ def _first_h1_block_id(document: Document) -> str | None:
     return None
 
 
+def _font_lists_for_language(target_lang: str, custom_font: str) -> tuple[str, str, str]:
+    """Build Typst font fallback tuples prioritizing the target script's regional face."""
+    base = target_lang.strip().lower().replace("_", "-").split("-")[0]
+    if base == "ja":
+        regional = ["Noto Serif CJK JP", "Source Han Serif JP", "Noto Serif CJK SC"]
+        regional_sans = ["Noto Sans CJK JP", "Noto Serif CJK JP", "Noto Sans CJK SC"]
+    elif base == "ko":
+        regional = ["Noto Serif CJK KR", "Source Han Serif K", "Noto Serif CJK SC"]
+        regional_sans = ["Noto Sans CJK KR", "Noto Serif CJK KR", "Noto Sans CJK SC"]
+    elif base == "ar":
+        regional = ["Noto Naskh Arabic", "Noto Serif", "Noto Serif CJK SC"]
+        regional_sans = ["Noto Naskh Arabic", "Noto Sans", "Noto Serif"]
+    elif base == "he":
+        regional = ["Noto Serif Hebrew", "Noto Serif", "Noto Serif CJK SC"]
+        regional_sans = ["Noto Serif Hebrew", "Noto Sans", "Noto Serif"]
+    elif base == "th":
+        regional = ["Noto Serif Thai", "Noto Serif", "Noto Serif CJK SC"]
+        regional_sans = ["Noto Serif Thai", "Noto Sans", "Noto Serif"]
+    elif base in {"hi", "mr", "ne", "sa"}:
+        regional = ["Noto Serif Devanagari", "Noto Serif", "Noto Serif CJK SC"]
+        regional_sans = ["Noto Serif Devanagari", "Noto Sans", "Noto Serif"]
+    else:
+        regional = ["Noto Serif CJK SC", "Source Han Serif SC", "Noto Sans CJK SC"]
+        regional_sans = ["Noto Sans CJK SC", "Source Han Sans SC", "Noto Serif"]
+
+    body_list = [
+        *([custom_font] if custom_font else []),
+        "Liberation Serif",
+        "Noto Serif",
+        *regional,
+    ]
+    sans_list = ["Noto Sans", "Liberation Sans", *regional_sans]
+    mono_list = ["Maple Mono NF CN", "Liberation Mono", "DejaVu Sans Mono", *regional_sans]
+
+    def _fmt(items: list[str]) -> str:
+        deduped = list(dict.fromkeys(items))
+        return "(" + ", ".join(f'"{f}"' for f in deduped) + ")"
+
+    return _fmt(body_list), _fmt(sans_list), _fmt(mono_list)
+
+
 def build_typst_source(
     document: Document,
     translations: dict[str, str],
@@ -88,13 +129,7 @@ def build_typst_source(
 
     lang_args = typst_lang_arguments(options.target_lang)
     safe_font = escape_typst_string(options.font_family) if options.font_family else ""
-    body_fonts = (
-        f'("{safe_font}", "Liberation Serif", "Noto Serif", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Sans CJK SC")'
-        if safe_font
-        else '("Liberation Serif", "Noto Serif", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Sans CJK SC")'
-    )
-    sans_fonts = '("Noto Sans", "Liberation Sans", "Noto Sans CJK SC", "Source Han Sans SC")'
-    mono_fonts = '("Maple Mono NF CN", "Liberation Mono", "DejaVu Sans Mono", "Noto Sans CJK SC")'
+    body_fonts, sans_fonts, mono_fonts = _font_lists_for_language(options.target_lang, safe_font)
 
     # Determine the display title (prefer translated opening H1 to avoid duplicating raw English title)
     first_h1_id = _first_h1_block_id(document)
@@ -176,14 +211,25 @@ def build_typst_source(
 
     # Pre-probe ALL FormulaPayload and inline `$...$` math bodies in ONE batched Typst call
     if math_probe is not None:
+        from ubt.ir import parse_gfm_table
+
         all_candidates: list[str] = []
         for blk in document.blocks:
             p = blk.payload
             tr = translations.get(blk.block_id)
+            if isinstance(p, CodePayload):
+                continue
             if isinstance(p, FormulaPayload):
                 cand = typstify_math(strip_math_delimiters(p.latex.strip()))
                 if cand:
                     all_candidates.append(cand)
+            elif isinstance(p, TablePayload):
+                md_tbl = (tr or p.to_markdown()).strip()
+                if md_tbl:
+                    headers, rows = parse_gfm_table(md_tbl)
+                    for row in ([headers] if headers else []) + list(rows):
+                        for cell in row:
+                            all_candidates.extend(extract_inline_math_candidates(cell))
             else:
                 if tr:
                     all_candidates.extend(extract_inline_math_candidates(tr))
@@ -219,10 +265,15 @@ def build_typst_source(
                 body.append(render_typst_prose(target, math_probe=math_probe))
         elif isinstance(p, QuotePayload):
             target = (tr or p.text).strip()
+            attr_line = (
+                f'\n  #v(0.3em)\n  #align(right)[#text(font: ubt_sans_font, size: 8.4pt, fill: rgb("#64748b"))[— {escape_typst(p.attribution.strip())}]]'
+                if p.attribution and p.attribution.strip()
+                else ""
+            )
             body.append(
                 '#block(fill: rgb("#fafaf9"), inset: (x: 11pt, y: 7pt), radius: (right: 3pt), '
                 'stroke: (left: 2.2pt + rgb("#94a3b8")), width: 100%)[\n'
-                f"  #emph[{render_typst_prose(target, math_probe=math_probe)}]\n"
+                f"  #emph[{render_typst_prose(target, math_probe=math_probe)}]{attr_line}\n"
                 "]"
             )
         elif isinstance(p, ListPayload):
@@ -239,7 +290,17 @@ def build_typst_source(
         elif isinstance(p, TablePayload):
             md_tbl = (tr or p.to_markdown()).strip()
             if md_tbl:
-                body.append(render_typst_table(md_tbl, math_probe=math_probe))
+                tbl_markup = render_typst_table(md_tbl, math_probe=math_probe)
+                if p.caption and p.caption.strip():
+                    body.append(
+                        f"#block(breakable: true, width: 100%)[\n"
+                        f'  #text(font: ubt_sans_font, size: 8.6pt, weight: "semibold", fill: rgb("#334155"))'
+                        f"[{render_typst_prose(p.caption.strip(), math_probe=math_probe)}]\n"
+                        f"  {tbl_markup}\n"
+                        "]"
+                    )
+                else:
+                    body.append(tbl_markup)
         elif isinstance(p, FormulaPayload):
             inner = strip_math_delimiters(p.latex.strip())
             typst_math = typstify_math(inner)
@@ -299,24 +360,26 @@ def compile_document_to_pdf(
     options: ExportOptions,
 ) -> Path:
     """Compile ``document`` + ``translations`` + ``blob_store`` into a PDF via Typst."""
-    out_path = Path(output_path)
+    out_path = Path(output_path).resolve()
     out_path.parent.mkdir(parents=True, exist_ok=True)
-    probe = TypstMathProbe() if typst_available() else None
+    probe = TypstMathProbe(target_lang=options.target_lang) if typst_available() else None
     with tempfile.TemporaryDirectory(prefix="ubt_typst_", dir=str(out_path.parent)) as tmp_dir:
         build_dir = Path(tmp_dir)
         typ_path = build_dir / "main.typ"
+        staged_pdf = build_dir / "out.pdf"
         source = build_typst_source(
             document, translations, blob_store, build_dir, options, math_probe=probe
         )
         typ_path.write_text(source, encoding="utf-8")
         ok, stderr = typst_compile(
             str(typ_path),
-            str(out_path),
+            str(staged_pdf),
             target_lang=options.target_lang,
             root_dir=str(build_dir),
         )
         if not ok:
             raise DocumentParseError(f"Typst compilation failed for {out_path.name}: {stderr}")
+        staged_pdf.replace(out_path)
     return out_path
 
 

@@ -308,41 +308,44 @@ class TranslationEngine:
         claimed = self._store.claim_work_units(
             job_id, worker_id=worker_id, limit=limit, lease_seconds=lease_seconds
         )
+        block_idx_by_id = {b.block_id: idx for idx, b in enumerate(doc.blocks)}
+        has_tm = self._store.has_tm_entries(job.target_lang)
         packages: list[ClaimedWorkPackage] = []
         for wu, token in claimed:
             wu_blocks = [block_by_id[bid] for bid in wu.block_ids if bid in block_by_id]
             if not wu_blocks:
                 continue
-            first_order = wu_blocks[0].order
+            first_idx = block_idx_by_id.get(wu_blocks[0].block_id, 0)
             preceding = [
                 tmap.get(b.block_id) or b.source_text
-                for b in doc.blocks[max(0, first_order - 2) : first_order]
+                for b in doc.blocks[max(0, first_idx - 2) : first_idx]
                 if b.source_text.strip()
             ]
             # Collect up to 3 high-similarity fuzzy TM reference pairs for this unit
             seen_hints: set[str] = set()
             tm_hints: list[TmHint] = []
-            for blk in wu_blocks:
-                if len(tm_hints) >= 3 or len(blk.source_text.strip()) < 20:
-                    break
-                for entry, sim in self._store.lookup_tm_fuzzy(
-                    source_lang=source_lang,
-                    target_lang=job.target_lang,
-                    source_text=blk.source_text,
-                    limit=2,
-                    min_similarity=0.78,
-                ):
-                    if entry.source_hash not in seen_hints:
-                        seen_hints.add(entry.source_hash)
-                        tm_hints.append(
-                            TmHint(
-                                source_text=entry.source_text,
-                                target_text=entry.target_text,
-                                similarity=sim,
-                            )
-                        )
-                    if len(tm_hints) >= 3:
+            if has_tm:
+                for blk in wu_blocks:
+                    if len(tm_hints) >= 3 or len(blk.source_text.strip()) < 20:
                         break
+                    for entry, sim in self._store.lookup_tm_fuzzy(
+                        source_lang=source_lang,
+                        target_lang=job.target_lang,
+                        source_text=blk.source_text,
+                        limit=2,
+                        min_similarity=0.78,
+                    ):
+                        if entry.source_hash not in seen_hints:
+                            seen_hints.add(entry.source_hash)
+                            tm_hints.append(
+                                TmHint(
+                                    source_text=entry.source_text,
+                                    target_text=entry.target_text,
+                                    similarity=sim,
+                                )
+                            )
+                        if len(tm_hints) >= 3:
+                            break
             items = tuple(
                 WorkBlockItem(
                     block_id=b.block_id,
@@ -469,6 +472,7 @@ class TranslationEngine:
         translated_text: str,
         *,
         sync_readiness: bool = True,
+        expected_revision: int | None = None,
     ) -> BlockEditResult:
         """Directly update a block translation (Review Workbench / MCP) and re-verify gates."""
         job = self._store.get_job(job_id)
@@ -482,31 +486,36 @@ class TranslationEngine:
         glossary = self._store.list_glossary_terms(scope=job_id)
         rep = verify_block(blk, translated_text, target_lang=job.target_lang, glossary=glossary)
         status: BlockState = "verified" if rep.passed else "needs_review"
-        rec = self._store.update_block_translation(job_id, block_id, translated_text, status=status)
-        self._store.replace_block_gate_results(
+        gate_records = [
+            GateResultRecord(
+                job_id=job_id,
+                block_id=block_id,
+                revision=0,
+                gate=f.gate,
+                severity=f.severity,
+                passed=f.passed,
+                message=f.message,
+                evidence=f.evidence,
+            )
+            for f in rep.findings
+        ]
+        tm_pair = (
+            (job.source_lang or "auto", job.target_lang, blk.source_text) if rep.passed else None
+        )
+        rec = self._store.edit_block_atomic(
             job_id,
             block_id,
-            [
-                GateResultRecord(
-                    job_id=job_id,
-                    block_id=block_id,
-                    revision=rec.revision,
-                    gate=f.gate,
-                    severity=f.severity,
-                    passed=f.passed,
-                    message=f.message,
-                    evidence=f.evidence,
-                )
-                for f in rep.findings
-            ],
+            translated_text,
+            status=status,
+            gate_results=gate_records,
+            tm_pair=tm_pair,
+            expected_revision=expected_revision,
         )
-        if rep.passed:
-            self._store.put_tm_entry(
-                source_lang=job.source_lang or "auto",
-                target_lang=job.target_lang,
-                source_text=blk.source_text,
-                target_text=translated_text,
-            )
+        if rec is None:
+            # Optimistic concurrency guard: block was modified concurrently (e.g. manual edit).
+            current = self._store.get_block(job_id, block_id)
+            assert current is not None
+            return BlockEditResult(block=current, gate_report=rep)
         if sync_readiness:
             self._sync_job_readiness(job_id)
         return BlockEditResult(block=rec, gate_report=rep)
@@ -578,6 +587,16 @@ class TranslationEngine:
                         claim_token=pkg.claim_token,
                         translations=translations,
                     )
+                except asyncio.CancelledError:
+                    await self._store.run(
+                        self._store.release_work_unit_lease,
+                        job_id,
+                        pkg.work_unit_id,
+                        pkg.claim_token,
+                        mark_failed=False,
+                        error="Worker cancelled",
+                    )
+                    raise
                 except Exception as exc:  # noqa: BLE001 - isolate unit error and release lease cleanly
                     is_auth_err = (
                         isinstance(exc, httpx.HTTPStatusError)
@@ -648,9 +667,21 @@ class TranslationEngine:
                         if new_text is None:
                             next_failed[bid] = list(orig_findings)
                             continue
+                        cur_blk = await self._store.run(self._store.get_block, job_id, bid)
+                        if cur_blk is None or cur_blk.status == "verified":
+                            continue
+                        expected_rev = cur_blk.revision
                         edit_res = await self._store.run(
-                            self.edit_block, job_id, bid, new_text, sync_readiness=False
+                            self.edit_block,
+                            job_id,
+                            bid,
+                            new_text,
+                            sync_readiness=False,
+                            expected_revision=expected_rev,
                         )
+                        if edit_res.block.revision == expected_rev:
+                            # Concurrent manual edit won; do not overwrite or retry.
+                            continue
                         if not edit_res.gate_report.passed:
                             next_failed[bid] = list(edit_res.gate_report.failures)
                     current_failed = next_failed
@@ -717,6 +748,7 @@ class TranslationEngine:
                         if current_job is None or current_job.status == "cancelled":
                             return
                         fb_msgs = list(issues_by_block.get(blk.block_id, []))
+                        expected_rev = blk.revision
                         block_passed = False
                         for _attempt in range(attempts):
                             try:
@@ -739,7 +771,13 @@ class TranslationEngine:
                                 blk.block_id,
                                 new_text,
                                 sync_readiness=False,
+                                expected_revision=expected_rev,
                             )
+                            if edit_res.block.revision == expected_rev:
+                                # Concurrent manual edit occurred; stop overwriting this block.
+                                block_passed = edit_res.block.status == "verified"
+                                break
+                            expected_rev = edit_res.block.revision
                             if edit_res.gate_report.passed:
                                 block_passed = True
                                 break
@@ -787,11 +825,14 @@ class TranslationEngine:
         if job is None or doc is None:
             raise KeyError(f"Job not found: {job_id}")
         glossary = self._store.list_glossary_terms(scope=job_id)
-        tmap = self._store.get_translations_map(job_id)
+        block_records = {b.block_id: b for b in self._store.list_blocks(job_id)}
+        batch_updates: list[tuple[str, BlockState | None, int, list[GateResultRecord]]] = []
         for blk in doc.blocks:
             if not blk.translatable:
                 continue
-            trg = tmap.get(blk.block_id)
+            brec = block_records.get(blk.block_id)
+            cur_rev = brec.revision if brec is not None else 0
+            trg = brec.translated_text if brec is not None else None
             if trg is None:
                 missing_finding = GateFinding(
                     gate="completeness_and_language",
@@ -800,42 +841,48 @@ class TranslationEngine:
                     message="Translation missing from submission",
                     block_id=blk.block_id,
                 )
-                self._store.replace_block_gate_results(
-                    job_id,
-                    blk.block_id,
-                    [
-                        GateResultRecord(
-                            job_id=job_id,
-                            block_id=blk.block_id,
-                            revision=0,
-                            gate=missing_finding.gate,
-                            severity=missing_finding.severity,
-                            passed=False,
-                            message=missing_finding.message,
-                        )
-                    ],
+                batch_updates.append(
+                    (
+                        blk.block_id,
+                        None,
+                        cur_rev,
+                        [
+                            GateResultRecord(
+                                job_id=job_id,
+                                block_id=blk.block_id,
+                                revision=cur_rev,
+                                gate=missing_finding.gate,
+                                severity=missing_finding.severity,
+                                passed=False,
+                                message=missing_finding.message,
+                            )
+                        ],
+                    )
                 )
                 continue
             rep = verify_block(blk, trg, target_lang=job.target_lang, glossary=glossary)
             new_status: BlockState = "verified" if rep.passed else "needs_review"
-            rec = self._store.update_block_translation(job_id, blk.block_id, trg, status=new_status)
-            self._store.replace_block_gate_results(
-                job_id,
-                blk.block_id,
-                [
-                    GateResultRecord(
-                        job_id=job_id,
-                        block_id=blk.block_id,
-                        revision=rec.revision,
-                        gate=f.gate,
-                        severity=f.severity,
-                        passed=f.passed,
-                        message=f.message,
-                        evidence=f.evidence,
-                    )
-                    for f in rep.findings
-                ],
+            batch_updates.append(
+                (
+                    blk.block_id,
+                    new_status,
+                    cur_rev,
+                    [
+                        GateResultRecord(
+                            job_id=job_id,
+                            block_id=blk.block_id,
+                            revision=cur_rev,
+                            gate=f.gate,
+                            severity=f.severity,
+                            passed=f.passed,
+                            message=f.message,
+                            evidence=f.evidence,
+                        )
+                        for f in rep.findings
+                    ],
+                )
             )
+        self._store.reverify_blocks_batch(job_id, batch_updates)
         self._sync_job_readiness(job_id)
         summary = self._store.get_job_summary(job_id)
         assert summary is not None
@@ -935,19 +982,19 @@ class TranslationEngine:
                 for f in art_findings
             ],
         )
-        art_critical = [f for f in art_findings if not f.passed and f.severity == "critical"]
-        if art_critical and not allow_issues:
+        art_blocking = [
+            f for f in art_findings if not f.passed and f.severity in {"critical", "major"}
+        ]
+        if art_blocking and not allow_issues:
             exported_path.unlink(missing_ok=True)
-            raise ValueError(f"Exported artifact failed integrity gate: {art_critical[0].message}")
+            raise ValueError(f"Exported artifact failed integrity gate: {art_blocking[0].message}")
         artifact = self._store.record_artifact(
             job_id=job_id,
             fmt=export_format,
             layout_variant=layout,
             path=exported_path,
         )
-        if job_gate.passed and not any(
-            not f.passed and f.severity == "critical" for f in art_findings
-        ):
+        if job_gate.passed and not art_blocking:
             self._store.set_job_status(job_id, "completed", detail=f"Exported {exported_path.name}")
         return ExportResult(
             job_id=job_id,

@@ -14,7 +14,7 @@ export const queryKeys = {
   job: (jobId: string) => ['jobs', jobId] as const,
   blocks: (jobId: string, filter: string) => ['jobs', jobId, 'blocks', filter] as const,
   issues: (jobId: string) => ['jobs', jobId, 'issues'] as const,
-  glossaries: ['glossaries'] as const,
+  glossaries: (scope?: string) => (scope ? (['glossaries', scope] as const) : (['glossaries'] as const)),
   tm: (q: string) => ['tm', q] as const,
   doctor: ['doctor'] as const,
 }
@@ -91,7 +91,14 @@ export function useJobs() {
   return useQuery({
     queryKey: queryKeys.jobs,
     queryFn: api.listJobs,
-    refetchInterval: 4000,
+    refetchInterval: (q) => {
+      const list = q.state.data ?? []
+      const hasActive = list.some((j) =>
+        ['created', 'planned', 'running', 'verifying'].includes(j.status)
+      )
+      return hasActive ? 4000 : 30000
+    },
+    refetchIntervalInBackground: false,
   })
 }
 
@@ -100,7 +107,8 @@ export function useJobSummary(jobId: string | undefined) {
     queryKey: queryKeys.job(jobId ?? ''),
     queryFn: () => api.getJob(jobId!),
     enabled: Boolean(jobId),
-    refetchInterval: (q) => (q.state.data?.job.status === 'running' ? 1500 : false),
+    refetchInterval: (q) => (q.state.data?.job.status === 'running' ? 2000 : false),
+    refetchIntervalInBackground: false,
   })
 }
 
@@ -120,10 +128,10 @@ export function useJobIssues(jobId: string | undefined) {
   })
 }
 
-export function useGlossaries() {
+export function useGlossaries(scope?: string) {
   return useQuery({
-    queryKey: queryKeys.glossaries,
-    queryFn: () => api.listGlossaries(),
+    queryKey: queryKeys.glossaries(scope),
+    queryFn: () => api.listGlossaries(scope),
   })
 }
 
@@ -265,7 +273,7 @@ export function useUpsertGlossary() {
   return useMutation({
     mutationFn: api.upsertGlossary,
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: queryKeys.glossaries })
+      void qc.invalidateQueries({ queryKey: ['glossaries'] })
     },
   })
 }
@@ -275,7 +283,7 @@ export function useDeleteGlossary() {
   return useMutation({
     mutationFn: api.deleteGlossary,
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: queryKeys.glossaries })
+      void qc.invalidateQueries({ queryKey: ['glossaries'] })
     },
   })
 }
@@ -286,7 +294,7 @@ export function useImportGlossary() {
     mutationFn: ({ file, scope = 'global' }: { file: File; scope?: string }) =>
       api.importGlossary(file, scope),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: queryKeys.glossaries })
+      void qc.invalidateQueries({ queryKey: ['glossaries'] })
     },
   })
 }

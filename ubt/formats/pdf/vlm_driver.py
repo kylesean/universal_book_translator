@@ -54,11 +54,53 @@ def _is_loopback_url(url: str) -> bool:
     return host in _LOOPBACK_HOSTS
 
 
+def _unwrap_outer_code_fence(text: str) -> str:
+    """Unwrap a single outer ``` fence only when it wraps the entire transcript."""
+    if not text.startswith("```"):
+        return text
+    lines = text.splitlines()
+    if len(lines) < 2 or not lines[-1].strip().startswith("```"):
+        return text
+    # If an intermediate closing fence appears before the last line, the page
+    # contains multiple separate code blocks (e.g. code -> prose -> code), NOT
+    # one outer markdown/json wrapper.
+    for mid in lines[1:-1]:
+        if mid.strip().startswith("```"):
+            return text
+    return "\n".join(lines[1:-1]).strip()
+
+
+def _normalize_math_outside_code_fences(text: str) -> str:
+    """Normalize ``\\(...\\)`` and ``\\[...\\]`` math delimiters without touching code fences."""
+    out: list[str] = []
+    prose_buf: list[str] = []
+    in_fence = False
+    for line in text.splitlines():
+        if line.strip().startswith("```"):
+            if not in_fence:
+                if prose_buf:
+                    out.append(_normalize_math_delimiters("\n".join(prose_buf)))
+                    prose_buf = []
+                in_fence = True
+                out.append(line)
+            else:
+                in_fence = False
+                out.append(line)
+            continue
+        if in_fence:
+            out.append(line)
+        else:
+            prose_buf.append(line)
+    if prose_buf:
+        out.append(_normalize_math_delimiters("\n".join(prose_buf)))
+    return "\n".join(out)
+
+
 def otsl_to_gfm_table(raw: str) -> str:
     """Convert an OTSL table block (``<fcel>...<nl>``) to a clean GFM pipe table."""
     text = raw.strip()
     text = re.sub(r"</?otsl>", "", text, flags=re.IGNORECASE).strip()
-    raw_rows = [r for r in re.split(r"<nl>", text) if r.strip()]
+    raw_rows = [r for r in re.split(r"<nl>", text, flags=re.IGNORECASE) if r.strip()]
     grid: list[list[str]] = []
     for row in raw_rows:
         parts = _OTSL_CELL_RE.split(row)
@@ -82,13 +124,12 @@ def parse_vlm_structured_lines(
     page_size_pt: tuple[float, float] = (612.0, 792.0),
 ) -> list[VlmLine]:
     """Parse VLM Markdown/LaTeX/OTSL or bbox-grounded JSON into :class:`VlmLine` items."""
-    text = sanitize_xml_text(content).strip()
+    text = _unwrap_outer_code_fence(sanitize_xml_text(content).strip())
     if not text:
         return []
-    if text.startswith("```"):
-        fence_lines = text.splitlines()
-        if len(fence_lines) >= 2 and fence_lines[-1].strip().startswith("```"):
-            text = "\n".join(fence_lines[1:-1]).strip()
+    m_wrap = _MD_WRAPPER_RE.match(text)
+    if m_wrap:
+        text = m_wrap.group(1).strip()
     if text.startswith("{"):
         try:
             obj = json.loads(text)
@@ -110,16 +151,20 @@ def parse_vlm_structured_lines(
                 role = str(entry.get("role") or "text").strip().lower()
                 box = _coerce_vlm_bbox(entry.get("bbox"), page_w=pw, page_h=ph, coord_sys=coord_sys)
                 if raw_txt or (role == "figure" and box is not None):
+                    try:
+                        conf = float(entry.get("confidence", 1.0))
+                    except (TypeError, ValueError):
+                        conf = 1.0
                     out.append(
                         VlmLine(
                             text=raw_txt,
                             measured_box=box,
-                            confidence=float(entry.get("confidence", 1.0)),
+                            confidence=conf,
                             role=role,
                         )
                     )
         return out
-    return [VlmLine(text=blk) for blk in parse_vlm_markdown_blocks(text) if blk.strip()]
+    return [VlmLine(text=blk) for blk in _parse_vlm_markdown_body(text) if blk.strip()]
 
 
 def _coerce_vlm_bbox(
@@ -131,16 +176,17 @@ def _coerce_vlm_bbox(
         x0, y0, x1, y1 = (float(v) for v in raw_box)
     except (TypeError, ValueError):
         return None
-    if coord_sys == "normalized_1000" or max(x0, y0, x1, y1) <= 1000.0:
-        if max(x0, y0, x1, y1) <= 1.0:
-            x0, y0, x1, y1 = x0 * page_w, y0 * page_h, x1 * page_w, y1 * page_h
-        elif coord_sys == "normalized_1000":
-            x0, y0, x1, y1 = (
-                x0 / 1000.0 * page_w,
-                y0 / 1000.0 * page_h,
-                x1 / 1000.0 * page_w,
-                y1 / 1000.0 * page_h,
-            )
+    if coord_sys in {"normalized_1", "unit", "fraction"}:
+        x0, y0, x1, y1 = x0 * page_w, y0 * page_h, x1 * page_w, y1 * page_h
+    elif coord_sys == "normalized_1000":
+        x0, y0, x1, y1 = (
+            x0 / 1000.0 * page_w,
+            y0 / 1000.0 * page_h,
+            x1 / 1000.0 * page_w,
+            y1 / 1000.0 * page_h,
+        )
+    elif coord_sys not in {"points", "pt", "pdf_pt"} and max(x0, y0, x1, y1) <= 1.0:
+        x0, y0, x1, y1 = x0 * page_w, y0 * page_h, x1 * page_w, y1 * page_h
     if x1 <= x0 or y1 <= y0:
         return None
     return (
@@ -153,15 +199,9 @@ def _coerce_vlm_bbox(
 
 def parse_vlm_markdown_blocks(content: str) -> list[str]:
     """Parse raw VLM Markdown/LaTeX/OTSL (or JSON ``{"lines": [...]}``) into logical blocks."""
-    text = sanitize_xml_text(content).strip()
+    text = _unwrap_outer_code_fence(sanitize_xml_text(content).strip())
     if not text:
         return []
-
-    # Unwrap fenced ```markdown / ```json or <md>...</md> wrappers
-    if text.startswith("```"):
-        fence_lines = text.splitlines()
-        if len(fence_lines) >= 2 and fence_lines[-1].strip().startswith("```"):
-            text = "\n".join(fence_lines[1:-1]).strip()
     m_wrap = _MD_WRAPPER_RE.match(text)
     if m_wrap:
         text = m_wrap.group(1).strip()
@@ -181,8 +221,12 @@ def parse_vlm_markdown_blocks(content: str) -> list[str]:
             ]
         raise ValueError("VLM JSON transcript missing 'lines' array")
 
-    # Normalize LaTeX delimiters: \[...\] -> $$...$$ and \(...\) -> $...$
-    text = _normalize_math_delimiters(text)
+    return _parse_vlm_markdown_body(text)
+
+
+def _parse_vlm_markdown_body(text: str) -> list[str]:
+    # Normalize LaTeX delimiters: \[...\] -> $$...$$ and \(...\) -> $...$ outside code fences
+    text = _normalize_math_outside_code_fences(text)
 
     blocks: list[str] = []
     lines = text.splitlines()
@@ -212,15 +256,13 @@ def parse_vlm_markdown_blocks(content: str) -> list[str]:
             blocks.append("\n".join(buf))
             continue
 
-        # OTSL table block
-        if "<fcel>" in ln or "<otsl>" in ln.lower():
+        # OTSL table block (including merged-cell tags <lcel>/<ucel>/<xcel>)
+        if "<fcel>" in ln.lower() or "<otsl>" in ln.lower():
             buf = [ln]
             i += 1
-            while i < n and (
-                "<fcel>" in lines[i]
-                or "<ecel>" in lines[i]
-                or "<nl>" in lines[i]
-                or "</otsl>" in lines[i].lower()
+            while i < n and any(
+                tag in lines[i].lower()
+                for tag in ("<fcel>", "<ecel>", "<lcel>", "<ucel>", "<xcel>", "<nl>", "</otsl>")
             ):
                 buf.append(lines[i].strip())
                 i += 1
@@ -346,7 +388,8 @@ class StructuredVlmDriver:
             )
 
         buf = io.BytesIO()
-        image.convert("RGB").save(buf, format="PNG", compress_level=1)
+        rgb_img = image if image.mode == "RGB" else image.convert("RGB")
+        rgb_img.save(buf, format="PNG", compress_level=1)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
 
         payload: dict[str, Any] = {
@@ -371,13 +414,39 @@ class StructuredVlmDriver:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
         client = self._thread_client()
-        resp = client.post(f"{self.endpoint}/chat/completions", headers=headers, json=payload)
-        resp.raise_for_status()
-        data = resp.json()
+        data: dict[str, Any] | None = None
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            try:
+                resp = client.post(
+                    f"{self.endpoint}/chat/completions", headers=headers, json=payload
+                )
+                if resp.status_code in {429, 500, 502, 503, 504} and attempt < 2:
+                    import time
 
-        choice = data["choices"][0]
+                    time.sleep(min(8.0, 0.5 * (2**attempt)))
+                    continue
+                resp.raise_for_status()
+                data = resp.json()
+                break
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                last_exc = exc
+                if attempt < 2:
+                    import time
+
+                    time.sleep(min(8.0, 0.5 * (2**attempt)))
+                    continue
+                raise
+        if not isinstance(data, dict):
+            raise RuntimeError(f"VLM request failed after retries: {last_exc}")
+
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ValueError("VLM response missing valid 'choices' entry")
+        choice = choices[0]
         truncated = str(choice.get("finish_reason") or "") == "length"
-        raw_content = str(choice["message"]["content"] or "").strip()
+        msg = choice.get("message")
+        raw_content = str(msg.get("content") or "").strip() if isinstance(msg, dict) else ""
         parsed_lines = parse_vlm_structured_lines(raw_content, page_size_pt=page_size_pt)
         return PageTranscript(
             lines=tuple(parsed_lines),

@@ -34,6 +34,35 @@ def _top_layer(module_name: str) -> str | None:
     return parts[1]
 
 
+def _iter_imported_modules(
+    node: ast.AST,
+    *,
+    current_mod: str,
+    is_package_init: bool,
+) -> list[tuple[int, str]]:
+    """Resolve both absolute and relative ``import`` / ``from ... import`` targets."""
+    out: list[tuple[int, str]] = []
+    if isinstance(node, ast.Import):
+        for alias in node.names:
+            out.append((node.lineno, alias.name))
+    elif isinstance(node, ast.ImportFrom):
+        if node.level > 0:
+            pkg_parts = current_mod.split(".") if is_package_init else current_mod.split(".")[:-1]
+            trim = node.level - 1
+            base_parts = pkg_parts[: len(pkg_parts) - trim] if trim <= len(pkg_parts) else []
+            if node.module:
+                base_parts = [*base_parts, *node.module.split(".")]
+            base = ".".join(base_parts)
+        else:
+            base = node.module or ""
+        if base:
+            out.append((node.lineno, base))
+            for alias in node.names:
+                if alias.name != "*":
+                    out.append((node.lineno, f"{base}.{alias.name}"))
+    return out
+
+
 def main() -> int:
     root = Path("ubt")
     modules: dict[str, Path] = {}
@@ -49,34 +78,37 @@ def main() -> int:
 
     for mod, path in sorted(modules.items()):
         src_layer = _top_layer(mod)
+        is_pkg = path.name == "__init__.py"
         tree = ast.parse(path.read_text(encoding="utf-8"))
+        seen_violations: set[tuple[int, str]] = set()
         for node in ast.walk(tree):
-            if not isinstance(node, ast.ImportFrom) or not node.module:
-                continue
-            target_mod = node.module
-            dst_layer = _top_layer(target_mod)
-            if (
-                src_layer in _LAYER_ORDER
-                and dst_layer in _LAYER_ORDER
-                and src_layer != dst_layer
-                and _LAYER_ORDER[src_layer] < _LAYER_ORDER[dst_layer]
+            for lineno, target_mod in _iter_imported_modules(
+                node, current_mod=mod, is_package_init=is_pkg
             ):
-                layer_violations.append(
-                    f"{path}:{node.lineno}: {src_layer} -> {dst_layer} ({target_mod})"
-                )
+                dst_layer = _top_layer(target_mod)
+                if (
+                    src_layer in _LAYER_ORDER
+                    and dst_layer in _LAYER_ORDER
+                    and src_layer != dst_layer
+                    and _LAYER_ORDER[src_layer] < _LAYER_ORDER[dst_layer]
+                ):
+                    key = (lineno, dst_layer)
+                    if key not in seen_violations:
+                        seen_violations.add(key)
+                        layer_violations.append(
+                            f"{path}:{lineno}: {src_layer} -> {dst_layer} ({target_mod})"
+                        )
 
         # Top-level edges for Tarjan SCC cycle check
         for node in tree.body:
-            if isinstance(node, ast.ImportFrom) and node.module:
-                base = node.module
-                for alias in node.names:
-                    for cand in (f"{base}.{alias.name}", base):
-                        name = cand
-                        while name and name not in modules:
-                            name = name.rsplit(".", 1)[0] if "." in name else ""
-                        if name and name != mod:
-                            graph[mod].add(name)
-                            break
+            for _lineno, cand in _iter_imported_modules(
+                node, current_mod=mod, is_package_init=is_pkg
+            ):
+                name = cand
+                while name and name not in modules:
+                    name = name.rsplit(".", 1)[0] if "." in name else ""
+                if name and name != mod:
+                    graph[mod].add(name)
 
     index = 0
     indices: dict[str, int] = {}

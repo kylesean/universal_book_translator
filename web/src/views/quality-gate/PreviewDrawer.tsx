@@ -91,6 +91,7 @@ export function PreviewDrawer({
               <iframe
                 src={artifactDownloadUrl(jobId, item.artifact_id, { inline: true })}
                 title={title}
+                sandbox={item.format.toLowerCase() === 'html' ? '' : undefined}
                 className="relative z-10 size-full border-0"
                 onLoad={() => setLoaded(true)}
                 onError={() => {

@@ -8,6 +8,7 @@ stable cacheable system prompt prefix (book brief + style profile + glossary).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 from collections.abc import Sequence
 from typing import Any, Protocol
@@ -76,7 +77,7 @@ def build_cacheable_system_prefix(
     ]
     if glossary:
         lines.append("Mandatory glossary (always use exact target term when source term appears):")
-        for term in sorted(glossary, key=lambda t: t.source_term.lower()):
+        for term in sorted(glossary, key=lambda t: (t.source_term.lower(), t.source_term)):
             tag = "STRICT" if term.strict else "PREFER"
             lines.append(f"- [{tag}] {term.source_term} -> {term.target_term}")
     return "\n".join(lines)
@@ -212,18 +213,26 @@ class OpenAICompatibleClient:
                 resp = await client.post(
                     f"{self._api_base}/chat/completions", headers=headers, json=body
                 )
-                if resp.status_code == 400 and body["response_format"]["type"] == "json_schema":
-                    body["response_format"] = {"type": "json_object"}
-                    resp = await client.post(
-                        f"{self._api_base}/chat/completions", headers=headers, json=body
-                    )
+                if resp.status_code == 400 and "response_format" in body:
+                    if body["response_format"].get("type") == "json_schema":
+                        body["response_format"] = {"type": "json_object"}
+                        resp = await client.post(
+                            f"{self._api_base}/chat/completions", headers=headers, json=body
+                        )
+                    if (
+                        resp.status_code == 400
+                        and body["response_format"].get("type") == "json_object"
+                    ):
+                        body.pop("response_format", None)
+                        resp = await client.post(
+                            f"{self._api_base}/chat/completions", headers=headers, json=body
+                        )
                 if resp.status_code in _RETRYABLE_STATUS_CODES and attempt < 3:
                     retry_after = resp.headers.get("retry-after", "").strip()
-                    delay = (
-                        float(retry_after)
-                        if retry_after.isdigit()
-                        else min(8.0, 0.5 * (2**attempt))
-                    )
+                    delay = min(8.0, 0.5 * (2**attempt))
+                    if retry_after:
+                        with contextlib.suppress(ValueError):
+                            delay = max(0.0, float(retry_after))
                     await asyncio.sleep(min(delay, 30.0))
                     continue
                 resp.raise_for_status()
@@ -238,10 +247,24 @@ class OpenAICompatibleClient:
         if data is None:
             raise RuntimeError(f"LLM request failed after retries: {last_exc}")
 
-        choice = data["choices"][0]
-        if str(choice.get("finish_reason") or "") == "length":
+        choices = data.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise RuntimeError("LLM response missing valid 'choices' entry")
+        choice = choices[0]
+        finish_reason = str(choice.get("finish_reason") or "")
+        if finish_reason == "length":
             raise RuntimeError("LLM response truncated (finish_reason='length')")
-        content = str(choice["message"]["content"] or "").strip()
+        if finish_reason == "content_filter":
+            raise RuntimeError("LLM response blocked by content filter")
+        msg = choice.get("message")
+        raw_content = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(raw_content, str) or not raw_content.strip():
+            raise RuntimeError("LLM response returned empty message content")
+        content = raw_content.strip()
+        if content.startswith("```"):
+            lines = content.splitlines()
+            if len(lines) >= 2 and lines[-1].strip().startswith("```"):
+                content = "\n".join(lines[1:-1]).strip()
         parsed = StructuredTranslationBatch.model_validate_json(content)
         return {item.block_id: sanitize_xml_text(item.text) for item in parsed.translations}
 

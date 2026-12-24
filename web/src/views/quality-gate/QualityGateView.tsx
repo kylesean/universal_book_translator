@@ -105,7 +105,12 @@ export function QualityGateView() {
   const [quickEditDraft, setQuickEditDraft] = useState('')
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
   const [layout, setLayout] = useState<LayoutVariant>('single')
-  const [allowIssues, setAllowIssues] = useState(false)
+  const [allowIssuesByJob, setAllowIssuesByJob] = useState<Record<string, boolean>>({})
+  const allowIssues = Boolean(jobId && allowIssuesByJob[jobId])
+  const setAllowIssues = (checked: boolean) => {
+    if (!jobId) return
+    setAllowIssuesByJob((prev) => ({ ...prev, [jobId]: checked }))
+  }
 
   const quickEditBlock = quickEditBlockId
     ? blocks.find((b) => b.block_id === quickEditBlockId) ?? null
@@ -135,10 +140,16 @@ export function QualityGateView() {
   }
 
   const handleCopyJobId = () => {
-    void navigator.clipboard.writeText(jobId)
-    setCopiedId(true)
-    toast.push(t.quality.jobIdCopied, 'success')
-    setTimeout(() => setCopiedId(false), 1500)
+    navigator.clipboard
+      .writeText(jobId)
+      .then(() => {
+        setCopiedId(true)
+        toast.push(t.quality.jobIdCopied, 'success')
+        setTimeout(() => setCopiedId(false), 1500)
+      })
+      .catch(() => {
+        toast.push(isZh ? '无法访问剪贴板' : 'Clipboard unavailable', 'error')
+      })
   }
 
   const handleExport = () => {

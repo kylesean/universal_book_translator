@@ -57,6 +57,7 @@ export function NewJobWizard() {
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const glossaryInputRef = useRef<HTMLInputElement>(null)
+  const assessReqIdRef = useRef(0)
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
   const [glossaryFile, setGlossaryFile] = useState<File | null>(null)
@@ -80,11 +81,16 @@ export function NewJobWizard() {
   const submitError = uploadMutation.error?.message ?? pathMutation.error?.message ?? null
 
   const runAssess = (file: File, nextPages = pages, nextPass = pdfPassword) => {
+    const reqId = ++assessReqIdRef.current
     assessMutation.mutate(
       { file, pages: nextPages, pdfPassword: nextPass },
       {
-        onSuccess: (res) => setAssessment(res),
-        onError: () => setAssessment(null),
+        onSuccess: (res) => {
+          if (assessReqIdRef.current === reqId) setAssessment(res)
+        },
+        onError: () => {
+          if (assessReqIdRef.current === reqId) setAssessment(null)
+        },
       }
     )
   }

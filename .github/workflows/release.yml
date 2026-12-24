@@ -28,6 +28,7 @@ jobs:
         with:
           ref: ${{ inputs.tag || github.ref }}
           persist-credentials: false
+          persist-credentials: false
 
       - name: Resolve release tag
         id: tag
@@ -78,11 +79,12 @@ jobs:
       - name: Setup Bun & Verify Console
         uses: oven-sh/setup-bun@v2
 
-      - name: Console Lint & Build
+      - name: Console Lint, Test & Build
         run: |
           cd web
           bun install --frozen-lockfile
           bun run lint
+          bun run test
           bun run build
 
       - name: Install typst and CJK fonts
@@ -114,6 +116,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
 
       - uses: oven-sh/setup-bun@v2
 
@@ -164,12 +167,15 @@ jobs:
       contents: read
       packages: write
     needs: [gate, build-dist]
+    outputs:
+      is_prerelease: ${{ steps.tag.outputs.is_prerelease }}
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
 
       - name: Resolve release tag
         id: tag
@@ -233,12 +239,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
         with:
           ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
 
       - name: Resolve release tag
         id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          tag="${{ inputs.tag || github.ref_name }}"
+          tag="${INPUT_TAG:-$REF_NAME}"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
       - name: Download Distribution Artifacts
@@ -257,4 +267,4 @@ jobs:
             dist/SHA256SUMS.txt
           generate_release_notes: true
           draft: false
-          prerelease: false
+          prerelease: ${{ needs.build-docker.outputs.is_prerelease == 'true' }}

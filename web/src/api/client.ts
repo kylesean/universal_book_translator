@@ -9,6 +9,7 @@ type Schemas = components['schemas']
 
 export type ArtifactRecord = Schemas['ArtifactRecord']
 export type AssessResponse = Schemas['AssessResponse']
+export type BlockEditResult = Schemas['BlockEditResult']
 export type BlockRecord = Schemas['BlockRecord']
 export type DoctorCheckItem = Schemas['DoctorCheckItem']
 export type DoctorReport = Schemas['DoctorReport']
@@ -64,6 +65,22 @@ function buildHeaders(extra?: HeadersInit): Headers {
   return headers
 }
 
+const authExpiredListeners = new Set<() => void>()
+
+export function subscribeAuthExpired(listener: () => void): () => void {
+  authExpiredListeners.add(listener)
+  return () => {
+    authExpiredListeners.delete(listener)
+  }
+}
+
+function notifyAuthExpired(): void {
+  useUiStore.getState().setApiToken('')
+  for (const listener of authExpiredListeners) {
+    listener()
+  }
+}
+
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, {
     ...init,
@@ -71,6 +88,9 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
     headers: buildHeaders(init?.headers),
   })
   if (!res.ok) {
+    if (res.status === 401 && url !== '/api/auth/session') {
+      notifyAuthExpired()
+    }
     let msg = `${res.status} ${res.statusText}`
     try {
       const data = (await res.json()) as { detail?: string }
@@ -100,12 +120,10 @@ export async function signIn(token: string): Promise<boolean> {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ token: trimmed }),
   })
-  if (!res.ok) {
-    useUiStore.getState().setApiToken('')
-    return false
-  }
-  useUiStore.getState().setApiToken(trimmed)
-  return true
+  // Rely on the server-issued HttpOnly revocable cookie instead of keeping
+  // the master UBT_API_TOKEN readable in JS sessionStorage.
+  useUiStore.getState().setApiToken('')
+  return res.ok
 }
 
 export async function signOut(): Promise<void> {
@@ -143,9 +161,11 @@ export function triggerBrowserDownload(url: string, filename?: string): void {
 export function subscribeJobEvents(
   jobId: string,
   onEvent: (frame: JobEventFrame) => void,
-  onError?: () => void
+  onError?: () => void,
+  afterSeq = 0
 ): () => void {
-  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events`, {
+  const query = afterSeq > 0 ? `?after_seq=${afterSeq}` : ''
+  const es = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/events${query}`, {
     withCredentials: true,
   })
   const handle = (ev: MessageEvent<string>) => {
@@ -267,7 +287,7 @@ export const api = {
   },
 
   editBlock: (jobId: string, blockId: string, translatedText: string) =>
-    requestJson<unknown>(
+    requestJson<BlockEditResult>(
       `/api/jobs/${encodeURIComponent(jobId)}/blocks/${encodeURIComponent(blockId)}`,
       {
         method: 'PATCH',

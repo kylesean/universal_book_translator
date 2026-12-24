@@ -261,14 +261,16 @@ def bundled_font_dir(*, verify_digests: bool = False) -> Path | None:
     return directory
 
 
-#: Script coverage the bundled set actually provides. Derived from
+#: Script coverage the bundled set actually provides. Derived once from
 #: ``BUNDLED_FONTS[*].scripts`` so the declaration lives in one place.
+_BUNDLED_SCRIPT_COVERAGE: frozenset[str] = frozenset(
+    script for face in BUNDLED_FONTS for script in face.scripts
+)
+
+
 def bundled_script_coverage() -> frozenset[str]:
     """Scripts this font set can typeset without any system font."""
-    covered: set[str] = set()
-    for face in BUNDLED_FONTS:
-        covered.update(face.scripts)
-    return frozenset(covered)
+    return _BUNDLED_SCRIPT_COVERAGE
 
 
 #: Target-language script -> the coverage token that must be present before
@@ -333,7 +335,12 @@ def _lang_token(target_lang: str | None) -> str:
     return _LANG_SCRIPT_TOKEN.get(tag) or _LANG_SCRIPT_TOKEN.get(tag.split("-")[0], "")
 
 
-def can_isolate(target_lang: str | None, *, verify_digests: bool = False) -> bool:
+def can_isolate(
+    target_lang: str | None,
+    *,
+    verify_digests: bool = False,
+    directory: Path | None = None,
+) -> bool:
     """Whether system fonts may be ignored for this target without losing glyphs.
 
     Both conditions must hold:
@@ -341,21 +348,15 @@ def can_isolate(target_lang: str | None, *, verify_digests: bool = False) -> boo
     1. the bundled set is installed and complete, and
     2. it declares coverage for this target's script.
 
-    ``False`` is not a failure — the caller compiles with system fonts
-    available, which is the previous behaviour, and reports ``bundled: false``
-    because the output is no longer host-independent.
-
-    **Why the second condition carries the weight.** ``--ignore-system-fonts``
-    is the only flag that makes the render reproducible, but it is absolute:
-    Typst then sees nothing outside ``--font-path``. The SC subset measures 0%
-    kana and 0% hangul, so applying it to a Japanese or Korean book typesets
-    every page as tofu — strictly worse than a non-reproducible good page.
+    Pass an already-validated ``directory`` from :func:`bundled_font_dir` to
+    avoid re-stating every bundled font file on the compile hot path.
     """
-    directory = bundled_font_dir(verify_digests=verify_digests)
-    if directory is None:
-        return False
     token = _lang_token(target_lang)
-    return bool(token) and token in bundled_script_coverage()
+    if not token or token not in bundled_script_coverage():
+        return False
+    if directory is not None and not verify_digests:
+        return True
+    return bundled_font_dir(verify_digests=verify_digests) is not None
 
 
 class FontDigestMismatch(RuntimeError):

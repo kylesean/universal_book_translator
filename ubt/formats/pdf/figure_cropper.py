@@ -41,15 +41,6 @@ class CroppedRegion:
     caption: str = ""
 
 
-def _rect_intersects_padded(a: Any, b: Any, pad: float) -> bool:
-    return not (
-        float(a.x1) + pad < float(b.x0)
-        or float(b.x1) + pad < float(a.x0)
-        or float(a.y1) + pad < float(b.y0)
-        or float(b.y1) + pad < float(a.y0)
-    )
-
-
 def _is_horizontal_rule(rect: Any, page_w: float) -> bool:
     w = abs(float(rect.x1) - float(rect.x0))
     h = abs(float(rect.y1) - float(rect.y0))
@@ -108,23 +99,107 @@ def _cluster_primitives(
     *,
     pad: float = 16.0,
 ) -> list[tuple[Any, int]]:
-    """Agglomeratively cluster ``(rect, weight)`` primitives within ``pad`` points."""
-    clusters: list[list[Any]] = []
-    for rect, weight in primitives:
-        merged_idx = [
-            idx for idx, (cr, _) in enumerate(clusters) if _rect_intersects_padded(cr, rect, pad)
-        ]
-        if not merged_idx:
-            clusters.append([pymupdf.Rect(rect), weight])
+    """Agglomeratively cluster ``(rect, weight)`` primitives within ``pad`` points via Grid + Union-Find."""
+    n = len(primitives)
+    if n == 0:
+        return []
+
+    coords: list[tuple[float, float, float, float, int]] = [
+        (float(r.x0), float(r.y0), float(r.x1), float(r.y1), int(w)) for r, w in primitives
+    ]
+    parent = list(range(n))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    # Pass 1: spatial hash grid over primitive rects + Union-Find (O(N), zero removals)
+    cell_size = max(pad * 2.0, 32.0)
+    inv_cell = 1.0 / cell_size
+    grid: dict[tuple[int, int], list[int]] = {}
+
+    for i, (x0, y0, x1, y1, _w) in enumerate(coords):
+        cx0 = int((x0 - pad) * inv_cell)
+        cx1 = int((x1 + pad) * inv_cell)
+        cy0 = int((y0 - pad) * inv_cell)
+        cy1 = int((y1 + pad) * inv_cell)
+        if (cx1 - cx0 + 1) * (cy1 - cy0 + 1) <= 64:
+            ri = _find(i)
+            for cx in range(cx0, cx1 + 1):
+                for cy in range(cy0, cy1 + 1):
+                    bucket = grid.get((cx, cy))
+                    if bucket is not None:
+                        for j in bucket:
+                            rj = _find(j)
+                            if rj != ri:
+                                ox0, oy0, ox1, oy1, _ = coords[j]
+                                if not (
+                                    ox1 + pad < x0
+                                    or x1 + pad < ox0
+                                    or oy1 + pad < y0
+                                    or y1 + pad < oy0
+                                ):
+                                    parent[rj] = ri
+                        bucket.append(i)
+                    else:
+                        grid[(cx, cy)] = [i]
+
+    comp_boxes: dict[int, list[Any]] = {}
+    for i, (x0, y0, x1, y1, w) in enumerate(coords):
+        root = _find(i)
+        box = comp_boxes.get(root)
+        if box is None:
+            comp_boxes[root] = [x0, y0, x1, y1, w]
         else:
-            base = pymupdf.Rect(rect)
-            total_w = weight
-            for idx in reversed(merged_idx):
-                cr, cw = clusters.pop(idx)
-                base |= cr
-                total_w += cw
-            clusters.append([base, total_w])
-    return [(c[0], int(c[1])) for c in clusters]
+            if x0 < box[0]:
+                box[0] = x0
+            if y0 < box[1]:
+                box[1] = y0
+            if x1 > box[2]:
+                box[2] = x1
+            if y1 > box[3]:
+                box[3] = y1
+            box[4] += w
+
+    boxes = list(comp_boxes.values())
+    if len(boxes) <= 1:
+        return [(pymupdf.Rect(b[0], b[1], b[2], b[3]), int(b[4])) for b in boxes]
+
+    # Pass 2: sweep-line transitive bbox merge over compact Pass-1 components
+    merged = True
+    while merged:
+        merged = False
+        boxes.sort(key=lambda b: b[0])
+        out: list[list[Any]] = []
+        used = [False] * len(boxes)
+        for i, bi in enumerate(boxes):
+            if used[i]:
+                continue
+            x0, y0, x1, y1, w = bi
+            for j in range(i + 1, len(boxes)):
+                if used[j]:
+                    continue
+                bj = boxes[j]
+                if bj[0] > x1 + pad:
+                    break
+                if not (bj[3] + pad < y0 or y1 + pad < bj[1]):
+                    if bj[0] < x0:
+                        x0 = bj[0]
+                    if bj[1] < y0:
+                        y0 = bj[1]
+                    if bj[2] > x1:
+                        x1 = bj[2]
+                    if bj[3] > y1:
+                        y1 = bj[3]
+                    w += bj[4]
+                    used[j] = True
+                    merged = True
+            out.append([x0, y0, x1, y1, w])
+        boxes = out
+
+    return [(pymupdf.Rect(b[0], b[1], b[2], b[3]), int(b[4])) for b in boxes]
 
 
 def extract_page_visual_regions(
@@ -133,6 +208,7 @@ def extract_page_visual_regions(
     *,
     include_tables: bool = True,
     dpi: int = DEFAULT_FIGURE_DPI,
+    text_dict: dict[str, Any] | None = None,
 ) -> list[CroppedRegion]:
     """Detect vector/raster figure (and optionally table) regions and crop them at high DPI."""
     crop = page.cropbox
@@ -141,7 +217,8 @@ def extract_page_visual_regions(
     if page_w <= 0 or page_h <= 0:
         return []
 
-    text_dict = page.get_text("dict", clip=crop)
+    if text_dict is None:
+        text_dict = page.get_text("dict", clip=crop)
     raw_blocks = list(text_dict.get("blocks", ()))
 
     text_blocks: list[tuple[str, Any]] = []
@@ -239,6 +316,9 @@ def extract_page_visual_regions(
             min(float(crop.y1), float(expanded.y1) + DELIVERED_BLEED_PT),
         )
         for pr in prose_rects:
+            # Guard with horizontal overlap so right-column prose never clips a left-column figure
+            if float(pr.x1) < float(clip.x0) or float(pr.x0) > float(clip.x1):
+                continue
             # Only clamp against prose lines sitting *outside* the figure (above or below)
             if float(pr.y1) <= float(expanded.y0) + 4.0 and float(pr.y1) > float(clip.y0):
                 clip.y0 = min(float(expanded.y0), float(pr.y1) + 1.0)

@@ -75,7 +75,7 @@ _SHARED: dict[str, str] = {
 # General/display command vocabulary. The inline table admits it (see
 # INLINE_SYMBOLS) because paragraph-level context math uses the same commands.
 _DISPLAY_ONLY: dict[str, str] = {
-    "Leftarrow": "<=",
+    "Leftarrow": "arrow.l.double",
     "Leftrightarrow": "<=>",
     "Rightarrow": "=>",
     "argmax": "arg max",
