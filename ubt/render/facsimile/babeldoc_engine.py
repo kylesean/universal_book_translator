@@ -195,7 +195,11 @@ def compile_facsimile_pdf(
     src = Path(source_pdf).resolve()
     if not src.is_file():
         raise FileNotFoundError(f"Original source PDF not found for facsimile export: {src}")
-    if src.suffix.lower() != ".pdf":
+    is_pdf = src.suffix.lower() == ".pdf"
+    if not is_pdf:
+        with src.open("rb") as fh:
+            is_pdf = fh.read(5) == b"%PDF-"
+    if not is_pdf:
         raise ValueError(
             f"Facsimile PDF export requires a PDF source document (got {src.suffix!r})"
         )

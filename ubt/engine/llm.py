@@ -22,6 +22,19 @@ from ubt.store.models import BookMemoryRecord, GlossaryTerm
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)
+_DOT_LEADER_RE = re.compile(r"(?:\.\s*){6,}|(?:·\s*){6,}|(?:…\s*){3,}|_{8,}")
+
+
+def _sanitize_source_for_llm(text: str) -> str:
+    """Collapse pathological TOC dot/underscore leaders before sending to an LLM.
+
+    Long dot-leader sequences (e.g. ``A.1 Setup . . . . . . . . . 21``) frequently
+    trigger infinite repetition loops on small/local LLMs. Collapsing them only on
+    the outbound prompt preserves the original IR ``source_text`` intact.
+    """
+    if "." not in text and "·" not in text and "…" not in text and "_" not in text:
+        return text
+    return _DOT_LEADER_RE.sub(" ... ", text)
 
 
 class BlockTranslationItem(BaseModel):
@@ -411,6 +424,7 @@ class OpenAICompatibleClient:
         schema_name: str,
         schema: dict[str, Any],
         temperature: float = 0.2,
+        max_tokens: int | None = None,
     ) -> str:
         body: dict[str, Any] = {
             "model": self._model,
@@ -428,6 +442,8 @@ class OpenAICompatibleClient:
                 },
             },
         }
+        if max_tokens is not None and max_tokens > 0:
+            body["max_tokens"] = int(max_tokens)
         headers = {"Content-Type": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
@@ -506,20 +522,26 @@ class OpenAICompatibleClient:
         context_before: Sequence[str] = (),
         repair_feedback: dict[str, list[str]] | None = None,
     ) -> dict[str, str]:
+        sanitized_blocks = [(bid, _sanitize_source_for_llm(src)) for bid, src in blocks]
         user_payload: dict[str, Any] = {
-            "blocks": [{"block_id": bid, "source": src} for bid, src in blocks],
+            "blocks": [{"block_id": bid, "source": src} for bid, src in sanitized_blocks],
         }
         if context_before:
             user_payload["preceding_context"] = list(context_before)
         if repair_feedback:
             user_payload["repair_errors_to_fix"] = repair_feedback
 
+        total_src_chars = sum(len(src) for _, src in sanitized_blocks)
+        dynamic_max_tokens = min(
+            8192, max(1024, int(total_src_chars * 1.8) + 256 + len(sanitized_blocks) * 48)
+        )
         content = await self._post_structured_json(
             system_content=system_prefix,
             user_payload=user_payload,
             schema_name="ubt_translations",
             schema=_TRANSLATION_JSON_SCHEMA,
             temperature=0.2,
+            max_tokens=dynamic_max_tokens,
         )
         parsed = StructuredTranslationBatch.model_validate_json(content)
         return {item.block_id: sanitize_xml_text(item.text) for item in parsed.translations}
@@ -549,6 +571,7 @@ class OpenAICompatibleClient:
             schema_name="ubt_book_memory",
             schema=_BOOK_MEMORY_JSON_SCHEMA,
             temperature=0.1,
+            max_tokens=4096,
         )
         parsed = json.loads(content)
         if not isinstance(parsed, dict):

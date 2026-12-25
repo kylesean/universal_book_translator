@@ -177,6 +177,19 @@ class ExportResult(BaseModel):
     artifact_findings: tuple[GateFinding, ...] = ()
 
 
+def _is_safe_for_tm(src: str, trg: str, target_lang: str) -> bool:
+    """Reject obvious block-misalignment length explosions before polluting global TM."""
+    s = src.strip()
+    t = trg.strip()
+    if not s or not t:
+        return False
+    lang_base = target_lang.strip().lower().split("-")[0].split("_")[0]
+    mult = 3.5 if lang_base in {"zh", "ja", "ko"} else 5.0
+    if len(s) < 80:
+        return len(t) <= max(120, int(len(s) * mult))
+    return (len(t) / len(s)) <= mult
+
+
 class TranslationEngine:
     """Single canonical UBT translation engine."""
 
@@ -666,7 +679,8 @@ class TranslationEngine:
             ]
             if rep.passed:
                 accepted.append(bid)
-                tm_updates.append((source_lang, job.target_lang, blk.source_text, trg))
+                if _is_safe_for_tm(blk.source_text, trg, job.target_lang):
+                    tm_updates.append((source_lang, job.target_lang, blk.source_text, trg))
             else:
                 failed[bid] = list(rep.failures)
 
@@ -725,7 +739,9 @@ class TranslationEngine:
             for f in rep.findings
         ]
         tm_pair = (
-            (job.source_lang or "auto", job.target_lang, blk.source_text) if rep.passed else None
+            (job.source_lang or "auto", job.target_lang, blk.source_text)
+            if rep.passed and _is_safe_for_tm(blk.source_text, translated_text, job.target_lang)
+            else None
         )
         rec = self._store.edit_block_atomic(
             job_id,

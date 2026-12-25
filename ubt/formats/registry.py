@@ -36,6 +36,20 @@ EXPORT_FORMAT_SUFFIX: dict[ExportFormat, str] = {
 }
 
 
+def _is_pdf_file(path: Path) -> bool:
+    """Return True if ``path`` has a ``.pdf`` suffix or starts with ``%PDF-`` magic bytes."""
+    p = Path(path)
+    if p.suffix.lower() == ".pdf":
+        return True
+    try:
+        if p.is_file():
+            with p.open("rb") as fh:
+                return fh.read(5) == b"%PDF-"
+    except OSError:
+        pass
+    return False
+
+
 def resolve_format(
     source_path: Path,
     *,
@@ -44,7 +58,7 @@ def resolve_format(
 ) -> FormatCodec:
     """Resolve the canonical :class:`FormatCodec` for ``source_path``."""
     suffix = Path(source_path).suffix.lower()
-    if suffix == ".pdf":
+    if _is_pdf_file(source_path):
         return PdfCodec(parser=pdf_parser, vlm_driver=vlm_driver)
     if suffix == ".epub":
         return EpubCodec()
@@ -115,7 +129,7 @@ def export_document(
                 f"(got {export_format!r})."
             )
         if not effective_opts.source_pdf_path:
-            if source_path is not None and Path(source_path).suffix.lower() == ".pdf":
+            if source_path is not None and _is_pdf_file(source_path):
                 effective_opts = effective_opts.model_copy(
                     update={"source_pdf_path": str(Path(source_path).resolve())}
                 )

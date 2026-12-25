@@ -171,9 +171,9 @@ def check_completeness_and_language(
             )
 
     # Extreme length collapse / runaway batch duplication guard (wide zero-false-positive bounds)
+    lang_base = target_lang.strip().lower().split("-")[0].split("_")[0]
     if len(src) >= 80:
         ratio = len(trg) / max(1, len(src))
-        lang_base = target_lang.strip().lower().split("-")[0].split("_")[0]
         max_ratio = 2.8 if lang_base in {"zh", "ja", "ko"} else 4.5
         if ratio < 0.10 or ratio > max_ratio:
             findings.append(
@@ -187,6 +187,27 @@ def check_completeness_and_language(
                         "source_len": len(src),
                         "target_len": len(trg),
                         "ratio": round(ratio, 3),
+                    },
+                )
+            )
+    elif len(src) > 0:
+        # Catch short-block misalignment (e.g. heading "Abstract" receiving the entire abstract body)
+        short_max = max(140, int(len(src) * (3.5 if lang_base in {"zh", "ja", "ko"} else 5.0)))
+        if len(trg) > short_max:
+            findings.append(
+                GateFinding(
+                    gate="completeness_and_language",
+                    severity="major",
+                    passed=False,
+                    message=(
+                        f"Short-block translation length explosion ({len(trg)} chars vs "
+                        f"{len(src)} source chars; likely block misalignment)"
+                    ),
+                    block_id=block.block_id,
+                    evidence={
+                        "source_len": len(src),
+                        "target_len": len(trg),
+                        "max_allowed": short_max,
                     },
                 )
             )
