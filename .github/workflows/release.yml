@@ -106,6 +106,12 @@ jobs:
           PYTHONIOENCODING: "utf-8"
         run: uv run pytest tests/unit -q --tb=short
 
+      - name: Browser E2E Test Suite (Playwright + real ubt serve)
+        run: |
+          cd web
+          bunx playwright install --with-deps chromium
+          bun run test:e2e
+
   build-dist:
     name: Build & Verify Wheel/Sdist
     needs: [gate]
