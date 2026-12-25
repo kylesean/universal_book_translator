@@ -75,3 +75,9 @@ jobs:
           bun run lint
           bun run test
           bun run build
+
+      - name: Browser E2E test suite (Playwright + real ubt serve)
+        run: |
+          cd web
+          bunx playwright install --with-deps chromium
+          bun run test:e2e

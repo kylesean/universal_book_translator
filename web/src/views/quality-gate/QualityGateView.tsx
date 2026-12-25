@@ -289,7 +289,10 @@ export function QualityGateView() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          {summary.needs_review_blocks > 0 || summary.pending_blocks > 0 ? (
+          {(Boolean(summary.job.config?.trial_scope) &&
+          Number(summary.job.config?.remaining_section_count ?? 0) > 0
+            ? summary.needs_review_blocks > 0
+            : summary.needs_review_blocks > 0 || summary.pending_blocks > 0) ? (
             <Button
               variant="outline"
               size="sm"

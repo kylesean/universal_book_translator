@@ -34,6 +34,9 @@ scripts/mathjax/node_modules/
 web/node_modules/
 node_modules/
 web/dist/
+web/playwright-report/
+web/test-results/
+web/blob-report/
 ubt/api/static/
 
 # Scratch notes and transient working files inside docs

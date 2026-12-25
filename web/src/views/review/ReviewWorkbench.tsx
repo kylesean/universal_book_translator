@@ -746,7 +746,7 @@ export function ReviewWorkbench() {
                             {isZh ? '撤销 AI 改写' : 'Undo AI'}
                           </Button>
                         ) : null}
-                        {providers.length > 1 ? (
+                        {providers.filter((p) => (p.role ?? 'fast') !== 'vision').length > 1 ? (
                           <select
                             aria-label={isZh ? '选择精修模型' : 'Refine provider'}
                             className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
@@ -754,9 +754,12 @@ export function ReviewWorkbench() {
                             onChange={(e) => setRefineProvider(e.target.value)}
                           >
                             <option value="">{isZh ? '默认模型' : 'Default model'}</option>
-                            {providers.map((p) => (
+                            {[
+                              ...providers.filter((p) => p.role === 'strong'),
+                              ...providers.filter((p) => (p.role ?? 'fast') === 'fast'),
+                            ].map((p) => (
                               <option key={p.name} value={p.name}>
-                                {p.name} ({p.model})
+                                {p.name} ({p.model}){p.role === 'strong' ? ' [Strong]' : ''}
                               </option>
                             ))}
                           </select>

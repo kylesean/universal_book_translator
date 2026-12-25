@@ -476,6 +476,7 @@ export function SystemDoctorView() {
                           className="size-7"
                           onClick={() => openEditProvider(prov)}
                           title={isZh ? '编辑' : 'Edit'}
+                          aria-label={isZh ? `编辑 ${prov.name}` : `Edit ${prov.name}`}
                         >
                           <Pencil className="size-3.5" />
                         </Button>
@@ -485,6 +486,7 @@ export function SystemDoctorView() {
                           className="size-7 text-muted-foreground hover:text-destructive"
                           onClick={() => setConfirmDeleteProv(prov.name)}
                           title={isZh ? '删除' : 'Delete'}
+                          aria-label={isZh ? `删除 ${prov.name}` : `Delete ${prov.name}`}
                         >
                           <Trash2 className="size-3.5" />
                         </Button>
@@ -524,8 +526,10 @@ export function SystemDoctorView() {
               <DoctorMetric
                 label="Stage-B Strong Model"
                 value={
-                  info?.cascade_enabled && info?.strong_model
-                    ? `${info.strong_model}${info.strong_provider ? ` [${info.strong_provider}]` : ''} (QE < ${(info.cascade_qe_threshold ?? 0.88).toFixed(2)}, max ${Math.round((info.cascade_max_fraction ?? 0.15) * 100)}%)`
+                  info?.strong_model
+                    ? info.cascade_enabled
+                      ? `${info.strong_model}${info.strong_provider ? ` [${info.strong_provider}]` : ''} (QE < ${(info.cascade_qe_threshold ?? 0.88).toFixed(2)}, max ${Math.round((info.cascade_max_fraction ?? 0.15) * 100)}%)`
+                      : `${info.strong_model}${info.strong_provider ? ` [${info.strong_provider}]` : ''} (${isZh ? '自动级联关闭，可手动触发精修' : 'auto-cascade off, manual polish ready'})`
                     : info?.cascade_enabled
                       ? isZh
                         ? '已开启（添加 Strong 角色供应商即可自动激活）'
@@ -534,7 +538,7 @@ export function SystemDoctorView() {
                         ? '已关闭'
                         : 'Disabled'
                 }
-                tone={info?.cascade_enabled && info?.strong_model ? 'ok' : 'skip'}
+                tone={info?.strong_model ? 'ok' : 'skip'}
                 mono={Boolean(info?.strong_model)}
               />
               <DoctorMetric

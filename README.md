@@ -253,8 +253,8 @@ uv run pytest tests/unit -q
 # Regenerate OpenAPI schema & TypeScript client types
 uv run python scripts/generate_api_types.py
 
-# Web Console lint & production build (React 19 + TanStack Query + Zustand + Vite + Bun)
-cd web && bun run lint && bun run build
+# Web Console lint, unit tests, production build & real-browser Playwright E2E
+cd web && bun run lint && bun run test && bun run build && bun run test:e2e
 ```
 
 ---

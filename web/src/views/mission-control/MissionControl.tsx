@@ -179,6 +179,14 @@ export function MissionControl() {
   const jobStatus = summary?.job.status
   const isRunning = jobStatus === 'running'
   const isPaused = jobStatus === 'paused'
+  const isTrialScope =
+    Boolean(summary?.job.config?.trial_scope) &&
+    Number(summary?.job.config?.remaining_section_count ?? 0) > 0
+  const repairableBlockCount = summary
+    ? isTrialScope
+      ? summary.needs_review_blocks
+      : summary.needs_review_blocks + summary.pending_blocks
+    : 0
   const activeRepairProgress =
     repairProgress && repairProgress.jobId === activeJobId ? repairProgress : null
   const activeRepairResult =
@@ -683,7 +691,9 @@ export function MissionControl() {
 
                 {summary.usage &&
                 ((summary.usage.llm_requests ?? 0) > 0 ||
-                  (summary.usage.translated_src_chars ?? 0) > 0) ? (
+                  (summary.usage.prompt_tokens ?? 0) > 0 ||
+                  ((summary.usage.translated_src_chars ?? 0) > 0 &&
+                    (summary.usage.elapsed_ms ?? 0) > 50)) ? (
                   <TelemetryStrip
                     usage={summary.usage}
                     remainingSrcChars={summary.remaining_src_chars ?? 0}
@@ -739,9 +749,13 @@ export function MissionControl() {
                               : isZh
                                 ? `翻译已全部执行完毕（${summary.completed_work_units}/${summary.total_work_units} 单元），当前等待审校或导出`
                                 : `Translation finished (${summary.completed_work_units}/${summary.total_work_units} units) — awaiting review or export`
-                            : isZh
-                              ? '翻译与硬不变量校验全部通过（100%），可直接编译导出成品'
-                              : 'All blocks translated and verified (100%) — ready to compile deliverables'}
+                            : isTrialScope
+                              ? isZh
+                                ? '已选试译章节校验全部通过，确认满意后可点击下方按钮展开剩余章节'
+                                : 'Selected trial chapters passed verification — expand remaining chapters below when ready'
+                              : isZh
+                                ? '翻译与硬不变量校验全部通过（100%），可直接编译导出成品'
+                                : 'All blocks translated and verified (100%) — ready to compile deliverables'}
                         </p>
                         {summary.open_critical_issues > 0 || summary.open_major_issues > 0 ? (
                           <p className="mt-0.5 opacity-90">
@@ -751,12 +765,12 @@ export function MissionControl() {
                                 : `Remaining ${summary.open_critical_issues} critical / ${summary.open_major_issues} major issue(s) could not be resolved automatically. Review manually or force export below.`
                               : isZh
                                 ? `检出 ${summary.open_critical_issues} 项严重 / ${summary.open_major_issues} 项重要告警${
-                                    summary.pending_blocks > 0
+                                    !isTrialScope && summary.pending_blocks > 0
                                       ? `（含 ${summary.pending_blocks} 个漏译块）`
                                       : ''
                                   }。可点击右侧「一键重译告警块」自动单块修复，前往审校工作台手动微调，或勾选强制导出。`
                                 : `${summary.open_critical_issues} critical / ${summary.open_major_issues} major finding(s)${
-                                    summary.pending_blocks > 0
+                                    !isTrialScope && summary.pending_blocks > 0
                                       ? ` (${summary.pending_blocks} untranslated)`
                                       : ''
                                   }. Auto-repair flagged blocks, edit in Review Workbench, or force export below.`}
@@ -764,7 +778,7 @@ export function MissionControl() {
                         ) : null}
                       </div>
                     </div>
-                    {summary.needs_review_blocks > 0 || summary.pending_blocks > 0 ? (
+                    {repairableBlockCount > 0 ? (
                       <div className="flex shrink-0 flex-wrap items-center gap-2">
                         {activeRepairResult ? (
                           <Button size="sm" className="h-7 text-xs" asChild>

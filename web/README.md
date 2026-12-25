@@ -44,9 +44,10 @@ Built with **React 19**, **TypeScript**, **Vite**, **Tailwind CSS**, **TanStack 
 
 ```bash
 cd web
-bun run lint    # oxlint check
-bun test        # unit tests
-bun run build   # tsc -b + vite production bundle -> web/dist
+bun run lint      # oxlint check
+bun run test      # unit tests (web/src)
+bun run build     # tsc -b + vite production bundle -> web/dist
+bun run test:e2e  # real-browser Playwright E2E suite against live ubt serve
 ```
 
 During Python wheel packaging, `hatch_build.py` bundles `web/dist` directly into the `ubt` package. In a local source checkout, `ubt serve` automatically resolves `web/dist` directly without extra copy steps (and displays a setup page at `/` if `web/dist` has not been built yet).

@@ -8,7 +8,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "bun test",
+    "test": "bun test src",
+    "test:e2e": "playwright test",
     "preview": "vite preview",
     "gen:api": "uv run --project .. python ../scripts/generate_api_types.py"
   },
@@ -49,6 +50,7 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.66.1",
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
