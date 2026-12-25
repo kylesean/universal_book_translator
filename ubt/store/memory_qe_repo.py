@@ -19,6 +19,7 @@ from ubt.store.models import (
     EventRecord,
     JobSummary,
     ProviderRecord,
+    ProviderRole,
     ProviderSecretRecord,
     QeScoreRecord,
     QeSummary,
@@ -48,11 +49,17 @@ class MemoryQeRepositoryMixin:
 
     # --- Model Providers ---------------------------------------------------
 
-    def list_providers(self) -> list[ProviderRecord]:
+    def list_providers(self, *, role: ProviderRole | None = None) -> list[ProviderRecord]:
         with self._lock:
-            rows = self._conn.execute(
-                "SELECT * FROM providers ORDER BY is_default DESC, name ASC"
-            ).fetchall()
+            if role is not None:
+                rows = self._conn.execute(
+                    "SELECT * FROM providers WHERE role = ? ORDER BY is_default DESC, name ASC",
+                    (role,),
+                ).fetchall()
+            else:
+                rows = self._conn.execute(
+                    "SELECT * FROM providers ORDER BY role ASC, is_default DESC, name ASC"
+                ).fetchall()
         return [_row_to_provider(r) for r in rows]
 
     def get_provider(self, name: str) -> ProviderSecretRecord | None:
@@ -62,14 +69,16 @@ class MemoryQeRepositoryMixin:
             ).fetchone()
         return _row_to_provider_secret(row) if row is not None else None
 
-    def get_default_provider(self) -> ProviderSecretRecord | None:
+    def get_default_provider(self, *, role: ProviderRole = "fast") -> ProviderSecretRecord | None:
         with self._lock:
             row = self._conn.execute(
-                "SELECT * FROM providers WHERE is_default = 1 LIMIT 1"
+                "SELECT * FROM providers WHERE role = ? AND is_default = 1 LIMIT 1",
+                (role,),
             ).fetchone()
             if row is None:
                 row = self._conn.execute(
-                    "SELECT * FROM providers ORDER BY updated_at DESC LIMIT 1"
+                    "SELECT * FROM providers WHERE role = ? ORDER BY updated_at DESC LIMIT 1",
+                    (role,),
                 ).fetchone()
         return _row_to_provider_secret(row) if row is not None else None
 
@@ -79,6 +88,8 @@ class MemoryQeRepositoryMixin:
         name: str,
         api_base: str,
         model: str,
+        role: ProviderRole = "fast",
+        vlm_preset: str = "auto",
         api_key: str | None = None,
         timeout_s: float = 120.0,
         max_concurrency: int = 4,
@@ -88,10 +99,13 @@ class MemoryQeRepositoryMixin:
         if not clean_name:
             raise ValueError("Provider name cannot be empty")
         clean_base = api_base.strip().rstrip("/")
+        clean_role: ProviderRole = role if role in {"fast", "strong", "vision"} else "fast"
+        clean_preset = (vlm_preset or "auto").strip() or "auto"
         now = _utc_now()
         with self._lock, self._tx():
             existing = self._conn.execute(
-                "SELECT api_base, api_key, is_default FROM providers WHERE name = ?", (clean_name,)
+                "SELECT api_base, api_key, role, is_default FROM providers WHERE name = ?",
+                (clean_name,),
             ).fetchone()
             # Never carry a stored API key over to a different api_base URL: doing so
             # would allow redirecting a saved provider to an attacker host to capture its key.
@@ -102,21 +116,32 @@ class MemoryQeRepositoryMixin:
                 final_key = str(existing["api_key"])
             else:
                 final_key = ""
-            has_any = self._conn.execute("SELECT COUNT(*) FROM providers").fetchone()[0]
-            make_default = is_default or (existing is None and has_any == 0)
+            has_any_in_role = self._conn.execute(
+                "SELECT COUNT(*) FROM providers WHERE role = ? AND name != ?",
+                (clean_role, clean_name),
+            ).fetchone()[0]
+            make_default = is_default or has_any_in_role == 0
             if make_default:
-                self._conn.execute("UPDATE providers SET is_default = 0")
-            final_default = (
-                1 if make_default else (int(existing["is_default"]) if existing is not None else 0)
+                self._conn.execute(
+                    "UPDATE providers SET is_default = 0 WHERE role = ?", (clean_role,)
+                )
+            same_role_default = (
+                existing is not None
+                and str(existing["role"]) == clean_role
+                and bool(existing["is_default"])
             )
+            final_default = 1 if (make_default or same_role_default) else 0
             self._conn.execute(
                 """
                 INSERT INTO providers(
-                    name, api_base, model, api_key, timeout_s, max_concurrency, is_default, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    name, api_base, model, role, vlm_preset, api_key, timeout_s,
+                    max_concurrency, is_default, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(name) DO UPDATE SET
                     api_base = excluded.api_base,
                     model = excluded.model,
+                    role = excluded.role,
+                    vlm_preset = excluded.vlm_preset,
                     api_key = excluded.api_key,
                     timeout_s = excluded.timeout_s,
                     max_concurrency = excluded.max_concurrency,
@@ -127,6 +152,8 @@ class MemoryQeRepositoryMixin:
                     clean_name,
                     clean_base,
                     model.strip(),
+                    clean_role,
+                    clean_preset,
                     final_key,
                     float(timeout_s),
                     int(max_concurrency),
@@ -134,6 +161,22 @@ class MemoryQeRepositoryMixin:
                     now,
                 ),
             )
+            if existing is not None and str(existing["role"]) != clean_role:
+                old_role = str(existing["role"])
+                has_old_def = self._conn.execute(
+                    "SELECT 1 FROM providers WHERE role = ? AND is_default = 1 LIMIT 1",
+                    (old_role,),
+                ).fetchone()
+                if has_old_def is None:
+                    nxt = self._conn.execute(
+                        "SELECT name FROM providers WHERE role = ? ORDER BY updated_at DESC LIMIT 1",
+                        (old_role,),
+                    ).fetchone()
+                    if nxt is not None:
+                        self._conn.execute(
+                            "UPDATE providers SET is_default = 1 WHERE name = ?",
+                            (str(nxt["name"]),),
+                        )
             row = self._conn.execute(
                 "SELECT * FROM providers WHERE name = ?", (clean_name,)
             ).fetchone()
@@ -144,11 +187,12 @@ class MemoryQeRepositoryMixin:
         clean_name = name.strip()
         with self._lock, self._tx():
             row = self._conn.execute(
-                "SELECT * FROM providers WHERE name = ?", (clean_name,)
+                "SELECT role FROM providers WHERE name = ?", (clean_name,)
             ).fetchone()
             if row is None:
                 return None
-            self._conn.execute("UPDATE providers SET is_default = 0")
+            role = str(row["role"] or "fast")
+            self._conn.execute("UPDATE providers SET is_default = 0 WHERE role = ?", (role,))
             self._conn.execute(
                 "UPDATE providers SET is_default = 1, updated_at = ? WHERE name = ?",
                 (_utc_now(), clean_name),
@@ -162,15 +206,23 @@ class MemoryQeRepositoryMixin:
     def delete_provider(self, name: str) -> bool:
         clean_name = name.strip()
         with self._lock, self._tx():
+            row = self._conn.execute(
+                "SELECT role FROM providers WHERE name = ?", (clean_name,)
+            ).fetchone()
+            if row is None:
+                return False
+            role = str(row["role"] or "fast")
             cur = self._conn.execute("DELETE FROM providers WHERE name = ?", (clean_name,))
             if cur.rowcount == 0:
                 return False
             has_def = self._conn.execute(
-                "SELECT 1 FROM providers WHERE is_default = 1 LIMIT 1"
+                "SELECT 1 FROM providers WHERE role = ? AND is_default = 1 LIMIT 1",
+                (role,),
             ).fetchone()
             if has_def is None:
                 first = self._conn.execute(
-                    "SELECT name FROM providers ORDER BY updated_at DESC LIMIT 1"
+                    "SELECT name FROM providers WHERE role = ? ORDER BY updated_at DESC LIMIT 1",
+                    (role,),
                 ).fetchone()
                 if first is not None:
                     self._conn.execute(

@@ -221,7 +221,7 @@ class TranslationEngine:
         prov = (
             self._store.get_provider(provider_name)
             if provider_name
-            else self._store.get_default_provider()
+            else self._store.get_default_provider(role="fast")
         )
         if prov is not None:
             return (
@@ -271,10 +271,24 @@ class TranslationEngine:
                 prov.model,
             )
 
+        if not strong_model:
+            db_strong = self._store.get_default_provider(role="strong")
+            if db_strong is not None:
+                return (
+                    OpenAICompatibleClient(
+                        model=db_strong.model,
+                        api_base=db_strong.api_base,
+                        api_key=db_strong.api_key,
+                        timeout_s=max(db_strong.timeout_s, 180.0),
+                    ),
+                    min(db_strong.max_concurrency, self._settings.strong_max_concurrency),
+                    db_strong.model,
+                )
+
         eff_model = (strong_model or self._settings.strong_model or "").strip()
         if not eff_model:
             return None
-        default_prov = self._store.get_default_provider()
+        default_prov = self._store.get_default_provider(role="fast")
         api_base = self._settings.strong_api_base or (
             default_prov.api_base if default_prov is not None else self._settings.api_base
         )
@@ -297,6 +311,44 @@ class TranslationEngine:
             self._settings.strong_max_concurrency,
             eff_model,
         )
+
+    def resolve_vision_config(
+        self,
+    ) -> (
+        tuple[
+            str | None,
+            str | None,
+            str | None,
+            Literal["auto", "mineru2.5", "paddleocr-vl", "glm-ocr", "deepseek-ocr", "generic"],
+        ]
+        | None
+    ):
+        """Resolve Vision VLM OCR endpoint/model/key/preset (DB ``vision`` provider first, then env)."""
+        valid_presets = {"auto", "mineru2.5", "paddleocr-vl", "glm-ocr", "deepseek-ocr", "generic"}
+        db_vision = self._store.get_default_provider(role="vision")
+        if db_vision is not None:
+            raw_p = (db_vision.vlm_preset or "auto").strip().lower()
+            preset: Literal[
+                "auto", "mineru2.5", "paddleocr-vl", "glm-ocr", "deepseek-ocr", "generic"
+            ] = raw_p if raw_p in valid_presets else "auto"  # type: ignore[assignment]
+            return (
+                db_vision.api_base,
+                db_vision.model,
+                db_vision.api_key or None,
+                preset,
+            )
+        if self._settings.vlm_endpoint or self._settings.vlm_model:
+            return (
+                self._settings.vlm_endpoint,
+                self._settings.vlm_model,
+                (
+                    self._settings.vlm_api_key.get_secret_value()
+                    if self._settings.vlm_api_key
+                    else None
+                ),
+                self._settings.vlm_preset,
+            )
+        return None
 
     def delete_job(self, job_id: str) -> bool:
         """Delete job metadata from SQLite and purge its on-disk directory."""
@@ -338,16 +390,16 @@ class TranslationEngine:
             if babeldoc_available():
                 parser_mode = "facsimile"
         vlm_driver: Any | None = None
-        if parser_mode in {"vision", "auto"} and (
-            self._settings.vlm_endpoint or self._settings.vlm_model
-        ):
+        vision_cfg = self.resolve_vision_config()
+        if parser_mode in {"vision", "auto", "facsimile"} and vision_cfg is not None:
             from ubt.formats.pdf.vlm_driver import StructuredVlmDriver
 
+            v_ep, v_model, v_key, v_preset = vision_cfg
             fallback_driver: StructuredVlmDriver | None = None
             if self._settings.vlm_fallback_endpoint:
                 fallback_driver = StructuredVlmDriver(
                     endpoint=self._settings.vlm_fallback_endpoint,
-                    model=self._settings.vlm_fallback_model or self._settings.vlm_model,
+                    model=self._settings.vlm_fallback_model or v_model,
                     api_key=(
                         self._settings.vlm_fallback_api_key.get_secret_value()
                         if self._settings.vlm_fallback_api_key
@@ -356,14 +408,10 @@ class TranslationEngine:
                     preset="auto",
                 )
             vlm_driver = StructuredVlmDriver(
-                endpoint=self._settings.vlm_endpoint,
-                model=self._settings.vlm_model,
-                api_key=(
-                    self._settings.vlm_api_key.get_secret_value()
-                    if self._settings.vlm_api_key
-                    else None
-                ),
-                preset=self._settings.vlm_preset,
+                endpoint=v_ep,
+                model=v_model,
+                api_key=v_key,
+                preset=v_preset,
                 fallback_driver=fallback_driver,
             )
         doc = parse_document(
@@ -1274,7 +1322,7 @@ class TranslationEngine:
             eff_strong_conc = strong_concurrency or self._settings.strong_max_concurrency
             eff_strong_name = strong_model_name or (self._settings.strong_model or "")
             owns_strong = False
-            if resolved_strong is None and self._settings.strong_model:
+            if resolved_strong is None:
                 auto_strong = await self._store.run(
                     self.resolve_strong_llm_client, target_lang=job_after_a.target_lang
                 )
@@ -1547,6 +1595,96 @@ class TranslationEngine:
         """Deterministically mine recurring technical terms/acronyms from the job AST."""
         return run_suggest_glossary_candidates(
             self._store, job_id, limit=limit, min_occurrences=min_occurrences
+        )
+
+    def render_page_preview_pdf(
+        self,
+        job_id: str,
+        page_num: int,
+        *,
+        layout: LayoutVariant | None = None,
+    ) -> Path:
+        """Render a single-page live preview PDF matching the job's delivery engine."""
+        if page_num < 1:
+            raise ValueError(f"Invalid page number: {page_num}")
+        job = self._store.get_job(job_id)
+        doc = self._store.get_document(job_id)
+        if job is None or doc is None:
+            raise KeyError(f"Job not found: {job_id}")
+        if job.source_format != "pdf":
+            raise ValueError("Single-page PDF preview is only available for PDF jobs")
+
+        tmap = self._store.get_translations_map(job_id)
+        blobs = self.blob_store(job_id)
+        previews_dir = self._settings.job_dir(job_id) / "previews"
+        previews_dir.mkdir(parents=True, exist_ok=True)
+        out_path = previews_dir / f"page_{page_num}.pdf"
+
+        source_pdf_path = str(Path(job.source_path).resolve()) if job.source_path else None
+        render_mode = str(job.config.get("pdf_render_mode") or "reflow")
+        from ubt.render.facsimile import babeldoc_available
+
+        use_facsimile = (
+            (layout in FACSIMILE_LAYOUTS)
+            if layout is not None
+            else (render_mode == "facsimile" and babeldoc_available())
+        )
+
+        if use_facsimile and source_pdf_path and Path(source_pdf_path).is_file():
+            fac_layout: LayoutVariant = (
+                layout if (layout is not None and layout in FACSIMILE_LAYOUTS) else "facsimile"
+            )
+            try:
+                return export_document(
+                    doc,
+                    tmap,
+                    blobs,
+                    out_path,
+                    export_format="pdf",
+                    options=ExportOptions(
+                        target_lang=job.target_lang,
+                        layout=fac_layout,
+                        source_pdf_path=source_pdf_path,
+                        pages=str(page_num),
+                        fallback_to_reflow=False,
+                    ),
+                    source_path=Path(source_pdf_path),
+                )
+            except Exception as exc:  # noqa: BLE001 - graceful fallback to single-page Typst reflow
+                logger.warning(
+                    "Single-page facsimile preview failed on %s p.%d (%s); falling back to Typst",
+                    job_id,
+                    page_num,
+                    exc,
+                )
+
+        # Single-page Typst reflow slice containing ONLY blocks attributed to page_num
+        page_blocks = tuple(
+            b for b in doc.blocks if b.anchor is not None and b.anchor.page == page_num
+        )
+        if not page_blocks:
+            page_blocks = doc.blocks[:20]
+        sec_ids = {b.section_id for b in page_blocks}
+        page_sections = (
+            tuple(s for s in doc.sections if s.section_id in sec_ids) or doc.sections[:1]
+        )
+        page_doc = doc.model_copy(update={"sections": page_sections, "blocks": page_blocks})
+        reflow_layout: LayoutVariant = (
+            "bilingual" if layout in {"bilingual", "facsimile-bilingual"} else "single"
+        )
+        return export_document(
+            page_doc,
+            tmap,
+            blobs,
+            out_path,
+            export_format="pdf",
+            options=ExportOptions(
+                target_lang=job.target_lang,
+                layout=reflow_layout,
+                source_pdf_path=source_pdf_path,
+                fallback_to_reflow=True,
+            ),
+            source_path=Path(source_pdf_path) if source_pdf_path else None,
         )
 
     # --- 4. Verify & Export ------------------------------------------------

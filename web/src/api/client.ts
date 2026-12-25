@@ -32,6 +32,7 @@ export type JobSummary = Schemas['JobSummary']
 export type JobUsageRecord = Schemas['JobUsageRecord']
 export type ProviderProbeResult = Schemas['ProviderProbeResult']
 export type ProviderRecord = Schemas['ProviderRecord']
+export type ProviderRole = NonNullable<ProviderRecord['role']>
 export type QeErrorSpan = Schemas['QeErrorSpan']
 export type QeScoreRecord = Schemas['QeScoreRecord']
 export type QeSummary = Schemas['QeSummary']
@@ -175,6 +176,11 @@ export function artifactDownloadUrl(
 
 export function sourcePageImageUrl(jobId: string, pageNum: number, dpi = 144): string {
   return `/api/jobs/${encodeURIComponent(jobId)}/pages/${pageNum}/image?dpi=${dpi}`
+}
+
+export function pagePreviewPdfUrl(jobId: string, pageNum: number, rev = 0): string {
+  const base = `/api/jobs/${encodeURIComponent(jobId)}/pages/${pageNum}/preview-pdf`
+  return rev > 0 ? `${base}?rev=${rev}` : base
 }
 
 export function triggerBrowserDownload(url: string, filename?: string): void {

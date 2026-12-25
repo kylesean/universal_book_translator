@@ -83,6 +83,18 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(_DDL)
+            prov_cols = {
+                str(r["name"])
+                for r in self._conn.execute("PRAGMA table_info(providers)").fetchall()
+            }
+            if "role" not in prov_cols:
+                self._conn.execute(
+                    "ALTER TABLE providers ADD COLUMN role TEXT NOT NULL DEFAULT 'fast'"
+                )
+            if "vlm_preset" not in prov_cols:
+                self._conn.execute(
+                    "ALTER TABLE providers ADD COLUMN vlm_preset TEXT NOT NULL DEFAULT 'auto'"
+                )
             self._conn.execute(
                 "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('version', ?)",
                 (str(SCHEMA_VERSION),),

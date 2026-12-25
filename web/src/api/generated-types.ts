@@ -365,6 +365,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{job_id}/pages/{page_num}/preview-pdf": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Page Preview Pdf */
+        get: operations["get_page_preview_pdf_api_jobs__job_id__pages__page_num__preview_pdf_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{job_id}/blocks/{block_id}": {
         parameters: {
             query?: never;
@@ -1723,6 +1740,17 @@ export interface components {
             /** Model */
             model: string;
             /**
+             * Role
+             * @default fast
+             * @enum {string}
+             */
+            role: "fast" | "strong" | "vision";
+            /**
+             * Vlm Preset
+             * @default auto
+             */
+            vlm_preset: string;
+            /**
              * Api Key Set
              * @default false
              */
@@ -2024,6 +2052,14 @@ export interface components {
             comet_available?: boolean | null;
             /** Strong Model */
             strong_model?: string | null;
+            /** Strong Provider */
+            strong_provider?: string | null;
+            /** Vision Model */
+            vision_model?: string | null;
+            /** Vision Provider */
+            vision_provider?: string | null;
+            /** Vision Api Base */
+            vision_api_base?: string | null;
             /** Cascade Enabled */
             cascade_enabled?: boolean | null;
             /** Cascade Qe Threshold */
@@ -2109,6 +2145,17 @@ export interface components {
             api_base: string;
             /** Model */
             model: string;
+            /**
+             * Role
+             * @default fast
+             * @enum {string}
+             */
+            role: "fast" | "strong" | "vision";
+            /**
+             * Vlm Preset
+             * @default auto
+             */
+            vlm_preset: string;
             /** Api Key */
             api_key?: string | null;
             /**
@@ -2204,7 +2251,9 @@ export interface operations {
     };
     list_providers_api_providers_get: {
         parameters: {
-            query?: never;
+            query?: {
+                role?: ("fast" | "strong" | "vision") | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -2218,6 +2267,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProviderRecord"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -2897,6 +2955,40 @@ export interface operations {
         parameters: {
             query?: {
                 dpi?: number;
+            };
+            header?: never;
+            path: {
+                job_id: string;
+                page_num: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_page_preview_pdf_api_jobs__job_id__pages__page_num__preview_pdf_get: {
+        parameters: {
+            query?: {
+                layout?: ("single" | "two-col" | "bilingual" | "facsimile" | "facsimile-bilingual") | null;
             };
             header?: never;
             path: {

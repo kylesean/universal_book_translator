@@ -13,8 +13,10 @@ import {
   Eye,
   FileImage,
   FileOutput,
+  FileText,
   List,
   Loader2,
+  RefreshCw,
   RotateCcw,
   Save,
   ShieldAlert,
@@ -31,7 +33,12 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/components/ui/useToast'
 import { cn } from '@/lib/utils'
-import { sourcePageImageUrl, type BlockRecord, type BlockSortMode } from '@/api/client'
+import {
+  pagePreviewPdfUrl,
+  sourcePageImageUrl,
+  type BlockRecord,
+  type BlockSortMode,
+} from '@/api/client'
 import {
   useEditBlock,
   useExportJob,
@@ -92,6 +99,8 @@ export function ReviewWorkbench() {
   const setBlockFilter = useUiStore((s) => s.setBlockFilter)
 
   const [sortBy, setSortBy] = useState<BlockSortMode>('seq')
+  const [rightPaneMode, setRightPaneMode] = useState<'source' | 'live_pdf'>('source')
+  const [previewRev, setPreviewRev] = useState(1)
   const { data: sysInfo } = useSystemInfo()
   const { data: providers = [] } = useProviders()
   const { data: summary } = useJobSummary(jobId)
@@ -215,6 +224,7 @@ export function ReviewWorkbench() {
               delete next[blk.block_id]
               return next
             })
+            setPreviewRev((r) => r + 1)
             toast.push(
               isZh ? `已保存并重验 ${blk.block_id}` : `Saved & re-verified ${blk.block_id}`,
               'success'
@@ -987,28 +997,75 @@ export function ReviewWorkbench() {
             ) : null}
           </ResizablePanel>
 
-          {/* Optional Right Panel: Original PDF Page Visual Evidence */}
+          {/* Optional Right Panel: Source PDF Page PNG or Single-Page Live Translated PDF */}
           {isPdfJob && showSourcePage ? (
             <>
               <ResizableHandle withHandle />
-              <ResizablePanel defaultSize={28} minSize={18}>
+              <ResizablePanel defaultSize={30} minSize={20}>
                 <div className="flex h-full flex-col bg-muted/20">
-                  <div className="flex items-center justify-between border-b border-border/70 px-3.5 py-2 text-xs">
-                    <span className="font-medium text-foreground">
-                      {isZh ? '原始 PDF 页面对照' : 'Original PDF Page'}
-                    </span>
-                    <span className="font-mono text-muted-foreground">
-                      {activePage ? `p.${activePage}` : '—'}
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-border/70 px-3 py-2 text-xs">
+                    <div className="inline-flex rounded-md border border-border bg-background p-0.5 text-[11px]">
+                      <button
+                        type="button"
+                        onClick={() => setRightPaneMode('source')}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors',
+                          rightPaneMode === 'source'
+                            ? 'bg-primary text-primary-foreground'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        <FileImage className="size-3" />
+                        {isZh ? '原页 PNG' : 'Source'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRightPaneMode('live_pdf')}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded px-2 py-0.5 font-medium transition-colors',
+                          rightPaneMode === 'live_pdf'
+                            ? 'bg-primary text-primary-foreground'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        <FileText className="size-3" />
+                        {isZh ? '本页译文 PDF' : 'Live PDF'}
+                      </button>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      {rightPaneMode === 'live_pdf' && activePage ? (
+                        <Button
+                          variant="ghost"
+                          size="icon"
+                          className="size-6"
+                          title={isZh ? '重新编译本页译文 PDF' : 'Recompile single-page PDF'}
+                          onClick={() => setPreviewRev((r) => r + 1)}
+                        >
+                          <RefreshCw className="size-3" />
+                        </Button>
+                      ) : null}
+                      <span className="font-mono text-muted-foreground">
+                        {activePage ? `p.${activePage}` : '—'}
+                      </span>
+                    </div>
                   </div>
                   <div className="flex flex-1 items-start justify-center overflow-y-auto p-3">
                     {activePage ? (
-                      <img
-                        key={`${jobId}-${activePage}`}
-                        src={sourcePageImageUrl(jobId, activePage)}
-                        alt={`Source PDF page ${activePage}`}
-                        className="w-full rounded-lg border border-border bg-white shadow-sm"
-                      />
+                      rightPaneMode === 'source' ? (
+                        <img
+                          key={`${jobId}-${activePage}`}
+                          src={sourcePageImageUrl(jobId, activePage)}
+                          alt={`Source PDF page ${activePage}`}
+                          className="w-full rounded-lg border border-border bg-white shadow-sm"
+                        />
+                      ) : (
+                        <iframe
+                          key={`${jobId}-${activePage}-${previewRev}`}
+                          src={pagePreviewPdfUrl(jobId, activePage, previewRev)}
+                          title={`Live translated PDF preview page ${activePage}`}
+                          className="h-full min-h-[520px] w-full rounded-lg border border-border bg-white shadow-sm"
+                        />
+                      )
                     ) : (
                       <p className="p-6 text-center text-xs text-muted-foreground">
                         {isZh ? '当前块无关联 PDF 页码。' : 'No source page linked to this block.'}

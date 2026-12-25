@@ -865,9 +865,9 @@ export function MissionControl() {
                       <ArrowUpRight />
                     </Link>
                   </Button>
-                  {sysInfo?.strong_model || providers.length > 0 ? (
+                  {sysInfo?.strong_model || providers.some((p) => (p.role ?? 'fast') !== 'vision') ? (
                     <div className="inline-flex flex-wrap items-center gap-1.5">
-                      {providers.length > 0 ? (
+                      {providers.some((p) => (p.role ?? 'fast') !== 'vision') ? (
                         <Select value={cascadeTarget} onValueChange={setCascadeTarget}>
                           <SelectTrigger className="h-8 w-44 text-xs">
                             <SelectValue />
@@ -882,9 +882,12 @@ export function MissionControl() {
                                 {isZh ? '自动选择强模型供应商' : 'Auto strong provider'}
                               </SelectItem>
                             )}
-                            {providers.map((p) => (
+                            {[
+                              ...providers.filter((p) => p.role === 'strong'),
+                              ...providers.filter((p) => (p.role ?? 'fast') === 'fast'),
+                            ].map((p) => (
                               <SelectItem key={p.name} value={p.name}>
-                                {p.name} · {p.model}
+                                {p.name} · {p.model}{p.role === 'strong' ? ' [Strong]' : ''}
                               </SelectItem>
                             ))}
                           </SelectContent>
@@ -895,8 +898,11 @@ export function MissionControl() {
                         size="sm"
                         disabled={cascadeMutation.isPending || isRunning}
                         onClick={() => {
+                          const textProvs = providers.filter((p) => (p.role ?? 'fast') !== 'vision')
                           const fallbackProv =
-                            providers.find((p) => !p.is_default)?.name ?? providers[0]?.name
+                            textProvs.find((p) => p.role === 'strong')?.name ??
+                            textProvs.find((p) => !p.is_default)?.name ??
+                            textProvs[0]?.name
                           const payload =
                             cascadeTarget !== '__auto__'
                               ? { strong_provider: cascadeTarget }

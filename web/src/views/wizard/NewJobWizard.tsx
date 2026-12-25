@@ -244,16 +244,22 @@ export function NewJobWizard() {
     },
   ]
 
+  const translationProviders = providers.filter((p) => (p.role ?? 'fast') !== 'vision')
+  const strongFirstProviders = [
+    ...translationProviders.filter((p) => p.role === 'strong'),
+    ...translationProviders.filter((p) => p.role !== 'strong'),
+  ]
+
   const providerOptions = [
     {
       value: '__default__',
       label: isZh
-        ? `跟随系统默认模型（${sysInfo?.model ?? 'default'}）`
-        : `Use default provider (${sysInfo?.model ?? 'default'})`,
+        ? `跟随系统默认快译模型（${sysInfo?.model ?? 'default'}）`
+        : `Use default fast provider (${sysInfo?.model ?? 'default'})`,
     },
-    ...providers.map((p) => ({
+    ...translationProviders.map((p) => ({
       value: p.name,
-      label: `${p.name} · ${p.model}${p.is_default ? (isZh ? ' [默认]' : ' [default]') : ''}`,
+      label: `${p.name} · ${p.model}${p.role === 'strong' ? ' [Strong]' : ''}${p.is_default && (p.role ?? 'fast') === 'fast' ? (isZh ? ' [默认]' : ' [default]') : ''}`,
     })),
   ]
 
@@ -781,15 +787,15 @@ export function NewJobWizard() {
                           value: '__env__',
                           label: sysInfo?.strong_model
                             ? isZh
-                              ? `环境变量默认 (${sysInfo.strong_model})`
-                              : `Env default (${sysInfo.strong_model})`
+                              ? `系统默认强模型 (${sysInfo.strong_model})`
+                              : `Default strong model (${sysInfo.strong_model})`
                             : isZh
                               ? '自定义模型名（复用主端点）'
                               : 'Custom model name (same endpoint)',
                         },
-                        ...providers.map((p) => ({
+                        ...strongFirstProviders.map((p) => ({
                           value: p.name,
-                          label: `${p.name} · ${p.model}`,
+                          label: `${p.name} · ${p.model}${p.role === 'strong' ? ' [Strong]' : ''}`,
                         })),
                       ]}
                     />

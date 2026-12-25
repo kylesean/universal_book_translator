@@ -128,7 +128,9 @@ export const RichText = React.memo(function RichText({
                   ? t.review.anchorBadgeFormula
                   : anchor.kind === 'n'
                     ? t.review.anchorBadgeNote
-                    : t.review.anchorBadgeObject
+                    : anchor.kind === 'v'
+                      ? 'IL'
+                      : t.review.anchorBadgeObject
               return (
                 <span
                   title={anchor.rawTag}
@@ -138,7 +140,9 @@ export const RichText = React.memo(function RichText({
                       ? 'border-indigo-500/30 bg-indigo-500/10 text-indigo-700 dark:text-indigo-300'
                       : anchor.kind === 'n'
                         ? 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                        : 'border-border bg-muted/70 text-muted-foreground',
+                        : anchor.kind === 'v'
+                          ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300'
+                          : 'border-border bg-muted/70 text-muted-foreground',
                   )}
                 >
                   <span>{kindLabel}</span>

@@ -50,17 +50,50 @@
       "get": {
         "summary": "List Providers",
         "operationId": "list_providers_api_providers_get",
+        "parameters": [
+          {
+            "name": "role",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "fast",
+                    "strong",
+                    "vision"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Role"
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {
+                  "type": "array",
                   "items": {
                     "$ref": "#/components/schemas/ProviderRecord"
                   },
-                  "type": "array",
                   "title": "Response List Providers Api Providers Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -1061,6 +1094,75 @@
               "type": "integer",
               "default": 144,
               "title": "Dpi"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/pages/{page_num}/preview-pdf": {
+      "get": {
+        "summary": "Get Page Preview Pdf",
+        "operationId": "get_page_preview_pdf_api_jobs__job_id__pages__page_num__preview_pdf_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          },
+          {
+            "name": "page_num",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Page Num"
+            }
+          },
+          {
+            "name": "layout",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "single",
+                    "two-col",
+                    "bilingual",
+                    "facsimile",
+                    "facsimile-bilingual"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Layout"
             }
           }
         ],
@@ -4290,6 +4392,21 @@
             "type": "string",
             "title": "Model"
           },
+          "role": {
+            "type": "string",
+            "enum": [
+              "fast",
+              "strong",
+              "vision"
+            ],
+            "title": "Role",
+            "default": "fast"
+          },
+          "vlm_preset": {
+            "type": "string",
+            "title": "Vlm Preset",
+            "default": "auto"
+          },
           "api_key_set": {
             "type": "boolean",
             "title": "Api Key Set",
@@ -4918,6 +5035,50 @@
             ],
             "title": "Strong Model"
           },
+          "strong_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Provider"
+          },
+          "vision_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vision Model"
+          },
+          "vision_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vision Provider"
+          },
+          "vision_api_base": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Vision Api Base"
+          },
           "cascade_enabled": {
             "anyOf": [
               {
@@ -5144,6 +5305,21 @@
           "model": {
             "type": "string",
             "title": "Model"
+          },
+          "role": {
+            "type": "string",
+            "enum": [
+              "fast",
+              "strong",
+              "vision"
+            ],
+            "title": "Role",
+            "default": "fast"
+          },
+          "vlm_preset": {
+            "type": "string",
+            "title": "Vlm Preset",
+            "default": "auto"
           },
           "api_key": {
             "anyOf": [

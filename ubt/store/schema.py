@@ -21,6 +21,7 @@ from ubt.store.models import (
     JobRecord,
     JobUsageRecord,
     ProviderRecord,
+    ProviderRole,
     ProviderSecretRecord,
     QeBackendKind,
     QeErrorSpan,
@@ -160,6 +161,8 @@ CREATE TABLE IF NOT EXISTS providers (
     name TEXT PRIMARY KEY,
     api_base TEXT NOT NULL,
     model TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'fast',
+    vlm_preset TEXT NOT NULL DEFAULT 'auto',
     api_key TEXT NOT NULL DEFAULT '',
     timeout_s REAL NOT NULL DEFAULT 120.0,
     max_concurrency INTEGER NOT NULL DEFAULT 4,
@@ -421,10 +424,20 @@ def _mask_key(raw: str) -> str:
 
 def _row_to_provider(row: sqlite3.Row) -> ProviderRecord:
     raw_key = str(row["api_key"] or "")
+    keys = row.keys()
+    raw_role = str(row["role"] or "fast") if "role" in keys else "fast"
+    role: ProviderRole = (
+        raw_role  # type: ignore[assignment]
+        if raw_role in {"fast", "strong", "vision"}
+        else "fast"
+    )
+    vlm_preset = str(row["vlm_preset"] or "auto") if "vlm_preset" in keys else "auto"
     return ProviderRecord(
         name=str(row["name"]),
         api_base=str(row["api_base"]),
         model=str(row["model"]),
+        role=role,
+        vlm_preset=vlm_preset,
         api_key_set=bool(raw_key.strip()),
         api_key_hint=_mask_key(raw_key),
         timeout_s=float(row["timeout_s"]),

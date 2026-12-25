@@ -182,6 +182,7 @@ describe('MissionControl eventHelpers', () => {
   it('maps job statuses to distinct badge tones', () => {
     expect(statusBadgeTone('completed')).toContain('emerald')
     expect(statusBadgeTone('running')).toContain('blue')
+    expect(statusBadgeTone('paused')).toContain('amber')
     expect(statusBadgeTone('verifying')).toContain('amber')
     expect(statusBadgeTone('failed')).toContain('destructive')
     expect(statusBadgeTone('planned')).toContain('secondary')
@@ -189,24 +190,31 @@ describe('MissionControl eventHelpers', () => {
 })
 
 describe('inlineAnchors', () => {
-  it('detects missing rigid anchors and unbalanced paired tags', () => {
-    const src = 'See equation <f1/> and note <n2/> with <b1>bold</b1>.'
+  it('detects missing rigid anchors (including BabelDOC {vN}) and unbalanced paired tags', () => {
+    const src = 'See equation <f1/>, {v0}, and note <n2/> with <b1>bold</b1>.'
     expect(hasInlineAnchors(src)).toBe(true)
+    expect(hasInlineAnchors('Formula {v2}')).toBe(true)
     expect(hasInlineAnchors('Plain text')).toBe(false)
 
-    const ok = checkInlineAnchors(src, '见公式 <f1/> 和注释 <n2/> 与 <b1>粗体</b1>。')
+    const ok = checkInlineAnchors(src, '见公式 <f1/>、{v0} 和注释 <n2/> 与 <b1>粗体</b1>。')
     expect(ok.missingRigid).toEqual([])
     expect(ok.unpairedTags).toEqual([])
 
     const broken = checkInlineAnchors(src, '见公式 <f1/> 与 <b1>未闭合')
-    expect(broken.missingRigid).toEqual(['<n2/>'])
+    expect(broken.missingRigid).toEqual(['<n2/>', '{v0}'])
     expect(broken.unpairedTags).toEqual(['<b1>'])
   })
 
   it('prepares anchors for markdown and parses badge tokens', () => {
-    const md = prepareInlineAnchorsForMarkdown('Formula <f3/> and <b1><i2>hi</i2></b1>')
+    const md = prepareInlineAnchorsForMarkdown('Formula <f3/>, {v0} and <b1><i2>hi</i2></b1>')
     expect(md).toContain('**')
     expect(md).toContain('⟦UBT_ANCHOR:f3⟧')
+    expect(md).toContain('⟦UBT_ANCHOR:v0⟧')
+    expect(parseAnchorBadgeToken('⟦UBT_ANCHOR:v0⟧')).toEqual({
+      kind: 'v',
+      id: 'v0',
+      rawTag: '{v0}',
+    })
     expect(parseAnchorBadgeToken('⟦UBT_ANCHOR:f3⟧')).toEqual({
       kind: 'f',
       id: 'f3',

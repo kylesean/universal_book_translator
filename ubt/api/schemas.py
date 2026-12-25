@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 
 from ubt.engine import ClaimedWorkPackage
 from ubt.formats import ExportFormat, LayoutVariant, PdfParserMode, PdfRenderMode
-from ubt.store import ChapterMemory, EntityEntry
+from ubt.store import ChapterMemory, EntityEntry, ProviderRole
 
 
 class CreateJobRequest(BaseModel):
@@ -30,6 +30,8 @@ class CreateJobRequest(BaseModel):
 class UpsertProviderRequest(BaseModel):
     api_base: str
     model: str
+    role: ProviderRole = "fast"
+    vlm_preset: str = "auto"
     api_key: str | None = None
     timeout_s: float = Field(default=120.0, ge=5.0, le=600.0)
     max_concurrency: int = Field(default=4, ge=1, le=32)
@@ -160,6 +162,10 @@ class SystemInfoResponse(BaseModel):
     qe_local_available: bool | None = None
     comet_available: bool | None = None
     strong_model: str | None = None
+    strong_provider: str | None = None
+    vision_model: str | None = None
+    vision_provider: str | None = None
+    vision_api_base: str | None = None
     cascade_enabled: bool | None = None
     cascade_qe_threshold: float | None = None
     cascade_max_fraction: float | None = None

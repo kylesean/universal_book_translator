@@ -11,9 +11,10 @@ from pydantic import BaseModel
 from ubt import __version__
 from ubt.engine.config import Settings
 from ubt.engine.qe import comet_available, qe_local_available
-from ubt.formats.pdf import resolve_vlm_preset
+from ubt.formats.pdf import VlmPreset, resolve_vlm_preset
 from ubt.render.facsimile import babeldoc_available, babeldoc_version
 from ubt.render.typst import MITEX_VERSION, mitex_available, typst_available, typst_version
+from ubt.store.models import ProviderRecord
 
 
 class DoctorCheckItem(BaseModel):
@@ -28,8 +29,26 @@ class DoctorReport(BaseModel):
     checks: list[DoctorCheckItem]
 
 
-def collect_doctor_report(settings: Settings) -> DoctorReport:
-    """Inspect runtime prerequisites across PDF parsing, Typst/MiTeX, BabelDOC sandbox, QE, and LLM cascade."""
+_VALID_VLM_PRESETS: frozenset[str] = frozenset(
+    {"auto", "mineru2.5", "paddleocr-vl", "glm-ocr", "deepseek-ocr", "generic"}
+)
+
+
+def _coerce_vlm_preset(raw: str | None) -> VlmPreset:
+    clean = (raw or "auto").strip().lower()
+    if clean in _VALID_VLM_PRESETS:
+        return clean  # type: ignore[return-value]
+    return "auto"
+
+
+def collect_doctor_report(
+    settings: Settings,
+    *,
+    fast_provider: ProviderRecord | None = None,
+    strong_provider: ProviderRecord | None = None,
+    vision_provider: ProviderRecord | None = None,
+) -> DoctorReport:
+    """Inspect runtime prerequisites across PDF parsing, Typst/MiTeX, BabelDOC sandbox, QE, and 3-role models."""
     py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
     has_pymupdf = importlib.util.find_spec("pymupdf") is not None
     has_typst = typst_available()
@@ -39,18 +58,37 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
     babeldoc_ver = babeldoc_version() if has_babeldoc else None
     has_qe_local = qe_local_available()
     has_comet = comet_available()
-    vlm_ep = (
-        settings.vlm_endpoint or os.environ.get("UBT_VLM_ENDPOINT") or "http://127.0.0.1:9090/v1"
+    if vision_provider is not None:
+        vlm_ep = vision_provider.api_base
+        vlm_model = vision_provider.model
+        vlm_preset = resolve_vlm_preset(vlm_model, _coerce_vlm_preset(vision_provider.vlm_preset))
+        vlm_source = f"provider={vision_provider.name}"
+    else:
+        vlm_ep = (
+            settings.vlm_endpoint
+            or os.environ.get("UBT_VLM_ENDPOINT")
+            or "http://127.0.0.1:9090/v1"
+        )
+        vlm_model = settings.vlm_model or os.environ.get("UBT_VLM_MODEL") or "xiaomi-ocr-0"
+        vlm_preset = resolve_vlm_preset(vlm_model, settings.vlm_preset)
+        vlm_source = "env"
+
+    eff_strong_model = (
+        strong_provider.model if strong_provider is not None else settings.strong_model
     )
-    vlm_model = settings.vlm_model or os.environ.get("UBT_VLM_MODEL") or "xiaomi-ocr-0"
-    vlm_preset = resolve_vlm_preset(vlm_model, settings.vlm_preset)
-    has_key = bool(settings.api_key and settings.api_key.get_secret_value().strip())
+    has_key = (
+        fast_provider.api_key_set
+        if fast_provider is not None
+        else bool(settings.api_key and settings.api_key.get_secret_value().strip())
+    )
+    active_fast_model = fast_provider.model if fast_provider is not None else settings.model
 
     cascade_detail = (
-        f"enabled ({settings.strong_model}, qe<{settings.cascade_qe_threshold:.2f}, max={int(settings.cascade_max_fraction * 100)}%)"
-        if settings.cascade_enabled and settings.strong_model
+        f"enabled ({eff_strong_model}, qe<{settings.cascade_qe_threshold:.2f}, max={int(settings.cascade_max_fraction * 100)}%)"
+        + (f" [provider={strong_provider.name}]" if strong_provider is not None else "")
+        if settings.cascade_enabled and eff_strong_model
         else (
-            "enabled (set UBT_STRONG_MODEL or --strong-model to activate Stage-B polish)"
+            "enabled (configure a Strong provider in Models & Providers or set UBT_STRONG_MODEL)"
             if settings.cascade_enabled
             else "disabled (UBT_CASCADE_ENABLED=false)"
         )
@@ -89,7 +127,7 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
         DoctorCheckItem(
             name="vision_vlm_parser",
             ok=True,
-            detail=f"{vlm_model} (preset={vlm_preset}) @ {vlm_ep}"
+            detail=f"{vlm_model} (preset={vlm_preset}, {vlm_source}) @ {vlm_ep}"
             + (
                 f" [fallback={settings.vlm_fallback_endpoint}]"
                 if settings.vlm_fallback_endpoint
@@ -104,8 +142,9 @@ def collect_doctor_report(settings: Settings) -> DoctorReport:
         DoctorCheckItem(
             name="llm_api_key",
             ok=True,
-            detail=f"configured ({settings.model})"
-            if has_key
+            detail=f"configured ({active_fast_model})"
+            + (f" [provider={fast_provider.name}]" if fast_provider is not None else "")
+            if has_key or fast_provider is not None
             else "unset (configure in Web Console Providers, MCP Agent, or UBT_API_KEY)",
         ),
     ]

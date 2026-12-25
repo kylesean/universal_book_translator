@@ -90,6 +90,7 @@ from ubt.engine import (
 )
 from ubt.formats import (
     SUPPORTED_SUFFIXES,
+    LayoutVariant,
     PdfParserMode,
     PdfRenderMode,
 )
@@ -104,6 +105,7 @@ from ubt.store import (
     JobRecord,
     JobSummary,
     ProviderRecord,
+    ProviderRole,
     QeScoreRecord,
     QeSummary,
     TmEntry,
@@ -409,7 +411,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def system_info(request: Request) -> SystemInfoResponse:
         if expected_token and not _is_authenticated(request):
             return SystemInfoResponse(version=__version__, auth_enabled=True)
-        default_prov = await engine.store.run(engine.store.get_default_provider)
+        default_prov = await engine.store.run(engine.store.get_default_provider, role="fast")
+        strong_prov = await engine.store.run(engine.store.get_default_provider, role="strong")
+        vision_prov = await engine.store.run(engine.store.get_default_provider, role="vision")
         if default_prov is not None:
             active_model = default_prov.model
             active_base = default_prov.api_base
@@ -418,6 +422,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             active_model = cfg.model
             active_base = cfg.api_base
             key_ok = bool(cfg.api_key and cfg.api_key.get_secret_value().strip())
+        eff_strong_model = strong_prov.model if strong_prov is not None else cfg.strong_model
+        eff_vision_model = vision_prov.model if vision_prov is not None else (cfg.vlm_model or None)
+        eff_vision_base = (
+            vision_prov.api_base if vision_prov is not None else (cfg.vlm_endpoint or None)
+        )
         return SystemInfoResponse(
             version=__version__,
             auth_enabled=bool(expected_token),
@@ -429,7 +438,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             facsimile_available=babeldoc_available(),
             qe_local_available=qe_local_available(),
             comet_available=comet_available(),
-            strong_model=cfg.strong_model,
+            strong_model=eff_strong_model,
+            strong_provider=strong_prov.name if strong_prov is not None else None,
+            vision_model=eff_vision_model,
+            vision_provider=vision_prov.name if vision_prov is not None else None,
+            vision_api_base=eff_vision_base,
             cascade_enabled=cfg.cascade_enabled,
             cascade_qe_threshold=cfg.cascade_qe_threshold,
             cascade_max_fraction=cfg.cascade_max_fraction,
@@ -438,8 +451,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # --- Model Providers ---------------------------------------------------
 
     @router.get("/providers", response_model=list[ProviderRecord])
-    async def list_providers() -> list[ProviderRecord]:
-        return await engine.store.run(engine.store.list_providers)
+    async def list_providers(role: ProviderRole | None = None) -> list[ProviderRecord]:
+        return await engine.store.run(engine.store.list_providers, role=role)
 
     @router.put("/providers/{name}", response_model=ProviderRecord)
     async def upsert_provider(name: str, req: UpsertProviderRequest) -> ProviderRecord:
@@ -450,6 +463,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 name=name,
                 api_base=clean_url,
                 model=req.model,
+                role=req.role,
+                vlm_preset=req.vlm_preset,
                 api_key=req.api_key,
                 timeout_s=req.timeout_s,
                 max_concurrency=req.max_concurrency,
@@ -528,7 +543,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @router.get("/system/doctor", response_model=DoctorReport)
     async def system_doctor() -> DoctorReport:
-        return await asyncio.to_thread(collect_doctor_report, cfg)
+        fast_prov = await engine.store.run(engine.store.get_default_provider, role="fast")
+        strong_prov = await engine.store.run(engine.store.get_default_provider, role="strong")
+        vision_prov = await engine.store.run(engine.store.get_default_provider, role="vision")
+        return await asyncio.to_thread(
+            collect_doctor_report,
+            cfg,
+            fast_provider=fast_prov,
+            strong_provider=strong_prov,
+            vision_provider=vision_prov,
+        )
 
     # --- Jobs --------------------------------------------------------------
 
@@ -1032,6 +1056,41 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "private, max-age=300",
+            },
+        )
+
+    @router.get("/jobs/{job_id}/pages/{page_num}/preview-pdf")
+    async def get_page_preview_pdf(
+        job_id: str,
+        page_num: int,
+        layout: LayoutVariant | None = None,
+    ) -> FileResponse:
+        _validate_job_id(job_id)
+        if page_num < 1 or page_num > 50000:
+            raise HTTPException(status_code=400, detail="Invalid page number")
+        try:
+            pdf_path = await asyncio.to_thread(
+                engine.render_page_preview_pdf,
+                job_id,
+                page_num,
+                layout=layout,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(
+                status_code=500, detail=f"Failed to compile single-page PDF preview: {exc}"
+            ) from exc
+        return FileResponse(
+            path=str(pdf_path),
+            media_type="application/pdf",
+            content_disposition_type="inline",
+            headers={
+                "X-Content-Type-Options": "nosniff",
+                "Cache-Control": "no-store",
+                "Content-Security-Policy": "default-src 'none'; object-src 'self'; frame-ancestors 'self'",
             },
         )
 

@@ -24,6 +24,7 @@ EntityCategory = Literal["term", "person", "place", "org", "concept", "symbol"]
 QeBackendKind = Literal["heuristic", "metricx", "cometkiwi", "xcomet", "llm_critique", "hybrid"]
 QeRiskLevel = Literal["low", "medium", "high", "critical"]
 QeSpanSeverity = Literal["minor", "major", "critical"]
+ProviderRole = Literal["fast", "strong", "vision"]
 
 
 class QeErrorSpan(BaseModel):
@@ -197,6 +198,8 @@ class ProviderRecord(BaseModel):
     name: str
     api_base: str
     model: str
+    role: ProviderRole = "fast"
+    vlm_preset: str = "auto"
     api_key_set: bool = False
     api_key_hint: str = ""
     timeout_s: float = 120.0
@@ -299,6 +302,7 @@ __all__ = [
     "JobSummary",
     "JobUsageRecord",
     "ProviderRecord",
+    "ProviderRole",
     "ProviderSecretRecord",
     "QeBackendKind",
     "QeErrorSpan",

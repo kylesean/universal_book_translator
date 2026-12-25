@@ -202,8 +202,6 @@ class PdfCodec:
             return "vision" if self._is_scanned_pdf(doc, selected) else "facsimile"
         if self._parser != "auto":
             return self._parser
-        if self._vlm_driver is not None:
-            return "vision"
         return "vision" if self._is_scanned_pdf(doc, selected) else "fast"
 
     def _parse_facsimile(
@@ -246,6 +244,45 @@ class PdfCodec:
                 doc, path, doc_id, sha, title, page_geometry, blob_store, selected
             )
 
+        # Build lightweight normalized page text table for monotonic page attribution
+        # so Review Workbench auto-syncs the source PDF page for facsimile jobs too.
+        page_norms: list[tuple[int, str]] = []
+        for pno in selected:
+            raw_pg = str(doc[pno - 1].get_text("text") or "")
+            norm_pg = re.sub(r"\s+", "", raw_pg).lower()
+            page_norms.append((pno, norm_pg))
+        page_cursor = 0
+
+        def _attribute_page(plain_text: str) -> int | None:
+            nonlocal page_cursor
+            if not page_norms:
+                return None
+            norm = re.sub(r"\s+", "", plain_text).lower()
+            if len(norm) < 6:
+                return page_norms[page_cursor][0]
+            probes: list[str] = []
+            if len(norm) <= 36:
+                probes.append(norm)
+            else:
+                probes.append(norm[:36])
+                mid = max(0, (len(norm) - 36) // 2)
+                probes.append(norm[mid : mid + 36])
+                probes.append(norm[-36:])
+            # Monotonic local window first (current page + next 2 pages)
+            window_end = min(len(page_norms), page_cursor + 3)
+            for idx in range(page_cursor, window_end):
+                pg_norm = page_norms[idx][1]
+                if any(pr in pg_norm for pr in probes):
+                    page_cursor = idx
+                    return page_norms[idx][0]
+            # Fallback full scan for out-of-order captions/footnotes
+            for idx, (pno, pg_norm) in enumerate(page_norms):
+                if any(pr in pg_norm for pr in probes):
+                    if idx >= page_cursor:
+                        page_cursor = idx
+                    return pno
+            return page_norms[page_cursor][0]
+
         sections: list[Section] = []
         blocks: list[Block] = []
         current_sec = "sec_0000"
@@ -262,6 +299,7 @@ class PdfCodec:
             plain = strip_babeldoc_placeholders(cleaned)
             alpha_cnt = sum(1 for ch in plain if ch.isalpha())
             translatable = alpha_cnt >= 2
+            matched_page = _attribute_page(plain)
 
             is_heading = (
                 translatable
@@ -299,7 +337,7 @@ class PdfCodec:
                     order=order,
                     payload=payload,
                     translatable=translatable,
-                    anchor=SourceAnchor(page=None, source_file=path.name),
+                    anchor=SourceAnchor(page=matched_page, source_file=path.name),
                     facsimile_source=raw,
                 )
             )

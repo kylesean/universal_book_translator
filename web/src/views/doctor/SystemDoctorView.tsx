@@ -35,6 +35,7 @@ import {
   signOut,
   type ProviderProbeResult,
   type ProviderRecord,
+  type ProviderRole,
 } from '@/api/client'
 import {
   useDeleteProvider,
@@ -84,6 +85,8 @@ export function SystemDoctorView() {
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingExisting, setEditingExisting] = useState<ProviderRecord | null>(null)
   const [provName, setProvName] = useState('')
+  const [provRole, setProvRole] = useState<ProviderRole>('fast')
+  const [provVlmPreset, setProvVlmPreset] = useState('auto')
   const [provBase, setProvBase] = useState('https://api.openai.com/v1')
   const [provModel, setProvModel] = useState('gpt-4o-mini')
   const [provKey, setProvKey] = useState('')
@@ -109,24 +112,28 @@ export function SystemDoctorView() {
   const openNewProvider = () => {
     setEditingExisting(null)
     setProvName('')
+    setProvRole('fast')
+    setProvVlmPreset('auto')
     setProvBase('https://api.openai.com/v1')
     setProvModel('gpt-4o-mini')
     setProvKey('')
     setProvTimeout('120')
     setProvConcurrency('4')
-    setProvDefault(providers.length === 0)
+    setProvDefault(providers.filter((p) => (p.role ?? 'fast') === 'fast').length === 0)
     setEditorOpen(true)
   }
 
   const openEditProvider = (prov: ProviderRecord) => {
     setEditingExisting(prov)
     setProvName(prov.name)
+    setProvRole((prov.role ?? 'fast') as ProviderRole)
+    setProvVlmPreset(prov.vlm_preset ?? 'auto')
     setProvBase(prov.api_base)
     setProvModel(prov.model)
     setProvKey('')
     setProvTimeout(String(prov.timeout_s))
     setProvConcurrency(String(prov.max_concurrency))
-    setProvDefault(prov.is_default)
+    setProvDefault(Boolean(prov.is_default))
     setEditorOpen(true)
   }
 
@@ -139,6 +146,8 @@ export function SystemDoctorView() {
         payload: {
           api_base: provBase.trim(),
           model: provModel.trim(),
+          role: provRole,
+          vlm_preset: provRole === 'vision' ? provVlmPreset : 'auto',
           api_key: provKey.trim() || null,
           timeout_s: Math.max(5, Math.min(600, Number(provTimeout) || 120)),
           max_concurrency: Math.max(1, Math.min(32, Number(provConcurrency) || 4)),
@@ -358,15 +367,42 @@ export function SystemDoctorView() {
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-sm font-semibold">{prov.name}</span>
+                          <Badge
+                            variant="outline"
+                            className={
+                              prov.role === 'strong'
+                                ? 'border-indigo-500/35 bg-indigo-500/10 text-[10px] text-indigo-700 dark:text-indigo-300'
+                                : prov.role === 'vision'
+                                  ? 'border-cyan-500/35 bg-cyan-500/10 text-[10px] text-cyan-700 dark:text-cyan-300'
+                                  : 'border-emerald-600/30 bg-emerald-500/10 text-[10px] text-emerald-700 dark:text-emerald-400'
+                            }
+                          >
+                            {prov.role === 'strong'
+                              ? isZh
+                                ? '强模型 Strong'
+                                : 'Strong'
+                              : prov.role === 'vision'
+                                ? isZh
+                                  ? '视觉 OCR Vision'
+                                  : 'Vision OCR'
+                                : isZh
+                                  ? '快译 Fast'
+                                  : 'Fast'}
+                          </Badge>
                           {prov.is_default ? (
                             <Badge variant="default" className="gap-1 text-[10px]">
                               <Star className="size-2.5" />
-                              {isZh ? '默认' : 'Default'}
+                              {isZh ? '该角色默认' : 'Role Default'}
                             </Badge>
                           ) : null}
                           <Badge variant="outline" className="font-mono text-[11px]">
                             {prov.model}
                           </Badge>
+                          {prov.role === 'vision' && prov.vlm_preset && prov.vlm_preset !== 'auto' ? (
+                            <Badge variant="secondary" className="font-mono text-[10px]">
+                              preset: {prov.vlm_preset}
+                            </Badge>
+                          ) : null}
                           <Badge
                             variant="outline"
                             className={
@@ -486,20 +522,32 @@ export function SystemDoctorView() {
               />
               <DoctorMetric label="UBT_PDF_PARSER" value={info?.pdf_parser_default ?? 'auto'} mono />
               <DoctorMetric
-                label="Stage-B Cascade"
+                label="Stage-B Strong Model"
                 value={
                   info?.cascade_enabled && info?.strong_model
-                    ? `${info.strong_model} (QE < ${(info.cascade_qe_threshold ?? 0.88).toFixed(2)}, max ${Math.round((info.cascade_max_fraction ?? 0.15) * 100)}%)`
+                    ? `${info.strong_model}${info.strong_provider ? ` [${info.strong_provider}]` : ''} (QE < ${(info.cascade_qe_threshold ?? 0.88).toFixed(2)}, max ${Math.round((info.cascade_max_fraction ?? 0.15) * 100)}%)`
                     : info?.cascade_enabled
                       ? isZh
-                        ? '已开启（可在建单或任务总控指定强模型供应商）'
-                        : 'Enabled (select strong provider per job or set UBT_STRONG_MODEL)'
+                        ? '已开启（添加 Strong 角色供应商即可自动激活）'
+                        : 'Enabled (add a Strong-role provider or set UBT_STRONG_MODEL)'
                       : isZh
                         ? '已关闭'
                         : 'Disabled'
                 }
                 tone={info?.cascade_enabled && info?.strong_model ? 'ok' : 'skip'}
                 mono={Boolean(info?.strong_model)}
+              />
+              <DoctorMetric
+                label="Vision VLM OCR"
+                value={
+                  info?.vision_model
+                    ? `${info.vision_model}${info.vision_provider ? ` [${info.vision_provider}]` : ''}${info.vision_api_base ? ` @ ${info.vision_api_base}` : ''}`
+                    : isZh
+                      ? '未配置（添加 Vision 角色供应商启用扫描件 OCR）'
+                      : 'Unset (add a Vision-role provider for scanned PDFs)'
+                }
+                tone={info?.vision_model ? 'ok' : 'skip'}
+                mono={Boolean(info?.vision_model)}
               />
               <DoctorMetric
                 label="UBT_DATA_DIR"
@@ -574,17 +622,58 @@ export function SystemDoctorView() {
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveProvider} className="space-y-4">
-            <div className="space-y-1.5">
-              <Label htmlFor="prov-name">{isZh ? '配置名称' : 'Provider Name'}</Label>
-              <Input
-                id="prov-name"
-                value={provName}
-                onChange={(e) => setProvName(e.target.value)}
-                disabled={Boolean(editingExisting)}
-                placeholder="deepseek-v3 / openai-prod / ollama-local"
-                required
-              />
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-name">{isZh ? '配置名称' : 'Provider Name'}</Label>
+                <Input
+                  id="prov-name"
+                  value={provName}
+                  onChange={(e) => setProvName(e.target.value)}
+                  disabled={Boolean(editingExisting)}
+                  placeholder="gemma4-fast / bonsai-strong / xiaomi-ocr"
+                  required
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-role">{isZh ? '模型角色（Role）' : 'Model Role'}</Label>
+                <select
+                  id="prov-role"
+                  value={provRole}
+                  onChange={(e) => setProvRole(e.target.value as ProviderRole)}
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs text-foreground shadow-xs"
+                >
+                  <option value="fast">
+                    {isZh ? '快译主力（Fast · Stage-A 批量翻译）' : 'Fast (Stage-A bulk translation)'}
+                  </option>
+                  <option value="strong">
+                    {isZh ? '强模型精修（Strong · Stage-B 级联润色）' : 'Strong (Stage-B cascade polish)'}
+                  </option>
+                  <option value="vision">
+                    {isZh ? '视觉解析（Vision · 扫描 PDF VLM OCR）' : 'Vision (Scanned PDF VLM OCR)'}
+                  </option>
+                </select>
+              </div>
             </div>
+            {provRole === 'vision' ? (
+              <div className="space-y-1.5">
+                <Label htmlFor="prov-vlm-preset">
+                  {isZh ? 'VLM Prompt 预设（VLM Preset）' : 'VLM OCR Preset'}
+                </Label>
+                <select
+                  id="prov-vlm-preset"
+                  value={provVlmPreset}
+                  onChange={(e) => setProvVlmPreset(e.target.value)}
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 font-mono text-xs text-foreground shadow-xs"
+                >
+                  <option value="auto">auto ({isZh ? '按模型名自动匹配' : 'auto-detect from model'})</option>
+                  <option value="mineru2.5">mineru2.5</option>
+                  <option value="paddleocr-vl">paddleocr-vl</option>
+                  <option value="glm-ocr">glm-ocr</option>
+                  <option value="deepseek-ocr">deepseek-ocr</option>
+                  <option value="generic">generic</option>
+                </select>
+              </div>
+            ) : null}
             <div className="space-y-1.5">
               <Label htmlFor="prov-base">{isZh ? 'API Base URL' : 'API Base URL'}</Label>
               <Input
@@ -655,7 +744,9 @@ export function SystemDoctorView() {
                 checked={provDefault}
                 onCheckedChange={(checked) => setProvDefault(Boolean(checked))}
               />
-              {isZh ? '设为全局默认翻译模型' : 'Set as default translation provider'}
+              {isZh
+                ? `设为 ${provRole === 'strong' ? '强模型 Strong' : provRole === 'vision' ? '视觉 Vision' : '快译 Fast'} 角色默认模型`
+                : `Set as default ${provRole} provider`}
             </label>
             <DialogFooter>
               <Button type="button" variant="ghost" onClick={() => setEditorOpen(false)}>
