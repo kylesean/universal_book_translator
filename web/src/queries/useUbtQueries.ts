@@ -2,12 +2,16 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   api,
   type BlockSortMode,
-  type ExportFormat,
+  type CascadePolishRequest,
+  type CreateJobRequest,
+  type ExportJobRequest,
   type JobSummary,
-  type LayoutVariant,
   type PdfParserMode,
   type PdfRenderMode,
-  type QeBackend,
+  type RecompileRequest,
+  type ScoreQeRequest,
+  type UpdateBookMemoryRequest,
+  type UpsertProviderRequest,
 } from '@/api/client'
 
 export const queryKeys = {
@@ -15,6 +19,9 @@ export const queryKeys = {
   providers: ['providers'] as const,
   jobs: ['jobs'] as const,
   job: (jobId: string) => ['jobs', jobId] as const,
+  stale: (jobId: string) => ['jobs', jobId, 'stale'] as const,
+  bookMemory: (jobId: string) => ['jobs', jobId, 'memory'] as const,
+  glossaryCandidates: (jobId: string) => ['jobs', jobId, 'glossary-candidates'] as const,
   blocks: (jobId: string, filter: string, sortBy: BlockSortMode = 'seq') =>
     ['jobs', jobId, 'blocks', filter, sortBy] as const,
   qeSummary: (jobId: string) => ['jobs', jobId, 'qe'] as const,
@@ -42,20 +49,8 @@ export function useProviders() {
 export function useUpsertProvider() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({
-      name,
-      payload,
-    }: {
-      name: string
-      payload: {
-        api_base: string
-        model: string
-        api_key?: string | null
-        timeout_s?: number
-        max_concurrency?: number
-        is_default?: boolean
-      }
-    }) => api.upsertProvider(name, payload),
+    mutationFn: ({ name, payload }: { name: string; payload: UpsertProviderRequest }) =>
+      api.upsertProvider(name, payload),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.providers })
       void qc.invalidateQueries({ queryKey: queryKeys.systemInfo })
@@ -137,15 +132,89 @@ export function useQeSummary(jobId: string | undefined) {
   })
 }
 
+export function useJobStale(jobId: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.stale(jobId ?? ''),
+    queryFn: () => api.getJobStale(jobId!),
+    enabled: Boolean(jobId),
+    staleTime: 5000,
+  })
+}
+
+export function useRecompileJob(jobId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: RecompileRequest = { execute: true }) => api.recompileJob(jobId, payload),
+    onSuccess: (plan) => {
+      if (plan.applied && plan.scheduled_work_units && plan.scheduled_work_units > 0) {
+        qc.setQueryData<JobSummary | undefined>(queryKeys.job(jobId), (prev) =>
+          prev ? { ...prev, job: { ...prev.job, status: 'running' } } : prev
+        )
+      }
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.jobs })
+      void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
+    },
+  })
+}
+
+export function useCascadePolishJob(jobId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: CascadePolishRequest = {}) => api.cascadePolishJob(jobId, payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
+      void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
+    },
+  })
+}
+
+export function useBookMemory(jobId: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.bookMemory(jobId ?? ''),
+    queryFn: () => api.getBookMemory(jobId!),
+    enabled: Boolean(jobId),
+  })
+}
+
+export function useUpdateBookMemory(jobId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: UpdateBookMemoryRequest) => api.updateBookMemory(jobId, payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.bookMemory(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
+    },
+  })
+}
+
+export function usePrescanBookMemory(jobId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: { provider?: string; dry_run?: boolean; force?: boolean } = {}) =>
+      api.prescanBookMemory(jobId, payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.bookMemory(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
+    },
+  })
+}
+
+export function useGlossaryCandidates(jobId: string | undefined) {
+  return useQuery({
+    queryKey: queryKeys.glossaryCandidates(jobId ?? ''),
+    queryFn: () => api.listGlossaryCandidates(jobId!),
+    enabled: Boolean(jobId),
+  })
+}
+
 export function useScoreJobQe(jobId: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (payload: {
-      backend?: QeBackend
-      critique_top_k?: number
-      provider?: string
-      dry_run?: boolean
-    } = {}) => api.scoreJobQe(jobId, payload),
+    mutationFn: (payload: ScoreQeRequest = {}) => api.scoreJobQe(jobId, payload),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
       void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
@@ -160,11 +229,13 @@ export function useRefineBlock(jobId: string) {
       blockId,
       apply = false,
       dryRun = false,
+      provider,
     }: {
       blockId: string
       apply?: boolean
       dryRun?: boolean
-    }) => api.refineBlock(jobId, blockId, { apply, dry_run: dryRun }),
+      provider?: string
+    }) => api.refineBlock(jobId, blockId, { apply, dry_run: dryRun, provider }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
       void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
@@ -222,6 +293,9 @@ export function useUploadJob() {
       pages?: string
       pdfPassword?: string
       provider?: string
+      strongModel?: string
+      strongProvider?: string
+      enableCascade?: boolean
       glossaryFile?: File | null
       runLlm: boolean
       dryRun: boolean
@@ -235,18 +309,7 @@ export function useUploadJob() {
 export function useCreateJobFromPath() {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (params: {
-      source_path: string
-      target_lang: string
-      profile: string
-      pdf_parser: PdfParserMode
-      pdf_render_mode?: PdfRenderMode | null
-      pages?: string | null
-      pdf_password?: string | null
-      provider?: string | null
-      run_llm: boolean
-      dry_run: boolean
-    }) => api.createJobFromPath(params),
+    mutationFn: (params: CreateJobRequest) => api.createJobFromPath(params),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.jobs })
     },
@@ -257,10 +320,23 @@ export function useRunJob(jobId: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (
-      arg: boolean | { dryRun?: boolean; provider?: string; repairFlagged?: boolean } = false
+      arg:
+        | boolean
+        | {
+            dryRun?: boolean
+            provider?: string
+            repairFlagged?: boolean
+            strongModel?: string
+            strongProvider?: string
+            enableCascade?: boolean
+          } = false
     ) => {
       if (typeof arg === 'boolean') return api.runJob(jobId, arg)
-      return api.runJob(jobId, Boolean(arg.dryRun), arg.provider, Boolean(arg.repairFlagged))
+      return api.runJob(jobId, Boolean(arg.dryRun), arg.provider, Boolean(arg.repairFlagged), {
+        strongModel: arg.strongModel,
+        strongProvider: arg.strongProvider,
+        enableCascade: arg.enableCascade,
+      })
     },
     onSuccess: () => {
       // Optimistically flip cached job status to 'running' so polling & button locking engage at T=0
@@ -313,11 +389,7 @@ export function useEditBlock(jobId: string) {
 export function useExportJob(jobId: string) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (payload: {
-      export_format: ExportFormat
-      layout: LayoutVariant
-      allow_issues?: boolean
-    }) => api.exportJob(jobId, payload),
+    mutationFn: (payload: ExportJobRequest) => api.exportJob(jobId, payload),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
       void qc.invalidateQueries({ queryKey: queryKeys.jobs })
@@ -331,6 +403,7 @@ export function useUpsertGlossary() {
     mutationFn: api.upsertGlossary,
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['glossaries'] })
+      void qc.invalidateQueries({ queryKey: ['jobs'] })
     },
   })
 }
@@ -341,6 +414,7 @@ export function useDeleteGlossary() {
     mutationFn: api.deleteGlossary,
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['glossaries'] })
+      void qc.invalidateQueries({ queryKey: ['jobs'] })
     },
   })
 }
@@ -352,6 +426,7 @@ export function useImportGlossary() {
       api.importGlossary(file, scope),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: ['glossaries'] })
+      void qc.invalidateQueries({ queryKey: ['jobs'] })
     },
   })
 }

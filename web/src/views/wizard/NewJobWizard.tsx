@@ -203,20 +203,26 @@ export function NewJobWizard() {
     {
       value: 'auto',
       label: isZh
-        ? '自动路由（auto：已配视觉模型或扫描页走 Vision，其余走 Fast）'
-        : 'Auto routing (Vision when VLM configured or scanned, else Fast)',
+        ? '自动路由（auto：原版保真走 BabelDOC 单源 IL，扫描页走 Vision，其余走 Fast）'
+        : 'Auto routing (single-source BabelDOC for facsimile, Vision for scans, else Fast)',
+    },
+    {
+      value: 'facsimile',
+      label: isZh
+        ? 'Facsimile 单源保真引擎（BabelDOC 原生段落抽取 · 100% 精准回填无错位）'
+        : 'Facsimile canonical IL parser (BabelDOC single-source · 100% exact hit rate)',
     },
     {
       value: 'vision',
       label: isZh
-        ? 'Vision 文档视觉引擎（推荐：学术论文 / 公式 / 表格 / 扫描件 · 原图 200 DPI 裁剪）'
-        : 'Vision Document VLM + 200 DPI figure crops (recommended)',
+        ? 'Vision 文档视觉引擎（推荐：扫描 PDF / 复杂公式表格 · 200 DPI 原图裁剪）'
+        : 'Vision Document VLM + 200 DPI figure crops (best for scans & dense formulas)',
     },
     {
       value: 'fast',
       label: isZh
-        ? 'Fast 轻量快速引擎（无 VLM 依赖 · 纯文本数字 PDF 兜底）'
-        : 'Fast digital PDF parser (zero-VLM lightweight fallback)',
+        ? 'Fast 轻量快速引擎（无 VLM 依赖 · 纯文本数字 PDF 极速提取）'
+        : 'Fast digital PDF parser (zero-VLM lightweight extractor)',
     },
   ]
 

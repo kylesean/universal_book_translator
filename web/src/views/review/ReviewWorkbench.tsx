@@ -42,9 +42,14 @@ import {
   useQeSummary,
   useRefineBlock,
   useScoreJobQe,
+  useSystemInfo,
 } from '@/queries/useUbtQueries'
 import { type BlockFilter, useUiStore } from '@/store/uiStore'
 import { useI18n } from '@/i18n/useI18n'
+import {
+  artifactFilename,
+  resolveDefaultExportLayout,
+} from '@/views/quality-gate/artifactHelpers'
 import { AnchorIntegrityNotice } from './AnchorIntegrityNotice'
 import {
   qeRiskBadgeTone,
@@ -85,6 +90,7 @@ export function ReviewWorkbench() {
   const setBlockFilter = useUiStore((s) => s.setBlockFilter)
 
   const [sortBy, setSortBy] = useState<BlockSortMode>('seq')
+  const { data: sysInfo } = useSystemInfo()
   const { data: summary } = useJobSummary(jobId)
   const { data: blocks = [], isLoading } = useJobBlocks(jobId, blockFilter, sortBy)
   const { data: qeSummary } = useQeSummary(jobId)
@@ -458,16 +464,32 @@ export function ReviewWorkbench() {
             size="sm"
             className="h-8 text-xs"
             disabled={exportMutation.isPending}
-            onClick={() =>
+            onClick={() => {
+              const defaultLayout = summary
+                ? resolveDefaultExportLayout(
+                    summary.job.source_format,
+                    summary.job.config,
+                    Boolean(sysInfo?.facsimile_available)
+                  )
+                : 'single'
               exportMutation.mutate(
-                { export_format: 'pdf', layout: 'single' },
+                { export_format: 'pdf', layout: defaultLayout },
                 {
-                  onSuccess: () =>
-                    toast.push(isZh ? '已重新编译 PDF 成品' : 'PDF re-compiled', 'success'),
+                  onSuccess: (res) =>
+                    toast.push(
+                      res.fallback_used
+                        ? isZh
+                          ? `原版保真异常已降级为 Typst 重排：${artifactFilename(res.artifact)}`
+                          : `Facsimile fell back to Typst reflow: ${artifactFilename(res.artifact)}`
+                        : isZh
+                          ? `已重新编译 PDF 成品：${artifactFilename(res.artifact)}`
+                          : `PDF re-compiled: ${artifactFilename(res.artifact)}`,
+                      res.fallback_used ? 'info' : 'success'
+                    ),
                   onError: (err) => toast.push(err.message, 'error'),
                 }
               )
-            }
+            }}
           >
             <FileOutput />
             {isZh ? '重新导出 PDF' : 'Re-export PDF'}

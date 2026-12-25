@@ -51,20 +51,27 @@ import {
 import {
   queryKeys,
   useCancelJob,
+  useCascadePolishJob,
   useDeleteJob,
   useExportJob,
   useJobIssues,
+  useJobStale,
   useJobs,
   useJobSummary,
+  useRecompileJob,
   useRunJob,
+  useSystemInfo,
 } from '@/queries/useUbtQueries'
 import { useI18n } from '@/i18n/useI18n'
 import {
   artifactFilename,
   formatArtifactSize,
+  formatLayoutLabel,
   isPreviewableArtifact,
+  resolveDefaultExportLayout,
 } from '@/views/quality-gate/artifactHelpers'
 import { PreviewDrawer } from '@/views/quality-gate/PreviewDrawer'
+import { BookMemoryPanel } from './BookMemoryPanel'
 import {
   classifyEventLevel,
   describeEvent,
@@ -86,11 +93,15 @@ export function MissionControl() {
   const activeJobId = jobId ?? jobs[0]?.job_id ?? ''
   const { data: summary, refetch: refetchSummary } = useJobSummary(activeJobId || undefined)
   const { data: issues = [] } = useJobIssues(activeJobId || undefined)
+  const { data: stalePlan } = useJobStale(activeJobId || undefined)
+  const { data: sysInfo } = useSystemInfo()
 
   const runMutation = useRunJob(activeJobId)
   const cancelMutation = useCancelJob(activeJobId)
   const deleteMutation = useDeleteJob()
   const exportMutation = useExportJob(activeJobId)
+  const recompileMutation = useRecompileJob(activeJobId)
+  const cascadeMutation = useCascadePolishJob(activeJobId)
 
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('ALL')
   const [search, setSearch] = useState('')
@@ -669,6 +680,52 @@ export function MissionControl() {
                   />
                 </div>
 
+                {stalePlan && stalePlan.stale_blocks > 0 ? (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-3.5 py-2.5 text-xs">
+                    <div className="text-indigo-950 dark:text-indigo-200">
+                      <span className="font-semibold">
+                        {isZh
+                          ? `内容寻址增量检测：${stalePlan.stale_blocks} 个块已过期`
+                          : `Incremental diff: ${stalePlan.stale_blocks} stale block(s)`}
+                      </span>
+                      <span className="ml-1.5 text-muted-foreground">
+                        {isZh
+                          ? `（将直接复用 ${stalePlan.unchanged_blocks}/${stalePlan.total_translatable} 个未受影响块，零浪费）`
+                          : `(reuses ${stalePlan.unchanged_blocks}/${stalePlan.total_translatable} unchanged blocks)`}
+                      </span>
+                    </div>
+                    <Button
+                      size="sm"
+                      className="h-7 text-xs"
+                      disabled={recompileMutation.isPending || isRunning}
+                      onClick={() =>
+                        recompileMutation.mutate(
+                          { execute: true },
+                          {
+                            onSuccess: (plan) =>
+                              toast.push(
+                                isZh
+                                  ? `已启动增量重编译：仅重译 ${plan.stale_blocks} 块（${plan.scheduled_work_units ?? 0} 个工作单元）`
+                                  : `Incremental recompile started: ${plan.stale_blocks} block(s) in ${plan.scheduled_work_units ?? 0} work unit(s)`,
+                                'success'
+                              ),
+                            onError: (err) => toast.push(err.message, 'error'),
+                          }
+                        )
+                      }
+                    >
+                      {recompileMutation.isPending ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="size-3.5" />
+                      )}
+                      {isZh
+                        ? `一键增量重译 (${stalePlan.stale_blocks})`
+                        : `Incremental Recompile (${stalePlan.stale_blocks})`}
+                    </Button>
+                  </div>
+                ) : null}
+
                 <div className="mt-4 flex flex-wrap gap-2 border-t border-border/70 pt-4">
                   <Button variant="secondary" size="sm" asChild>
                     <Link to={`/jobs/${encodeURIComponent(summary.job.job_id)}/review`}>
@@ -684,14 +741,48 @@ export function MissionControl() {
                       <ArrowUpRight />
                     </Link>
                   </Button>
+                  {sysInfo?.strong_model ? (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={cascadeMutation.isPending || isRunning}
+                      onClick={() =>
+                        cascadeMutation.mutate(
+                          {},
+                          {
+                            onSuccess: (rep) =>
+                              toast.push(
+                                isZh
+                                  ? `强模型级联润色完成（${rep.strong_model}）：接受 ${rep.accepted_count}/${rep.candidates_selected} 块，QE ${rep.avg_qe_before.toFixed(3)} → ${rep.avg_qe_after.toFixed(3)}`
+                                  : `Strong-model cascade (${rep.strong_model}): accepted ${rep.accepted_count}/${rep.candidates_selected}, QE ${rep.avg_qe_before.toFixed(3)} -> ${rep.avg_qe_after.toFixed(3)}`,
+                                'success'
+                              ),
+                            onError: (err) => toast.push(err.message, 'error'),
+                          }
+                        )
+                      }
+                    >
+                      {cascadeMutation.isPending ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <Sparkles className="size-3.5" />
+                      )}
+                      {isZh
+                        ? `强模型精修 (${sysInfo.strong_model})`
+                        : `Cascade Polish (${sysInfo.strong_model})`}
+                    </Button>
+                  ) : null}
                 </div>
               </Card>
 
-              {/* Tabs: Deliverables / Gate Issues / Live Events */}
+              {/* Tabs: Deliverables / Book Memory / Gate Issues / Live Events */}
               <Tabs defaultValue="deliverables" className="w-full">
                 <TabsList>
                   <TabsTrigger value="deliverables">
                     {isZh ? '成品编译与预览' : 'Deliverables'} ({summary.artifacts.length})
+                  </TabsTrigger>
+                  <TabsTrigger value="memory">
+                    {isZh ? '全书记忆与术语' : 'Book Memory'}
                   </TabsTrigger>
                   <TabsTrigger value="issues">
                     {isZh ? '质量门禁告警' : 'Gate Findings'} ({issues.length})
@@ -700,6 +791,10 @@ export function MissionControl() {
                     {isZh ? '实时事件流' : 'Live Activity'} ({events.length})
                   </TabsTrigger>
                 </TabsList>
+
+                <TabsContent value="memory">
+                  <BookMemoryPanel jobId={summary.job.job_id} isZh={isZh} />
+                </TabsContent>
 
                 <TabsContent value="deliverables">
                   <Card className="shadow-card">
@@ -711,13 +806,19 @@ export function MissionControl() {
                           </span>
                           <Select
                             value={exportFormat}
-                            onValueChange={(v) => setExportFormat(v as ExportFormat)}
+                            onValueChange={(v) => {
+                              const nextFmt = v as ExportFormat
+                              setExportFormat(nextFmt)
+                              if (nextFmt !== 'pdf' && layout.startsWith('facsimile')) {
+                                setLayout('single')
+                              }
+                            }}
                           >
                             <SelectTrigger className="h-8 w-36 text-xs">
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="pdf">PDF (Typst)</SelectItem>
+                              <SelectItem value="pdf">PDF</SelectItem>
                               <SelectItem value="epub">EPUB 3</SelectItem>
                               <SelectItem value="html">HTML5 Reader</SelectItem>
                               <SelectItem value="markdown">Markdown</SelectItem>
@@ -730,14 +831,38 @@ export function MissionControl() {
                           <span className="text-[11px] text-muted-foreground">
                             {isZh ? '排版' : 'Layout'}
                           </span>
-                          <Select value={layout} onValueChange={(v) => setLayout(v as LayoutVariant)}>
-                            <SelectTrigger className="h-8 w-40 text-xs">
+                          <Select
+                            value={
+                              layout === 'single' && exportFormat === 'pdf'
+                                ? resolveDefaultExportLayout(
+                                    summary.job.source_format,
+                                    summary.job.config,
+                                    Boolean(sysInfo?.facsimile_available)
+                                  )
+                                : layout
+                            }
+                            onValueChange={(v) => setLayout(v as LayoutVariant)}
+                          >
+                            <SelectTrigger className="h-8 w-48 text-xs">
                               <SelectValue />
                             </SelectTrigger>
                             <SelectContent>
-                              <SelectItem value="single">{isZh ? '单栏出版' : 'Single Column'}</SelectItem>
-                              <SelectItem value="two-col">{isZh ? '双栏学术' : 'Two-Column'}</SelectItem>
-                              <SelectItem value="bilingual">{isZh ? '双语对照' : 'Bilingual'}</SelectItem>
+                              <SelectItem value="single">{isZh ? '单栏出版（Typst）' : 'Single Column (Typst)'}</SelectItem>
+                              <SelectItem value="two-col">{isZh ? '双栏学术（Typst）' : 'Two-Column (Typst)'}</SelectItem>
+                              <SelectItem value="bilingual">{isZh ? '双语对照（Typst）' : 'Bilingual (Typst)'}</SelectItem>
+                              {exportFormat === 'pdf' && summary.job.source_format.toLowerCase() === 'pdf' ? (
+                                <>
+                                  <SelectItem value="facsimile" disabled={!sysInfo?.facsimile_available}>
+                                    {isZh ? '原版保真（BabelDOC）' : 'Facsimile (BabelDOC)'}
+                                  </SelectItem>
+                                  <SelectItem
+                                    value="facsimile-bilingual"
+                                    disabled={!sysInfo?.facsimile_available}
+                                  >
+                                    {isZh ? '原版双语（BabelDOC）' : 'Facsimile Bilingual (BabelDOC)'}
+                                  </SelectItem>
+                                </>
+                              ) : null}
                             </SelectContent>
                           </Select>
                         </div>
@@ -745,25 +870,37 @@ export function MissionControl() {
                         <Button
                           size="sm"
                           disabled={exportMutation.isPending}
-                          onClick={() =>
+                          onClick={() => {
+                            const effLayout =
+                              layout === 'single' && exportFormat === 'pdf'
+                                ? resolveDefaultExportLayout(
+                                    summary.job.source_format,
+                                    summary.job.config,
+                                    Boolean(sysInfo?.facsimile_available)
+                                  )
+                                : layout
                             exportMutation.mutate(
                               {
                                 export_format: exportFormat,
-                                layout,
+                                layout: effLayout,
                                 allow_issues: allowIssues,
                               },
                               {
                                 onSuccess: (res) =>
                                   toast.push(
-                                    isZh
-                                      ? `已导出：${artifactFilename(res.artifact)}`
-                                      : `Exported ${artifactFilename(res.artifact)}`,
-                                    'success'
+                                    res.fallback_used
+                                      ? isZh
+                                        ? `原版保真异常已自动降级为 Typst 重排：${artifactFilename(res.artifact)}（${res.fallback_reason}）`
+                                        : `Facsimile fell back to Typst reflow: ${artifactFilename(res.artifact)} (${res.fallback_reason})`
+                                      : isZh
+                                        ? `已导出：${artifactFilename(res.artifact)}`
+                                        : `Exported ${artifactFilename(res.artifact)}`,
+                                    res.fallback_used ? 'info' : 'success'
                                   ),
                                 onError: (err) => toast.push(err.message, 'error'),
                               }
                             )
-                          }
+                          }}
                         >
                           <FileOutput />
                           {exportMutation.isPending
@@ -815,7 +952,7 @@ export function MissionControl() {
                                   <Badge variant="secondary" className="font-mono text-[10px] uppercase">
                                     {art.format}
                                   </Badge>
-                                  <span>{art.layout_variant}</span>
+                                  <span>{formatLayoutLabel(art.layout_variant, isZh)}</span>
                                   <span className="font-mono text-muted-foreground">
                                     {formatArtifactSize(art.size_bytes)}
                                   </span>

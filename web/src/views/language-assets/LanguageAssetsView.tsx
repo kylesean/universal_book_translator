@@ -37,15 +37,25 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { useToast } from '@/components/ui/useToast'
 import { api, triggerBrowserDownload, type GlossaryTerm } from '@/api/client'
+import { hasStructuredMarkup } from '@/lib/markup'
+import {
+  useBulkEvictTm,
+  useDeleteGlossary,
+  useDeleteTm,
+  useGlossaries,
+  useImportGlossary,
+  useImportTm,
+  useTmEntries,
+  useUpsertGlossary,
+} from '@/queries/useUbtQueries'
+import { useI18n } from '@/i18n/useI18n'
 
 const LazyRichText = React.lazy(() =>
   import('@/components/content/RichText').then((m) => ({ default: m.RichText }))
 )
 
-const RICH_MARKUP_RE = /[$`*_#[\]|]/
-
 function FastPassage({ text, source }: { text: string; source: boolean }) {
-  if (!RICH_MARKUP_RE.test(text)) {
+  if (!hasStructuredMarkup(text)) {
     return <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground/90">{text}</p>
   }
   return (
@@ -58,17 +68,6 @@ function FastPassage({ text, source }: { text: string; source: boolean }) {
     </React.Suspense>
   )
 }
-import {
-  useBulkEvictTm,
-  useDeleteGlossary,
-  useDeleteTm,
-  useGlossaries,
-  useImportGlossary,
-  useImportTm,
-  useTmEntries,
-  useUpsertGlossary,
-} from '@/queries/useUbtQueries'
-import { useI18n } from '@/i18n/useI18n'
 
 function TmPassage({ text, source }: { text: string; source: boolean }) {
   const [copied, setCopied] = useState(false)

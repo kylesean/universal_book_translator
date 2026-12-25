@@ -12,11 +12,21 @@ export type AssessResponse = Schemas['AssessResponse']
 export type BlockEditResult = Schemas['BlockEditResult']
 export type BlockRecord = Schemas['BlockRecord']
 export type BlockRefineResult = Schemas['BlockRefineResult']
+export type BookMemoryRecord = Schemas['BookMemoryRecord']
+export type CascadePolishRequest = Partial<Schemas['CascadePolishRequest']>
+export type CascadeReport = Schemas['CascadeReport']
+export type ChapterMemory = Schemas['ChapterMemory']
+export type CreateJobRequest = Pick<Schemas['CreateJobRequest'], 'source_path'> &
+  Partial<Schemas['CreateJobRequest']>
 export type DoctorCheckItem = Schemas['DoctorCheckItem']
 export type DoctorReport = Schemas['DoctorReport']
+export type EntityEntry = Schemas['EntityEntry']
+export type ExportJobRequest = Partial<Schemas['ExportJobRequest']>
 export type ExportResult = Schemas['ExportResult']
 export type GateResultRecord = Schemas['GateResultRecord']
+export type GlossaryCandidate = Schemas['GlossaryCandidate']
 export type GlossaryTerm = Schemas['GlossaryTerm']
+export type IncrementalRecompilePlan = Schemas['IncrementalRecompilePlan']
 export type JobRecord = Schemas['JobRecord']
 export type JobSummary = Schemas['JobSummary']
 export type ProviderProbeResult = Schemas['ProviderProbeResult']
@@ -24,29 +34,28 @@ export type ProviderRecord = Schemas['ProviderRecord']
 export type QeErrorSpan = Schemas['QeErrorSpan']
 export type QeScoreRecord = Schemas['QeScoreRecord']
 export type QeSummary = Schemas['QeSummary']
+export type RecompileRequest = Partial<Schemas['RecompileRequest']>
+export type RefineBlockRequest = Partial<Schemas['RefineBlockRequest']>
+export type ScoreQeRequest = Partial<Schemas['ScoreQeRequest']>
+export type StaleBlockInfo = Schemas['StaleBlockInfo']
 export type SystemInfo = Schemas['SystemInfoResponse']
 export type TmEntry = Schemas['TmEntry']
 export type TmHint = Schemas['TmHint']
+export type UpdateBookMemoryRequest = Partial<Schemas['UpdateBookMemoryRequest']>
+export type UpsertGlossaryRequest = Pick<
+  Schemas['UpsertGlossaryRequest'],
+  'source_term' | 'target_term'
+> &
+  Partial<Schemas['UpsertGlossaryRequest']>
+export type UpsertProviderRequest = Pick<Schemas['UpsertProviderRequest'], 'api_base' | 'model'> &
+  Partial<Schemas['UpsertProviderRequest']>
+export type BulkEvictTmRequest = Partial<Schemas['BulkEvictTmRequest']>
 
 export type JobStatus = JobRecord['status']
-export type BlockState = BlockRecord['status']
 export type BlockSortMode = 'seq' | 'risk'
-export type QeBackend =
-  | 'auto'
-  | 'heuristic'
-  | 'metricx'
-  | 'cometkiwi'
-  | 'xcomet'
-  | 'llm_critique'
-  | 'hybrid'
-export type GateSeverity = GateResultRecord['severity']
-export type ExportFormat = 'pdf' | 'epub' | 'html' | 'markdown' | 'docx'
-export type LayoutVariant =
-  | 'single'
-  | 'two-col'
-  | 'bilingual'
-  | 'facsimile'
-  | 'facsimile-bilingual'
+export type QeBackend = NonNullable<ScoreQeRequest['backend']>
+export type ExportFormat = NonNullable<ExportJobRequest['export_format']>
+export type LayoutVariant = NonNullable<ExportJobRequest['layout']>
 export type PdfParserMode = AssessResponse['recommended_parser']
 export type PdfRenderMode = AssessResponse['recommended_pdf_mode']
 
@@ -241,6 +250,9 @@ export const api = {
     pages?: string
     pdfPassword?: string
     provider?: string
+    strongModel?: string
+    strongProvider?: string
+    enableCascade?: boolean
     glossaryFile?: File | null
     runLlm: boolean
     dryRun: boolean
@@ -254,6 +266,9 @@ export const api = {
     if (params.pages?.trim()) fd.append('pages', params.pages.trim())
     if (params.pdfPassword) fd.append('pdf_password', params.pdfPassword)
     if (params.provider?.trim()) fd.append('provider', params.provider.trim())
+    if (params.strongModel?.trim()) fd.append('strong_model', params.strongModel.trim())
+    if (params.strongProvider?.trim()) fd.append('strong_provider', params.strongProvider.trim())
+    if (params.enableCascade !== undefined) fd.append('enable_cascade', String(params.enableCascade))
     if (params.glossaryFile) fd.append('glossary_file', params.glossaryFile)
     fd.append('run_llm', String(params.runLlm))
     fd.append('dry_run', String(params.dryRun))
@@ -268,33 +283,73 @@ export const api = {
     return requestJson<AssessResponse>('/api/jobs/assess', { method: 'POST', body: fd })
   },
 
-  createJobFromPath: (params: {
-    source_path: string
-    target_lang: string
-    profile: string
-    pdf_parser: PdfParserMode
-    pdf_render_mode?: PdfRenderMode | null
-    pages?: string | null
-    pdf_password?: string | null
-    provider?: string | null
-    run_llm: boolean
-    dry_run: boolean
-  }) =>
+  createJobFromPath: (params: CreateJobRequest) =>
     requestJson<JobSummary>('/api/jobs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(params),
     }),
 
-  runJob: (jobId: string, dryRun = false, provider?: string, repairFlagged = false) => {
+  runJob: (
+    jobId: string,
+    dryRun = false,
+    provider?: string,
+    repairFlagged = false,
+    opts?: { strongModel?: string; strongProvider?: string; enableCascade?: boolean }
+  ) => {
     const q = new URLSearchParams({ dry_run: String(dryRun) })
     if (provider?.trim()) q.set('provider', provider.trim())
     if (repairFlagged) q.set('repair_flagged', 'true')
+    if (opts?.strongModel?.trim()) q.set('strong_model', opts.strongModel.trim())
+    if (opts?.strongProvider?.trim()) q.set('strong_provider', opts.strongProvider.trim())
+    if (opts?.enableCascade !== undefined) q.set('enable_cascade', String(opts.enableCascade))
     return requestJson<{ job_id: string; status: string; already_running?: boolean }>(
       `/api/jobs/${encodeURIComponent(jobId)}/run?${q.toString()}`,
       { method: 'POST' }
     )
   },
+
+  cascadePolishJob: (jobId: string, payload: CascadePolishRequest = {}) =>
+    requestJson<CascadeReport>(`/api/jobs/${encodeURIComponent(jobId)}/cascade`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getJobStale: (jobId: string) =>
+    requestJson<IncrementalRecompilePlan>(`/api/jobs/${encodeURIComponent(jobId)}/stale`),
+
+  recompileJob: (jobId: string, payload: RecompileRequest = {}) =>
+    requestJson<IncrementalRecompilePlan>(`/api/jobs/${encodeURIComponent(jobId)}/recompile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  getBookMemory: (jobId: string) =>
+    requestJson<BookMemoryRecord>(`/api/jobs/${encodeURIComponent(jobId)}/memory`),
+
+  updateBookMemory: (jobId: string, payload: UpdateBookMemoryRequest) =>
+    requestJson<BookMemoryRecord>(`/api/jobs/${encodeURIComponent(jobId)}/memory`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  prescanBookMemory: (
+    jobId: string,
+    payload: { provider?: string; dry_run?: boolean; force?: boolean } = {}
+  ) =>
+    requestJson<BookMemoryRecord>(`/api/jobs/${encodeURIComponent(jobId)}/memory/prescan`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  listGlossaryCandidates: (jobId: string, limit = 25, minOccurrences = 2) =>
+    requestJson<GlossaryCandidate[]>(
+      `/api/jobs/${encodeURIComponent(jobId)}/glossary-candidates?limit=${limit}&min_occurrences=${minOccurrences}`
+    ),
 
   cancelJob: (jobId: string) =>
     requestJson<{ job_id: string; status: string }>(
@@ -330,26 +385,14 @@ export const api = {
   getQeSummary: (jobId: string) =>
     requestJson<QeSummary>(`/api/jobs/${encodeURIComponent(jobId)}/qe`),
 
-  scoreJobQe: (
-    jobId: string,
-    payload: {
-      backend?: QeBackend
-      critique_top_k?: number
-      provider?: string
-      dry_run?: boolean
-    } = {}
-  ) =>
+  scoreJobQe: (jobId: string, payload: ScoreQeRequest = {}) =>
     requestJson<QeSummary>(`/api/jobs/${encodeURIComponent(jobId)}/qe/score`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),
 
-  refineBlock: (
-    jobId: string,
-    blockId: string,
-    payload: { provider?: string; dry_run?: boolean; apply?: boolean } = {}
-  ) =>
+  refineBlock: (jobId: string, blockId: string, payload: RefineBlockRequest = {}) =>
     requestJson<BlockRefineResult>(
       `/api/jobs/${encodeURIComponent(jobId)}/blocks/${encodeURIComponent(blockId)}/refine`,
       {
@@ -362,10 +405,7 @@ export const api = {
   listIssues: (jobId: string) =>
     requestJson<GateResultRecord[]>(`/api/jobs/${encodeURIComponent(jobId)}/issues`),
 
-  exportJob: (
-    jobId: string,
-    payload: { export_format: ExportFormat; layout: LayoutVariant; allow_issues?: boolean }
-  ) =>
+  exportJob: (jobId: string, payload: ExportJobRequest) =>
     requestJson<ExportResult>(`/api/jobs/${encodeURIComponent(jobId)}/export`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -379,13 +419,7 @@ export const api = {
     return requestJson<GlossaryTerm[]>(`/api/glossaries${q}`)
   },
 
-  upsertGlossary: (payload: {
-    scope: string
-    source_term: string
-    target_term: string
-    strict: boolean
-    notes: string
-  }) =>
+  upsertGlossary: (payload: UpsertGlossaryRequest) =>
     requestJson<GlossaryTerm>('/api/glossaries', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -424,7 +458,7 @@ export const api = {
   exportTmUrl: (q?: string) =>
     q && q.trim() ? `/api/tm/export?q=${encodeURIComponent(q.trim())}` : '/api/tm/export',
 
-  evictTm: (payload: { query?: string; target_lang?: string }) =>
+  evictTm: (payload: BulkEvictTmRequest) =>
     requestJson<{ deleted: number }>('/api/tm/evict', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -433,17 +467,7 @@ export const api = {
 
   listProviders: () => requestJson<ProviderRecord[]>('/api/providers'),
 
-  upsertProvider: (
-    name: string,
-    payload: {
-      api_base: string
-      model: string
-      api_key?: string | null
-      timeout_s?: number
-      max_concurrency?: number
-      is_default?: boolean
-    }
-  ) =>
+  upsertProvider: (name: string, payload: UpsertProviderRequest) =>
     requestJson<ProviderRecord>(`/api/providers/${encodeURIComponent(name)}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },

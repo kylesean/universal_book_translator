@@ -15,11 +15,10 @@ import {
 } from 'lucide-react'
 import {
   checkHealth,
-  getSystemInfo,
   signOut,
   type HealthResponse,
-  type SystemInfo,
 } from '@/api/client'
+import { useSystemInfo } from '@/queries/useUbtQueries'
 import { useI18n } from '@/i18n/useI18n'
 import { LANGUAGE_OPTIONS, languageOption } from '@/i18n/languages'
 import type { Language } from '@/i18n/types'
@@ -344,7 +343,7 @@ export function ConsoleLayout({ children }: ConsoleLayoutProps) {
   const { t, setLanguage } = useI18n()
 
   const [health, setHealth] = useState<HealthResponse | null>(null)
-  const [info, setInfo] = useState<SystemInfo | null>(null)
+  const { data: info = null } = useSystemInfo()
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false)
 
   const [theme, setTheme] = useState<Theme>(detectTheme)
@@ -393,14 +392,6 @@ export function ConsoleLayout({ children }: ConsoleLayoutProps) {
       }
     }
     probe()
-
-    getSystemInfo()
-      .then((res) => {
-        if (isMounted) setInfo(res)
-      })
-      .catch(() => {
-        if (isMounted) setInfo(null)
-      })
 
     const timer = setInterval(probe, 10000)
     return () => {

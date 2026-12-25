@@ -14,7 +14,6 @@ const REMARK_PLUGINS: ReactMarkdownOptions['remarkPlugins'] = [
 const REHYPE_PLUGINS: ReactMarkdownOptions['rehypePlugins'] = [
   [rehypeKatex, { trust: false, maxExpand: 1000, maxSize: 10 }],
 ]
-const INLINE_ANCHOR_RE = /<(?:\u200b)?\/?(?:f|n|obj)\b/i
 
 import { useI18n } from '@/i18n/useI18n'
 import {
@@ -83,7 +82,7 @@ export const RichText = React.memo(function RichText({
   if (!text.trim()) {
     return <span className="text-muted-foreground">—</span>
   }
-  if (!hasStructuredMarkup(text) && !INLINE_ANCHOR_RE.test(text)) {
+  if (!hasStructuredMarkup(text)) {
     return (
       <p
         className={cn(

@@ -179,10 +179,14 @@ export function QualityGateView() {
       {
         onSuccess: (res) => {
           toast.push(
-            isZh
-              ? `导出成功：${artifactFilename(res.artifact)}`
-              : `Exported ${artifactFilename(res.artifact)}`,
-            'success'
+            res.fallback_used
+              ? isZh
+                ? `原版保真异常已自动降级为 Typst 重排：${artifactFilename(res.artifact)}（${res.fallback_reason}）`
+                : `Facsimile fell back to Typst reflow: ${artifactFilename(res.artifact)} (${res.fallback_reason})`
+              : isZh
+                ? `导出成功：${artifactFilename(res.artifact)}`
+                : `Exported ${artifactFilename(res.artifact)}`,
+            res.fallback_used ? 'info' : 'success'
           )
         },
         onError: (err) => {
