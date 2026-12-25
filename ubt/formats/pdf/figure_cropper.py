@@ -100,13 +100,44 @@ def _cluster_primitives(
     pad: float = 16.0,
 ) -> list[tuple[Any, int]]:
     """Agglomeratively cluster ``(rect, weight)`` primitives within ``pad`` points via Grid + Union-Find."""
-    n = len(primitives)
-    if n == 0:
+    if not primitives:
         return []
 
-    coords: list[tuple[float, float, float, float, int]] = [
+    raw_coords: list[tuple[float, float, float, float, int]] = [
         (float(r.x0), float(r.y0), float(r.x1), float(r.y1), int(w)) for r, w in primitives
     ]
+
+    # O(N) grid-cell pre-coalescing for high-density vector pages (e.g. 20k+ matplotlib/TikZ strokes):
+    # any two small primitives whose centers share a ``pad x pad`` cell are within ``pad`` pt on both
+    # axes and therefore strictly belong to the same connected component.
+    if len(raw_coords) > 256 and pad > 0:
+        inv_pad = 1.0 / pad
+        cell_boxes: dict[tuple[int, int], list[Any]] = {}
+        large_coords: list[tuple[float, float, float, float, int]] = []
+        max_small = pad * 2.0
+        for x0, y0, x1, y1, w in raw_coords:
+            if (x1 - x0) <= max_small and (y1 - y0) <= max_small:
+                key = (int(((x0 + x1) * 0.5) * inv_pad), int(((y0 + y1) * 0.5) * inv_pad))
+                box = cell_boxes.get(key)
+                if box is None:
+                    cell_boxes[key] = [x0, y0, x1, y1, w]
+                else:
+                    if x0 < box[0]:
+                        box[0] = x0
+                    if y0 < box[1]:
+                        box[1] = y0
+                    if x1 > box[2]:
+                        box[2] = x1
+                    if y1 > box[3]:
+                        box[3] = y1
+                    box[4] += w
+            else:
+                large_coords.append((x0, y0, x1, y1, w))
+        coords = large_coords + [(b[0], b[1], b[2], b[3], int(b[4])) for b in cell_boxes.values()]
+    else:
+        coords = raw_coords
+
+    n = len(coords)
     parent = list(range(n))
 
     def _find(x: int) -> int:

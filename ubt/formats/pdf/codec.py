@@ -73,7 +73,10 @@ _SECTION_HEADING_RE = re.compile(
     r"^(?:chapter\s+\d+|section\s+\d+|\d+(?:\.\d+)*\.?\s+\S)", re.IGNORECASE
 )
 _FIGURE_CAPTION_RE = re.compile(r"^(?:fig(?:ure)?\.?\s+[A-Za-z0-9]+)\b", re.IGNORECASE)
-_PAGE_NUMBER_RE = re.compile(r"^(?:[-–—]\s*)?\d{1,4}(?:\s*[-–—])?$")
+_PAGE_NUMBER_RE = re.compile(
+    r"^(?:[-–—]\s*)?(?:\d{1,4}|[ivxlcdm]{1,6})(?:\s*[-–—])?$", re.IGNORECASE
+)
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
 _HYPHEN_BREAK_RE = re.compile(r"([A-Za-z])[\-\u2010]\s+([a-z])")
 
 
@@ -258,11 +261,13 @@ class PdfCodec:
                 total_chars = 0
                 for ln in raw.get("lines", ()):
                     spans = ln.get("spans", ())
-                    ln_str = "".join(str(sp.get("text", "")) for sp in spans).strip()
+                    ln_str = _CONTROL_CHARS_RE.sub(
+                        "", "".join(str(sp.get("text", "")) for sp in spans)
+                    ).strip()
                     if ln_str:
                         lines_text.append(ln_str)
                     for sp in spans:
-                        st = str(sp.get("text", "")).strip()
+                        st = _CONTROL_CHARS_RE.sub("", str(sp.get("text", ""))).strip()
                         if not st:
                             continue
                         sz = float(sp.get("size", 0.0))
@@ -272,7 +277,7 @@ class PdfCodec:
                         if int(sp.get("flags", 0)) & 16:
                             bold_chars += len(st)
                 text = _dehyphenate(" ".join(lines_text).strip())
-                if not text:
+                if not text or not any(ch.isalnum() for ch in text):
                     continue
                 avg_size = sum(sizes) / len(sizes) if sizes else body_font
                 is_bold = total_chars > 0 and bold_chars >= 0.7 * total_chars
@@ -665,7 +670,9 @@ def _authenticate_or_raise(doc: Any, path: Path, password: str | None) -> None:
 def _extract_raw_block_text(raw: dict[str, Any]) -> str:
     parts: list[str] = []
     for ln in raw.get("lines", ()):
-        s = "".join(str(sp.get("text", "")) for sp in ln.get("spans", ())).strip()
+        s = _CONTROL_CHARS_RE.sub(
+            "", "".join(str(sp.get("text", "")) for sp in ln.get("spans", ()))
+        ).strip()
         if s:
             parts.append(s)
     return " ".join(parts).strip()
@@ -700,7 +707,7 @@ def _is_running_header_or_footer(
         return False
     rel_y0 = (bbox_top_left[1] - crop_y0) / page_h
     rel_y1 = (bbox_top_left[3] - crop_y0) / page_h
-    if _PAGE_NUMBER_RE.match(text) and (rel_y0 >= 0.90 or rel_y1 <= 0.08):
+    if _PAGE_NUMBER_RE.match(text) and (rel_y0 >= 0.88 or rel_y1 <= 0.10):
         return True
     return len(text) <= 90 and (rel_y1 <= 0.065 or rel_y0 >= 0.94)
 

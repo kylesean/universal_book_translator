@@ -165,7 +165,24 @@ def _run_babeldoc_native(
         config_kwargs["primary_font_family"] = font_family.strip()
 
     config = TranslationConfig(**config_kwargs)
-    result = high_level.translate(config)
+    try:
+        result = high_level.translate(config)
+    except RuntimeError as exc:
+        # BabelDOC 0.7+/0.8+ Rust parser guards against high-amplification Form XObject graphs
+        # (e.g. scientific matplotlib/TikZ plots repeating hundreds of marker XObjects).
+        # Retry once with parser resource limits relaxed for legitimate local academic PDFs.
+        if type(exc).__name__ == "ParserResourceLimitError" or (
+            "max_reference_expansion_amplification" in str(exc)
+        ):
+            logger.warning(
+                "BabelDOC hit parser resource limit on %s (%s); retrying with relaxed parser limits",
+                source_pdf.name,
+                exc,
+            )
+            config_kwargs["disable_parser_resource_limits"] = True
+            result = high_level.translate(TranslationConfig(**config_kwargs))
+        else:
+            raise
     produced = _select_babeldoc_artifact(result, bilingual=bilingual)
     if produced is None:
         kind = "bilingual" if bilingual else "mono"

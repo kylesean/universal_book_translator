@@ -28,7 +28,10 @@ _INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$")
 _CURRENCY_RE = re.compile(
     r"(?<!\\)\$\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:million|billion|trillion|thousand|[kKmMbB%]))?(?![A-Za-z_\\^=+\-*/])"
 )
-_HYPHEN_BREAK_RE = re.compile(r"([A-Za-z])[\-\u2010\u00ad]\s+([a-z])")
+_LEADING_BULLET_RE = re.compile(r"^\s*[•●▪▫◦‣⁃\-*]\s*")
+_LEADING_PH_RE = re.compile(r"^\s*(<b\d+>|\{v\d+\})\s*")
+_CURLY_PH_RE = re.compile(r"^\{v\d+\}$")
+_COMPOUND_HYPHEN_RE = re.compile(r"([a-z])-([a-z])")
 _WS_RE = re.compile(r"\s+")
 _ALNUM_RE = re.compile(r"[^0-9a-z\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]+")
 _TOKEN_RE = re.compile(r"[0-9a-z]{3,}|[\u4e00-\u9fff\u3040-\u30ff\uac00-\ud7af]")
@@ -53,7 +56,7 @@ def normalize_for_match(text: str) -> str:
     s = _BABELDOC_PLACEHOLDER_RE.sub(" ", s)
     s = _strip_math_spans(s)
     s = _CITATION_BRACKET_RE.sub(" ", s)
-    s = _HYPHEN_BREAK_RE.sub(r"\1\2", s)
+    s = re.sub(r"([A-Za-z])[\-\u2010\u00ad]\s+([a-z])", r"\1\2", s)
     s = _WS_RE.sub(" ", s).strip().lower()
     return s
 
@@ -69,7 +72,7 @@ def extract_babeldoc_placeholders(text: str) -> list[str]:
 
 
 def reconcile_babeldoc_placeholders(source_with_placeholders: str, translated: str) -> str:
-    """Ensure every BabelDOC formula placeholder from ``source`` survives in ``translated``."""
+    """Preserve BabelDOC vector formula placeholders without appending stray inline glyphs at tail."""
     placeholders = extract_babeldoc_placeholders(source_with_placeholders)
     if not placeholders:
         return translated
@@ -78,11 +81,25 @@ def reconcile_babeldoc_placeholders(source_with_placeholders: str, translated: s
     if all(ph in translated for ph in placeholders):
         return translated
 
+    used: set[str] = {ph for ph in placeholders if ph in translated}
+    out = translated.strip()
+
+    # If the source starts with a leading marker placeholder (e.g. `<b1>The Switch...` bullet),
+    # restore it at the start (replacing any plain-text bullet) rather than dumping it at the end.
+    leading_m = _LEADING_PH_RE.match(source_with_placeholders)
+    if leading_m:
+        lead_ph = leading_m.group(1)
+        if lead_ph not in used:
+            if _LEADING_BULLET_RE.match(out):
+                out = _LEADING_BULLET_RE.sub(f"{lead_ph} ", out, count=1)
+                used.add(lead_ph)
+            elif lead_ph.startswith("{v"):
+                out = f"{lead_ph} {out}"
+                used.add(lead_ph)
+
     # Replace inline/display LaTeX math spans in UBT's translation sequentially
     # with BabelDOC's original vector formula placeholders.
-    remaining = list(placeholders)
-    used: set[str] = {ph for ph in placeholders if ph in translated}
-    queue = [ph for ph in remaining if ph not in used]
+    queue = [ph for ph in placeholders if ph not in used]
 
     def _sub_display(_match: re.Match[str]) -> str:
         if queue:
@@ -91,7 +108,7 @@ def reconcile_babeldoc_placeholders(source_with_placeholders: str, translated: s
             return f" {ph} "
         return ""
 
-    out = _DISPLAY_MATH_RE.sub(_sub_display, translated)
+    out = _DISPLAY_MATH_RE.sub(_sub_display, out)
 
     def _sub_inline(match: re.Match[str]) -> str:
         if _CURRENCY_RE.fullmatch(match.group(0)):
@@ -105,9 +122,12 @@ def reconcile_babeldoc_placeholders(source_with_placeholders: str, translated: s
     out = _INLINE_MATH_RE.sub(_sub_inline, out)
     out = _WS_RE.sub(" ", out).strip()
 
-    still_missing = [ph for ph in placeholders if ph not in out]
-    if still_missing:
-        suffix = " ".join(still_missing)
+    # Only append explicit `{vN}` vector formula placeholders that could not be placed in-line.
+    # Never dump unmatched `<bN>` rich-text/symbol spans (bullets, `+`, citations, inline vars)
+    # onto the tail of translated prose, where UBT already carries the plain-text equivalents.
+    still_missing_formulas = [ph for ph in placeholders if ph not in out and _CURLY_PH_RE.match(ph)]
+    if still_missing_formulas:
+        suffix = " ".join(still_missing_formulas)
         out = f"{out} {suffix}".strip()
     return out
 
@@ -164,6 +184,8 @@ class UbtTranslationIndex:
         self._exact_map: dict[str, str] = {}
         self._alnum_map: dict[str, str] = {}
         self._token_index: dict[str, list[int]] = {}
+        # Tracks sentence cursor when BabelDOC queries sequential splits of one stitched UBT block
+        self._slice_cursors: dict[int, int] = {}
 
         for order, blk in enumerate(document.blocks):
             if not blk.translatable:
@@ -178,7 +200,9 @@ class UbtTranslationIndex:
             if not norm:
                 continue
             akey = alnum_key(norm)
-            toks = frozenset(_TOKEN_RE.findall(norm))
+            toks = frozenset(_TOKEN_RE.findall(_COMPOUND_HYPHEN_RE.sub(r"\1\2", norm))) | frozenset(
+                _TOKEN_RE.findall(norm)
+            )
             idx = len(self._entries)
             entry = _IndexedEntry(
                 block_id=blk.block_id,
@@ -222,24 +246,30 @@ class UbtTranslationIndex:
                 return reconcile_babeldoc_placeholders(text, hit)
 
         # Candidate retrieval via inverted token index (fast on large books)
-        q_tokens = frozenset(_TOKEN_RE.findall(norm))
+        q_tokens = frozenset(_TOKEN_RE.findall(_COMPOUND_HYPHEN_RE.sub(r"\1\2", norm))) | frozenset(
+            _TOKEN_RE.findall(norm)
+        )
+        has_placeholders = bool(_BABELDOC_OPEN_FORMULA_RE.search(text))
         candidate_indices = self._rank_candidates(q_tokens)
 
         # Stage 3: composite match FIRST when BabelDOC merges 2+ UBT blocks into one box
-        # (e.g. a multi-block Abstract) so fuzzy matching never drops the leading/trailing block.
-        composite = self._match_composite(norm, akey, candidate_indices)
+        # (e.g. a multi-block Abstract or formula-interrupted paragraph) so fuzzy matching
+        # never drops the leading/trailing block.
+        composite = self._match_composite(norm, akey, q_tokens, candidate_indices)
         if composite is not None:
             self.stats.composite_hits += 1
             return reconcile_babeldoc_placeholders(text, composite)
 
         # Stage 4: high-similarity fuzzy match with dynamic quick_ratio pruning
-        fuzzy = self._match_fuzzy(norm, q_tokens, candidate_indices)
+        fuzzy = self._match_fuzzy(
+            norm, q_tokens, candidate_indices, has_placeholders=has_placeholders
+        )
         if fuzzy is not None:
             self.stats.fuzzy_hits += 1
             return reconcile_babeldoc_placeholders(text, fuzzy)
 
         # Stage 4b: proportional sub-block slice when BabelDOC splits ONE UBT paragraph
-        # into 2+ smaller boxes (e.g. around inline citations/italics).
+        # into 2+ smaller boxes (e.g. across page breaks or around inline citations/italics).
         sliced = self._match_subblock_slice(norm, q_tokens, candidate_indices)
         if sliced is not None:
             self.stats.fuzzy_hits += 1
@@ -280,7 +310,11 @@ class UbtTranslationIndex:
         return [idx for idx, _ in ranked[:limit]]
 
     def _match_composite(
-        self, norm_query: str, alnum_query: str, candidate_indices: list[int]
+        self,
+        norm_query: str,
+        alnum_query: str,
+        q_tokens: frozenset[str],
+        candidate_indices: list[int],
     ) -> str | None:
         q_len = len(norm_query)
         if q_len < 24 or len(candidate_indices) < 2:
@@ -294,38 +328,93 @@ class UbtTranslationIndex:
             pos = norm_query.find(ent.norm_source)
             if pos >= 0:
                 matched_parts.append((pos, pos + e_len, ent))
-        if len(matched_parts) < 2:
-            return None
+        if len(matched_parts) >= 2:
+            # Greedily select non-overlapping spans in reading order
+            matched_parts.sort(key=lambda item: (item[0], -(item[1] - item[0])))
+            chosen: list[_IndexedEntry] = []
+            covered = 0
+            cursor = 0
+            for start, end, ent in matched_parts:
+                if start < cursor:
+                    continue
+                chosen.append(ent)
+                covered += end - start
+                cursor = end
+            if len(chosen) >= 2:
+                coverage = covered / max(1, q_len)
+                if coverage >= 0.65 or (
+                    alnum_query
+                    and sum(len(e.alnum_source) for e in chosen) / len(alnum_query) >= 0.65
+                ):
+                    return " ".join(ent.translation for ent in chosen)
 
-        # Greedily select non-overlapping spans in reading order
-        matched_parts.sort(key=lambda item: (item[0], -(item[1] - item[0])))
-        chosen: list[_IndexedEntry] = []
-        covered = 0
-        cursor = 0
-        for start, end, ent in matched_parts:
-            if start < cursor:
-                continue
-            chosen.append(ent)
-            covered += end - start
-            cursor = end
-        if len(chosen) < 2:
-            return None
-        coverage = covered / max(1, q_len)
-        if coverage < 0.65 and (
-            not alnum_query or sum(len(e.alnum_source) for e in chosen) / len(alnum_query) < 0.65
-        ):
-            return None
-        return " ".join(ent.translation for ent in chosen)
+        # Token-containment composite fallback: handles paragraphs containing inline math `<bN>`
+        # or hyphenation differences (`Mixture-of-Experts` vs `Mixtureof-Experts`) where strict
+        # substring `.find()` fails across 2+ consecutive UBT blocks.
+        if len(q_tokens) >= 10:
+            contained: list[_IndexedEntry] = []
+            for idx in candidate_indices:
+                ent = self._entries[idx]
+                if len(ent.tokens) < 4 or len(ent.norm_source) >= q_len * 1.15:
+                    continue
+                shared = len(q_tokens & ent.tokens)
+                if shared / len(ent.tokens) >= 0.68:
+                    contained.append(ent)
+            if len(contained) >= 2:
+                contained.sort(key=lambda e: e.order)
+                # Keep contiguous or near-contiguous reading-order run (gap <= 3 blocks)
+                best_run: list[_IndexedEntry] = []
+                cur_run: list[_IndexedEntry] = [contained[0]]
+                for ent in contained[1:]:
+                    if ent.order - cur_run[-1].order <= 3:
+                        cur_run.append(ent)
+                    else:
+                        if len(cur_run) > len(best_run):
+                            best_run = cur_run
+                        cur_run = [ent]
+                if len(cur_run) > len(best_run):
+                    best_run = cur_run
+                if len(best_run) >= 2:
+                    # Drop near-duplicate entries (e.g. a figure caption appearing in two blocks)
+                    dedup_run: list[_IndexedEntry] = []
+                    union_tokens: set[str] = set()
+                    total_e_len = 0
+                    for ent in best_run:
+                        if ent.tokens and len(ent.tokens - union_tokens) / len(ent.tokens) < 0.35:
+                            continue
+                        dedup_run.append(ent)
+                        union_tokens.update(ent.tokens)
+                        total_e_len += len(ent.norm_source)
+                    if len(dedup_run) >= 2:
+                        tok_cov = len(q_tokens & union_tokens) / len(q_tokens)
+                        if tok_cov >= 0.65 and 0.45 * q_len <= total_e_len <= 1.9 * q_len:
+                            return " ".join(ent.translation for ent in dedup_run)
+        return None
 
     def _match_fuzzy(
-        self, norm_query: str, q_tokens: frozenset[str], candidate_indices: list[int]
+        self,
+        norm_query: str,
+        q_tokens: frozenset[str],
+        candidate_indices: list[int],
+        *,
+        has_placeholders: bool = False,
     ) -> str | None:
         q_len = len(norm_query)
         if q_len < 8:
             return None
         # Stricter guard on short headings/titles so broken font fragments never overwrite a full title
-        min_len_ratio = 0.72 if q_len < 60 else 0.55
-        min_ratio = 0.80 if q_len < 60 else self._fuzzy_threshold
+        if q_len < 60:
+            min_len_ratio = 0.72
+            min_ratio = 0.80
+        elif has_placeholders:
+            # Inline `<bN>` math spans can shrink `norm_query` slightly relative to raw-math PyMuPDF text,
+            # while still requiring high coverage of `ent.tokens` so sub-paragraph splits fall through
+            # to `_match_subblock_slice`.
+            min_len_ratio = 0.58
+            min_ratio = max(0.68, self._fuzzy_threshold - 0.04)
+        else:
+            min_len_ratio = 0.55
+            min_ratio = self._fuzzy_threshold
         best_ratio = 0.0
         best_translation: str | None = None
         cutoff = min_ratio
@@ -339,9 +428,26 @@ class UbtTranslationIndex:
             len_ratio = (q_len / e_len) if q_len < e_len else (e_len / q_len)
             if len_ratio < min_len_ratio:
                 continue
+            shared = len(q_tokens & ent.tokens) if (q_tok_len >= 4 and ent.tokens) else 0
             if q_tok_len >= 4 and ent.tokens:
-                shared = len(q_tokens & ent.tokens)
+                # If query is clearly a sub-span of a much larger multi-sentence block, defer to subblock slicer
+                if e_len > q_len * 1.35 and (shared / len(ent.tokens)) < 0.72:
+                    continue
                 if shared / max(q_tok_len, len(ent.tokens)) < 0.35:
+                    continue
+                # High prose token overlap on math-heavy paragraphs where raw symbols perturb SequenceMatcher
+                if (
+                    has_placeholders
+                    and q_tok_len >= 8
+                    and shared / q_tok_len >= 0.80
+                    and shared / len(ent.tokens) >= 0.75
+                ):
+                    score = 0.5 * (shared / q_tok_len + shared / len(ent.tokens))
+                    if score > best_ratio:
+                        best_ratio = score
+                        best_translation = ent.translation
+                        if best_ratio > cutoff:
+                            cutoff = best_ratio
                     continue
             sm.set_seq2(ent.norm_source)
             if sm.real_quick_ratio() < cutoff or sm.quick_ratio() < cutoff:
@@ -368,7 +474,8 @@ class UbtTranslationIndex:
         for idx in candidate_indices:
             ent = self._entries[idx]
             e_len = len(ent.norm_source)
-            if e_len <= q_len:
+            # Never slice short headings/titles onto partial font spans
+            if e_len < 100 or e_len <= q_len:
                 continue
             # Require high containment of query tokens inside the larger UBT block
             shared = len(q_tokens & ent.tokens)
@@ -395,32 +502,57 @@ class UbtTranslationIndex:
                 else:
                     end_frac = min(1.0, (p_end + len(tail)) / e_len)
                     start_frac = max(0.0, end_frac - q_len / e_len)
-            return _slice_translation_proportionally(ent.translation, start_frac, end_frac)
+            min_sent = self._slice_cursors.get(idx, 0) if start_frac > 0.08 else 0
+            sliced_text, next_cursor = _slice_translation_proportionally(
+                ent.translation, start_frac, end_frac, min_sentence_idx=min_sent
+            )
+            if next_cursor > min_sent:
+                self._slice_cursors[idx] = next_cursor
+            return sliced_text
         return None
 
 
-def _slice_translation_proportionally(translated: str, start_frac: float, end_frac: float) -> str:
-    """Slice ``translated`` cleanly along sentence boundaries matching ``[start_frac, end_frac]``."""
+def _slice_translation_proportionally(
+    translated: str,
+    start_frac: float,
+    end_frac: float,
+    *,
+    min_sentence_idx: int = 0,
+) -> tuple[str, int]:
+    """Slice ``translated`` cleanly along non-overlapping sentence boundaries."""
     text = translated.strip()
     if not text or (start_frac <= 0.05 and end_frac >= 0.95):
-        return text
+        return text, 0
     sentences = [s for s in _SENTENCE_SPLIT_RE.split(text) if s.strip()]
     if len(sentences) >= 2:
         total_chars = sum(len(s) for s in sentences)
         picked: list[str] = []
+        last_picked_idx = min_sentence_idx
         acc = 0
-        for sent in sentences:
+        for s_idx, sent in enumerate(sentences):
             mid_frac = (acc + len(sent) * 0.5) / max(1, total_chars)
             acc += len(sent)
-            if start_frac - 0.03 <= mid_frac <= end_frac + 0.03:
+            if s_idx < min_sentence_idx:
+                continue
+            # Strict half-open `[start_frac, end_frac)` (inclusive on end only at 1.0)
+            in_range = (
+                (start_frac <= mid_frac <= 1.0)
+                if end_frac >= 0.98
+                else (start_frac <= mid_frac < end_frac)
+            )
+            if in_range:
                 picked.append(sent)
+                last_picked_idx = s_idx + 1
         if picked:
-            return " ".join(picked).strip()
+            return " ".join(picked).strip(), last_picked_idx
+        # If strict interval missed because of sentence granularity, take nearest unconsumed sentence
+        if min_sentence_idx < len(sentences):
+            return sentences[min_sentence_idx].strip(), min_sentence_idx + 1
     # Character fallback for single long sentence without internal punctuation
     n = len(text)
     s_idx = max(0, min(n - 1, int(n * start_frac)))
     e_idx = max(s_idx + 1, min(n, int(n * end_frac)))
-    return text[s_idx:e_idx].strip()
+    return text[s_idx:e_idx].strip(), min_sentence_idx
 
 
 __all__ = [

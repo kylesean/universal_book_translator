@@ -87,7 +87,8 @@ _VALID_CATEGORIES: frozenset[str] = frozenset(
     {"term", "person", "place", "org", "concept", "symbol"}
 )
 _WS_RE = re.compile(r"\s+")
-_MAX_DIGEST_SECTIONS = 60
+# Keep LLM pre-scan digest compact so 100-200p books never truncate inside 4096 output tokens
+_MAX_DIGEST_SECTIONS = 24
 
 
 class _LlmChapterDraft(BaseModel):
@@ -236,6 +237,22 @@ def _section_title_map(doc: Document) -> list[tuple[str, str]]:
     return seen
 
 
+def _select_digest_sections(
+    doc: Document, limit: int = _MAX_DIGEST_SECTIONS
+) -> list[tuple[str, str]]:
+    """Prefer top-level chapters before evenly sampling subsections up to ``limit``."""
+    ordered = _section_title_map(doc)
+    if len(ordered) <= limit:
+        return ordered
+    if doc.sections:
+        top_level = [(s.section_id, s.title or s.section_id) for s in doc.sections if s.level <= 1]
+        if 3 <= len(top_level) <= limit:
+            return top_level
+        if len(top_level) > limit:
+            return _sample_sections(top_level, limit=limit)
+    return _sample_sections(ordered, limit=limit)
+
+
 def build_heuristic_book_memory(
     job_id: str,
     doc: Document,
@@ -362,7 +379,7 @@ def build_prescan_digest(
     """Compress the entire document into a proportional multi-chapter digest for LLM pre-scan."""
     by_sec = _group_blocks_by_section(doc)
     ordered_sections = _section_title_map(doc)
-    sampled_sections = _sample_sections(ordered_sections, limit=_MAX_DIGEST_SECTIONS)
+    sampled_sections = _select_digest_sections(doc, limit=_MAX_DIGEST_SECTIONS)
     n_secs = max(1, len(sampled_sections))
 
     existing_ch_map = {
@@ -375,7 +392,7 @@ def build_prescan_digest(
         candidates.extend(
             term for term, _ in _mine_terms_from_blocks(doc.translatable_blocks, min_occurrences=1)
         )
-    deduped_candidates = list(dict.fromkeys(candidates))[:40]
+    deduped_candidates = list(dict.fromkeys(candidates))[:30]
 
     valid_glossary = [g for g in glossary if g.source_term.strip() and g.target_term.strip()][:40]
     locked_glossary: list[dict[str, Any]] = [
