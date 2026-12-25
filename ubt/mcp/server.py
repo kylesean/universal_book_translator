@@ -430,6 +430,25 @@ def ubt_glossary(
     raise ToolError(f"Unknown glossary action: {action!r}")
 
 
+@mcp.tool()
+def ubt_recompile_stale(
+    job_id: str,
+    action: Literal["inspect", "plan"] = "inspect",
+    block_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    """Inspect or schedule content-addressed incremental recompilation for stale blocks.
+
+    Use after updating glossary terms or Book Memory entities so ONLY affected blocks
+    are invalidated and re-translated (zero wasted work on unchanged blocks).
+    """
+    eng, _ = _engine()
+    if action == "plan":
+        plan = eng.plan_incremental_recompile(job_id, block_ids=block_ids)
+    else:
+        plan = eng.inspect_stale_blocks(job_id)
+    return plan.model_dump(mode="json")
+
+
 __all__ = [
     "mcp",
     "ubt_book_memory",
@@ -441,6 +460,7 @@ __all__ = [
     "ubt_list_issues",
     "ubt_list_jobs",
     "ubt_qe_review",
+    "ubt_recompile_stale",
     "ubt_run_llm_job",
     "ubt_submit_work",
     "ubt_verify_and_export",

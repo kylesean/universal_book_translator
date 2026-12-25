@@ -246,6 +246,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{job_id}/stale": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Inspect Stale Job Blocks */
+        get: operations["inspect_stale_job_blocks_api_jobs__job_id__stale_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/jobs/{job_id}/recompile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Recompile Stale Job Blocks */
+        post: operations["recompile_stale_job_blocks_api_jobs__job_id__recompile_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{job_id}/events": {
         parameters: {
             query?: never;
@@ -832,6 +866,11 @@ export interface components {
              * @default 0
              */
             revision: number;
+            /**
+             * Content Hash
+             * @default
+             */
+            content_hash: string;
             /** Updated At */
             updated_at: string;
             /** Page */
@@ -1348,6 +1387,49 @@ export interface components {
             detail?: components["schemas"]["ValidationError"][];
         };
         /**
+         * IncrementalRecompilePlan
+         * @description Summary of stale blocks and scheduled incremental WorkUnits.
+         */
+        IncrementalRecompilePlan: {
+            /** Job Id */
+            job_id: string;
+            /** Total Translatable */
+            total_translatable: number;
+            /** Unchanged Blocks */
+            unchanged_blocks: number;
+            /** Stale Blocks */
+            stale_blocks: number;
+            /** Pending Blocks */
+            pending_blocks: number;
+            /**
+             * Scheduled Work Units
+             * @default 0
+             */
+            scheduled_work_units: number;
+            /**
+             * Applied
+             * @default false
+             */
+            applied: boolean;
+            /**
+             * Stale Block Ids
+             * @default []
+             */
+            stale_block_ids: string[];
+            /**
+             * Reasons
+             * @default {}
+             */
+            reasons: {
+                [key: string]: number;
+            };
+            /**
+             * Samples
+             * @default []
+             */
+            samples: components["schemas"]["StaleBlockInfo"][];
+        };
+        /**
          * JobGateReport
          * @description Whole-job deterministic verification verdict.
          */
@@ -1628,6 +1710,23 @@ export interface components {
              */
             model_name: string;
         };
+        /** RecompileRequest */
+        RecompileRequest: {
+            /** Block Ids */
+            block_ids?: string[] | null;
+            /**
+             * Execute
+             * @default false
+             */
+            execute: boolean;
+            /** Provider */
+            provider?: string | null;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+        };
         /** RefineBlockRequest */
         RefineBlockRequest: {
             /** Provider */
@@ -1665,6 +1764,29 @@ export interface components {
              * @default false
              */
             dry_run: boolean;
+        };
+        /**
+         * StaleBlockInfo
+         * @description Single stale block detected during content-addressed diffing.
+         */
+        StaleBlockInfo: {
+            /** Block Id */
+            block_id: string;
+            /** Seq */
+            seq: number;
+            /** Section Id */
+            section_id: string;
+            /** Stored Hash */
+            stored_hash: string;
+            /** Expected Hash */
+            expected_hash: string;
+            /** Reason */
+            reason: string;
+            /**
+             * Matched Terms
+             * @default []
+             */
+            matched_terms: string[];
         };
         /** SubmitWorkRequest */
         SubmitWorkRequest: {
@@ -2365,6 +2487,72 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    inspect_stale_job_blocks_api_jobs__job_id__stale_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncrementalRecompilePlan"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recompile_stale_job_blocks_api_jobs__job_id__recompile_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RecompileRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IncrementalRecompilePlan"];
                 };
             };
             /** @description Validation Error */

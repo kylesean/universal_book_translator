@@ -104,6 +104,7 @@ class BlockRecord(BaseModel):
     translated_text: str | None = None
     status: BlockState = "pending"
     revision: int = 0
+    content_hash: str = ""
     updated_at: str
     page: int | None = None
     qe_score: float | None = None

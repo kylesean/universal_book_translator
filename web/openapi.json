@@ -660,6 +660,101 @@
         }
       }
     },
+    "/api/jobs/{job_id}/stale": {
+      "get": {
+        "summary": "Inspect Stale Job Blocks",
+        "operationId": "inspect_stale_job_blocks_api_jobs__job_id__stale_get",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncrementalRecompilePlan"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/recompile": {
+      "post": {
+        "summary": "Recompile Stale Job Blocks",
+        "operationId": "recompile_stale_job_blocks_api_jobs__job_id__recompile_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/RecompileRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IncrementalRecompilePlan"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}/events": {
       "get": {
         "summary": "Stream Job Events",
@@ -2376,6 +2471,11 @@
             "title": "Revision",
             "default": 0
           },
+          "content_hash": {
+            "type": "string",
+            "title": "Content Hash",
+            "default": ""
+          },
           "updated_at": {
             "type": "string",
             "title": "Updated At"
@@ -3462,6 +3562,74 @@
         "type": "object",
         "title": "HTTPValidationError"
       },
+      "IncrementalRecompilePlan": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "total_translatable": {
+            "type": "integer",
+            "title": "Total Translatable"
+          },
+          "unchanged_blocks": {
+            "type": "integer",
+            "title": "Unchanged Blocks"
+          },
+          "stale_blocks": {
+            "type": "integer",
+            "title": "Stale Blocks"
+          },
+          "pending_blocks": {
+            "type": "integer",
+            "title": "Pending Blocks"
+          },
+          "scheduled_work_units": {
+            "type": "integer",
+            "title": "Scheduled Work Units",
+            "default": 0
+          },
+          "applied": {
+            "type": "boolean",
+            "title": "Applied",
+            "default": false
+          },
+          "stale_block_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stale Block Ids",
+            "default": []
+          },
+          "reasons": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Reasons",
+            "default": {}
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/StaleBlockInfo"
+            },
+            "type": "array",
+            "title": "Samples",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "total_translatable",
+          "unchanged_blocks",
+          "stale_blocks",
+          "pending_blocks"
+        ],
+        "title": "IncrementalRecompilePlan",
+        "description": "Summary of stale blocks and scheduled incremental WorkUnits."
+      },
       "JobGateReport": {
         "properties": {
           "job_id": {
@@ -3953,6 +4121,47 @@
         "title": "QeSummary",
         "description": "Job-wide QE risk distribution & average quality score."
       },
+      "RecompileRequest": {
+        "properties": {
+          "block_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Block Ids"
+          },
+          "execute": {
+            "type": "boolean",
+            "title": "Execute",
+            "default": false
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "RecompileRequest"
+      },
       "RefineBlockRequest": {
         "properties": {
           "provider": {
@@ -4033,6 +4242,53 @@
         },
         "type": "object",
         "title": "ScoreQeRequest"
+      },
+      "StaleBlockInfo": {
+        "properties": {
+          "block_id": {
+            "type": "string",
+            "title": "Block Id"
+          },
+          "seq": {
+            "type": "integer",
+            "title": "Seq"
+          },
+          "section_id": {
+            "type": "string",
+            "title": "Section Id"
+          },
+          "stored_hash": {
+            "type": "string",
+            "title": "Stored Hash"
+          },
+          "expected_hash": {
+            "type": "string",
+            "title": "Expected Hash"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          },
+          "matched_terms": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Matched Terms",
+            "default": []
+          }
+        },
+        "type": "object",
+        "required": [
+          "block_id",
+          "seq",
+          "section_id",
+          "stored_hash",
+          "expected_hash",
+          "reason"
+        ],
+        "title": "StaleBlockInfo",
+        "description": "Single stale block detected during content-addressed diffing."
       },
       "SubmitWorkRequest": {
         "properties": {

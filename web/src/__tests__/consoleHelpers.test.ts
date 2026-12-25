@@ -67,6 +67,17 @@ describe('MissionControl eventHelpers', () => {
     expect(describeEvent(prefill, true)).toContain('14')
     expect(describeEvent(prefill, false)).toContain('14')
 
+    const recompile: JobEventFrame = {
+      seq: 25,
+      job_id: 'job_0123456789ab',
+      kind: 'incremental_recompile_planned',
+      payload: { stale_blocks: 3, work_units: 1 },
+      created_at: '2026-12-25T00:00:00Z',
+    }
+    expect(classifyEventLevel(recompile)).toBe('INFO')
+    expect(describeEvent(recompile, true)).toContain('3')
+    expect(describeEvent(recompile, false)).toContain('3')
+
     const released: JobEventFrame = {
       seq: 3,
       job_id: 'job_0123456789ab',

@@ -12,7 +12,6 @@ import asyncio
 import contextlib
 import hashlib
 import logging
-import re
 import shutil
 import uuid
 from collections.abc import Sequence
@@ -28,6 +27,14 @@ from ubt.engine.book_memory import (
 )
 from ubt.engine.cascade import CascadeReport, run_cascade_escalation, select_cascade_candidates
 from ubt.engine.config import Settings
+from ubt.engine.fingerprint import (
+    IncrementalRecompilePlan,
+    StaleBlockInfo,
+    compute_job_fingerprints,
+)
+from ubt.engine.fingerprint import (
+    inspect_stale_blocks as _inspect_stale_blocks_fn,
+)
 from ubt.engine.llm import (
     LlmClient,
     MockLlmClient,
@@ -35,15 +42,15 @@ from ubt.engine.llm import (
     build_cacheable_system_prefix,
 )
 from ubt.engine.planner import plan_work_units
-from ubt.engine.qe import (
-    DEFAULT_COMETKIWI_MODEL,
-    DEFAULT_METRICX_MODEL,
-    DEFAULT_XCOMET_MODEL,
-    build_qe_scoring_context,
-    parse_llm_critique_result,
-    score_block_heuristic,
-    score_blocks_comet,
-    score_blocks_metricx,
+from ubt.engine.qe import score_block_heuristic
+from ubt.engine.qe_service import (
+    BlockRefineResult,
+    GlossaryCandidate,
+    run_refine_block,
+    run_reverify_job,
+    run_score_job_qe,
+    run_score_job_qe_heuristic,
+    run_suggest_glossary_candidates,
 )
 from ubt.formats import (
     EXPORT_FORMAT_SUFFIX,
@@ -63,7 +70,7 @@ from ubt.gates import (
     verify_block,
     verify_job,
 )
-from ubt.ir import BlobStore, Block
+from ubt.ir import BlobStore
 from ubt.store import (
     ArtifactRecord,
     BlockRecord,
@@ -75,7 +82,6 @@ from ubt.store import (
     GateResultRecord,
     GlossaryTerm,
     JobSummary,
-    QeScoreRecord,
     QeSummary,
     SqliteJobStore,
     WorkUnitState,
@@ -148,25 +154,6 @@ class BlockEditResult(BaseModel):
 
     block: BlockRecord
     gate_report: BlockGateReport
-
-
-class BlockRefineResult(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    job_id: str
-    block_id: str
-    qe_score: QeScoreRecord
-    revised_translation: str
-    applied: bool = False
-    block: BlockRecord | None = None
-
-
-class GlossaryCandidate(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    term: str
-    occurrences: int
-    sample_block_id: str
 
 
 class ExportResult(BaseModel):
@@ -401,6 +388,11 @@ class TranslationEngine:
             config=job_config,
         )
 
+        # Tier 1 deterministic Book Memory pre-scan (0 tokens, immediately shared by LLM & MCP)
+        glossary = self._store.list_glossary_terms(scope=jid)
+        heuristic_mem = build_heuristic_book_memory(jid, doc, glossary=glossary)
+        saved_mem = self._store.save_book_memory(jid, heuristic_mem)
+
         # Prefill exact TM matches in bulk + single atomic transaction (0 tokens).
         source_lang = doc.source_lang or "auto"
         translatable = doc.translatable_blocks
@@ -416,18 +408,25 @@ class TranslationEngine:
             if hit is not None:
                 prefill_map[blk.block_id] = hit.target_text
         if prefill_map:
-            self._store.prefill_block_translations_atomic(jid, prefill_map, status="verified")
+            fp_hashes, _ = compute_job_fingerprints(
+                doc,
+                target_lang=target_lang,
+                profile=profile,
+                glossary=glossary,
+                book_memory=saved_mem,
+            )
+            self._store.prefill_block_translations_atomic(
+                jid,
+                prefill_map,
+                status="verified",
+                content_hashes={bid: fp_hashes.get(bid, "") for bid in prefill_map},
+            )
 
         pending_blocks = [b for b in translatable if b.block_id not in prefill_map]
         max_chars = work_unit_max_chars or self._settings.work_unit_max_chars
         sec_titles = {s.section_id: s.title for s in doc.sections}
         units = plan_work_units(jid, pending_blocks, max_chars=max_chars, section_titles=sec_titles)
         self._store.save_work_units(jid, units)
-
-        # Tier 1 deterministic Book Memory pre-scan (0 tokens, immediately shared by LLM & MCP)
-        glossary = self._store.list_glossary_terms(scope=jid)
-        heuristic_mem = build_heuristic_book_memory(jid, doc, glossary=glossary)
-        self._store.save_book_memory(jid, heuristic_mem)
 
         summary = self._store.get_job_summary(jid)
         assert summary is not None
@@ -748,6 +747,18 @@ class TranslationEngine:
                 failed[bid] = list(rep.failures)
 
         wu_status: WorkUnitState = "verified" if not failed else "submitted"
+        doc_for_fp = self._store.get_document(job_id)
+        mem_for_fp = self._store.get_book_memory(job_id)
+        fp_map: dict[str, str] = {}
+        if doc_for_fp is not None:
+            all_fp, _ = compute_job_fingerprints(
+                doc_for_fp,
+                target_lang=job.target_lang,
+                profile=job.profile,
+                glossary=glossary,
+                book_memory=mem_for_fp,
+            )
+            fp_map = {bid: all_fp.get(bid, "") for bid, _, _ in block_updates}
         updated_wu = self._store.submit_work_unit_atomic(
             job_id=job_id,
             work_unit_id=work_unit_id,
@@ -756,6 +767,7 @@ class TranslationEngine:
             gate_updates=gate_updates,
             tm_updates=tm_updates,
             work_unit_status=wu_status,
+            content_hashes=fp_map,
         )
         if discovered_entities:
             self.upsert_book_memory_entities(job_id, discovered_entities)
@@ -806,6 +818,18 @@ class TranslationEngine:
             if rep.passed and _is_safe_for_tm(blk.source_text, translated_text, job.target_lang)
             else None
         )
+        doc_for_fp = self._store.get_document(job_id)
+        mem = self._store.get_book_memory(job_id)
+        blk_hash: str | None = None
+        if doc_for_fp is not None:
+            all_fp, _ = compute_job_fingerprints(
+                doc_for_fp,
+                target_lang=job.target_lang,
+                profile=job.profile,
+                glossary=glossary,
+                book_memory=mem,
+            )
+            blk_hash = all_fp.get(block_id, "")
         rec = self._store.edit_block_atomic(
             job_id,
             block_id,
@@ -814,13 +838,13 @@ class TranslationEngine:
             gate_results=gate_records,
             tm_pair=tm_pair,
             expected_revision=expected_revision,
+            content_hash=blk_hash,
         )
         if rec is None:
             # Optimistic concurrency guard: block was modified concurrently (e.g. manual edit).
             current = self._store.get_block(job_id, block_id)
             assert current is not None
             return BlockEditResult(block=current, gate_report=rep)
-        mem = self._store.get_book_memory(job_id)
         qe_rec = score_block_heuristic(
             job_id=job_id,
             block=rec,
@@ -1329,39 +1353,78 @@ class TranslationEngine:
         )
         return final_report
 
-    # --- 3b. Tiered Quality Estimation (QE) & AI Refine --------------------
+    # --- 3b. Content-Addressed Incremental Recompilation -------------------
+
+    def inspect_stale_blocks(self, job_id: str) -> IncrementalRecompilePlan:
+        """Diff stored block fingerprints against current glossary/Book Memory/profile."""
+        job = self._store.get_job(job_id)
+        doc = self._store.get_document(job_id)
+        if job is None or doc is None:
+            raise KeyError(f"Job not found: {job_id}")
+        glossary = self._store.list_glossary_terms(scope=job_id)
+        mem = self._store.get_book_memory(job_id)
+        expected_hashes, matched_terms = compute_job_fingerprints(
+            doc,
+            target_lang=job.target_lang,
+            profile=job.profile,
+            glossary=glossary,
+            book_memory=mem,
+        )
+        blocks = self._store.list_blocks(job_id)
+        return _inspect_stale_blocks_fn(job_id, blocks, expected_hashes, matched_terms)
+
+    def plan_incremental_recompile(
+        self,
+        job_id: str,
+        *,
+        block_ids: Sequence[str] | None = None,
+        work_unit_max_chars: int | None = None,
+    ) -> IncrementalRecompilePlan:
+        """Invalidate ONLY stale blocks and schedule minimal incremental WorkUnits."""
+        plan = self.inspect_stale_blocks(job_id)
+        doc = self._store.get_document(job_id)
+        if doc is None:
+            raise KeyError(f"Job not found: {job_id}")
+
+        target_set = set(block_ids) if block_ids is not None else set(plan.stale_block_ids)
+        pending_ids = {
+            b.block_id for b in self._store.list_blocks(job_id, status="pending") if b.translatable
+        }
+        invalidate_ids = [b.block_id for b in doc.translatable_blocks if b.block_id in target_set]
+        all_to_schedule = [
+            b
+            for b in doc.translatable_blocks
+            if b.block_id in target_set or b.block_id in pending_ids
+        ]
+        if not all_to_schedule:
+            return plan
+
+        max_chars = work_unit_max_chars or self._settings.work_unit_max_chars
+        sec_titles = {s.section_id: s.title for s in doc.sections}
+        units = plan_work_units(
+            job_id, all_to_schedule, max_chars=max_chars, section_titles=sec_titles
+        )
+        if invalidate_ids:
+            self._store.invalidate_blocks_for_recompile(
+                job_id, invalidate_ids, units, reasons=plan.reasons
+            )
+        else:
+            self._store.save_work_units(job_id, units)
+
+        return plan.model_copy(
+            update={
+                "applied": True,
+                "scheduled_work_units": len(units),
+                "stale_blocks": len(invalidate_ids),
+                "stale_block_ids": tuple(invalidate_ids),
+            }
+        )
+
+    # --- 3c. Tiered Quality Estimation (QE) & AI Refine --------------------
 
     def score_job_qe_heuristic(self, job_id: str, *, emit_event: bool = True) -> QeSummary:
         """Run fast zero-dependency Layer 0 QE scoring over all translated blocks."""
-        job = self._store.get_job(job_id)
-        if job is None:
-            raise KeyError(f"Job not found: {job_id}")
-        blocks = self._store.list_blocks(job_id)
-        glossary = self._store.list_glossary_terms(scope=job_id)
-        mem = self._store.get_book_memory(job_id)
-        entities = mem.entities if mem is not None else ()
-        issues_by_block: dict[str, list[GateResultRecord]] = {}
-        for iss in self._store.list_gate_results(job_id, only_failed=True):
-            if iss.block_id:
-                issues_by_block.setdefault(iss.block_id, []).append(iss)
-
-        qe_ctx = build_qe_scoring_context(glossary, entities)
-        records: list[QeScoreRecord] = []
-        for blk in blocks:
-            if not blk.translatable or not (blk.translated_text or "").strip():
-                continue
-            records.append(
-                score_block_heuristic(
-                    job_id=job_id,
-                    block=blk,
-                    target_lang=job.target_lang,
-                    gate_issues=issues_by_block.get(blk.block_id, ()),
-                    context=qe_ctx,
-                )
-            )
-        if records:
-            self._store.upsert_qe_scores_batch(job_id, records, emit_event=emit_event)
-        return self._store.get_qe_summary(job_id)
+        return run_score_job_qe_heuristic(self._store, job_id, emit_event=emit_event)
 
     async def score_job_qe(
         self,
@@ -1375,110 +1438,15 @@ class TranslationEngine:
         critique_top_k: int = 5,
     ) -> QeSummary:
         """Run tiered QE scoring (Layer 0 signals, optional Layer 1 neural, optional Layer 2 LLM)."""
-        job = await self._store.run(self._store.get_job, job_id)
-        if job is None:
-            raise KeyError(f"Job not found: {job_id}")
-
-        if backend in {"auto", "heuristic"}:
-            return await self._store.run(self.score_job_qe_heuristic, job_id, emit_event=True)
-
-        blocks = await self._store.run(self._store.list_blocks, job_id)
-        if backend == "metricx":
-            chosen_model = model_name or DEFAULT_METRICX_MODEL
-            scores = await asyncio.to_thread(
-                score_blocks_metricx,
-                job_id=job_id,
-                blocks=blocks,
-                model_name=chosen_model,
-            )
-            await self._store.run(self._store.upsert_qe_scores_batch, job_id, scores)
-            return await self._store.run(self._store.get_qe_summary, job_id)
-
-        if backend in {"cometkiwi", "xcomet"}:
-            chosen_model = model_name or (
-                DEFAULT_XCOMET_MODEL if backend == "xcomet" else DEFAULT_COMETKIWI_MODEL
-            )
-            scores = await asyncio.to_thread(
-                score_blocks_comet,
-                job_id=job_id,
-                blocks=blocks,
-                backend=backend,
-                model_name=chosen_model,
-            )
-            await self._store.run(self._store.upsert_qe_scores_batch, job_id, scores)
-            return await self._store.run(self._store.get_qe_summary, job_id)
-
-        # Layer 2: hybrid / llm_critique — first rank with Layer 0, then critique Top-K riskiest
-        await self._store.run(self.score_job_qe_heuristic, job_id, emit_event=False)
-        critique_fn = getattr(llm_client, "critique_and_revise_block", None)
-        if critique_fn is None or not callable(critique_fn):
-            return await self._store.run(self._store.get_qe_summary, job_id)
-
-        top_k = max(1, min(int(critique_top_k), 30))
-        ranked = await self._store.run(
-            self._store.list_qe_scores, job_id, sort_by_risk=True, limit=top_k
+        return await run_score_job_qe(
+            self._store,
+            self.get_book_memory,
+            job_id,
+            backend=backend,
+            model_name=model_name,
+            llm_client=llm_client,
+            critique_top_k=critique_top_k,
         )
-        block_map = {b.block_id: b for b in blocks}
-        glossary = await self._store.run(self._store.list_glossary_terms, scope=job_id)
-        mem = await self._store.run(self.get_book_memory, job_id)
-        issues_by_block: dict[str, list[str]] = {}
-        for iss in await self._store.run(self._store.list_gate_results, job_id, only_failed=True):
-            if iss.block_id:
-                issues_by_block.setdefault(iss.block_id, []).append(iss.message)
-
-        glossary_hints = [
-            f"{g.source_term} -> {g.target_term}"
-            for g in glossary
-            if g.source_term.strip() and g.target_term.strip()
-        ]
-        for ent in mem.entities:
-            if ent.source.strip() and ent.target.strip():
-                glossary_hints.append(f"{ent.source} -> {ent.target}")
-
-        sem = asyncio.Semaphore(4)
-        critiqued: list[QeScoreRecord] = []
-        client_model = str(getattr(llm_client, "_model", None) or "llm-critique")
-        target_backend: Literal["llm_critique", "hybrid"] = (
-            "hybrid" if backend == "hybrid" else "llm_critique"
-        )
-
-        async def _critique_one(item: QeScoreRecord) -> None:
-            blk = block_map.get(item.block_id)
-            if blk is None or not (blk.translated_text or "").strip():
-                return
-            known = list(issues_by_block.get(blk.block_id, ()))
-            if item.summary and item.risk_score > 0.0:
-                known.append(item.summary)
-            async with sem:
-                try:
-                    raw = await critique_fn(
-                        source_text=blk.source_text,
-                        translated_text=blk.translated_text or "",
-                        target_lang=job.target_lang,
-                        profile=job.profile,
-                        book_summary=mem.book_summary,
-                        style_guide=mem.style_guide,
-                        glossary_hints=glossary_hints,
-                        known_issues=known,
-                    )
-                    if isinstance(raw, dict):
-                        rec, _rev = parse_llm_critique_result(
-                            job_id=job_id,
-                            block=blk,
-                            raw=raw,
-                            model_name=client_model,
-                            backend=target_backend,
-                        )
-                        critiqued.append(rec)
-                except Exception as exc:  # noqa: BLE001 - isolate single-block critique failure
-                    logger.warning("LLM QE critique failed on %s: %s", blk.block_id, exc)
-
-        await asyncio.gather(*(_critique_one(item) for item in ranked))
-        if critiqued:
-            await self._store.run(
-                self._store.upsert_qe_scores_batch, job_id, critiqued, emit_event=True
-            )
-        return await self._store.run(self._store.get_qe_summary, job_id)
 
     async def refine_block(
         self,
@@ -1489,149 +1457,19 @@ class TranslationEngine:
         apply: bool = False,
     ) -> BlockRefineResult:
         """Run targeted LLM MQM critique + revision on one block (preview or apply)."""
-        job = await self._store.run(self._store.get_job, job_id)
-        blk = await self._store.run(self._store.get_block, job_id, block_id)
-        if job is None or blk is None:
-            raise KeyError(f"Block {block_id!r} not found in job {job_id!r}")
-        if not blk.translatable:
-            raise ValueError(f"Block {block_id!r} is non-translatable")
-
-        critique_fn = getattr(llm_client, "critique_and_revise_block", None)
-        if critique_fn is None or not callable(critique_fn):
-            raise RuntimeError("Configured LLM client does not support critique_and_revise_block")
-
-        glossary = await self._store.run(self._store.list_glossary_terms, scope=job_id)
-        mem = await self._store.run(self.get_book_memory, job_id)
-        open_issues = await self._store.run(
-            self._store.list_gate_results, job_id, block_id=block_id, only_failed=True
-        )
-        known = [iss.message for iss in open_issues]
-        if blk.qe_summary and (blk.qe_score is None or blk.qe_score < 0.9):
-            known.append(blk.qe_summary)
-        glossary_hints = [
-            f"{g.source_term} -> {g.target_term}"
-            for g in glossary
-            if g.source_term.strip() and g.target_term.strip()
-        ]
-        for ent in mem.entities:
-            if ent.source.strip() and ent.target.strip():
-                glossary_hints.append(f"{ent.source} -> {ent.target}")
-
-        raw = await critique_fn(
-            source_text=blk.source_text,
-            translated_text=blk.translated_text or "",
-            target_lang=job.target_lang,
-            profile=job.profile,
-            book_summary=mem.book_summary,
-            style_guide=mem.style_guide,
-            glossary_hints=glossary_hints,
-            known_issues=known,
-        )
-        client_model = str(getattr(llm_client, "_model", None) or "llm-critique")
-        qe_rec, revised = parse_llm_critique_result(
-            job_id=job_id,
-            block=blk,
-            raw=raw if isinstance(raw, dict) else {},
-            model_name=client_model,
-            backend="llm_critique",
-        )
-
-        if apply and revised.strip():
-            edit_res = await self._store.run(self.edit_block, job_id, block_id, revised)
-            refreshed_qe = (
-                await self._store.run(self._store.get_qe_score, job_id, block_id) or qe_rec
-            )
-            return BlockRefineResult(
-                job_id=job_id,
-                block_id=block_id,
-                qe_score=refreshed_qe,
-                revised_translation=revised,
-                applied=True,
-                block=edit_res.block,
-            )
-
-        await self._store.run(
-            self._store.upsert_qe_scores_batch, job_id, [qe_rec], emit_event=False
-        )
-        refreshed_blk = await self._store.run(self._store.get_block, job_id, block_id)
-        return BlockRefineResult(
-            job_id=job_id,
-            block_id=block_id,
-            qe_score=qe_rec,
-            revised_translation=revised,
-            applied=False,
-            block=refreshed_blk,
+        return await run_refine_block(
+            self._store,
+            self.get_book_memory,
+            self.edit_block,
+            job_id,
+            block_id,
+            llm_client=llm_client,
+            apply=apply,
         )
 
     def reverify_job(self, job_id: str) -> JobSummary:
         """Re-evaluate all translatable blocks against current hard-invariant gates."""
-        job = self._store.get_job(job_id)
-        doc = self._store.get_document(job_id)
-        if job is None or doc is None:
-            raise KeyError(f"Job not found: {job_id}")
-        glossary = self._store.list_glossary_terms(scope=job_id)
-        block_records = {b.block_id: b for b in self._store.list_blocks(job_id)}
-        batch_updates: list[tuple[str, BlockState | None, int, list[GateResultRecord]]] = []
-        for blk in doc.blocks:
-            if not blk.translatable:
-                continue
-            brec = block_records.get(blk.block_id)
-            cur_rev = brec.revision if brec is not None else 0
-            trg = brec.translated_text if brec is not None else None
-            if trg is None:
-                missing_finding = GateFinding(
-                    gate="completeness_and_language",
-                    severity="critical",
-                    passed=False,
-                    message="Translation missing from submission",
-                    block_id=blk.block_id,
-                )
-                batch_updates.append(
-                    (
-                        blk.block_id,
-                        None,
-                        cur_rev,
-                        [
-                            GateResultRecord(
-                                job_id=job_id,
-                                block_id=blk.block_id,
-                                revision=cur_rev,
-                                gate=missing_finding.gate,
-                                severity=missing_finding.severity,
-                                passed=False,
-                                message=missing_finding.message,
-                            )
-                        ],
-                    )
-                )
-                continue
-            rep = verify_block(blk, trg, target_lang=job.target_lang, glossary=glossary)
-            new_status: BlockState = "verified" if rep.passed else "needs_review"
-            batch_updates.append(
-                (
-                    blk.block_id,
-                    new_status,
-                    cur_rev,
-                    [
-                        GateResultRecord(
-                            job_id=job_id,
-                            block_id=blk.block_id,
-                            revision=cur_rev,
-                            gate=f.gate,
-                            severity=f.severity,
-                            passed=f.passed,
-                            message=f.message,
-                            evidence=f.evidence,
-                        )
-                        for f in rep.findings
-                    ],
-                )
-            )
-        self._store.reverify_blocks_batch(job_id, batch_updates)
-        self._sync_job_readiness(job_id)
-        summary = self._store.get_job_summary(job_id)
-        assert summary is not None
-        return summary
+        return run_reverify_job(self._store, self._sync_job_readiness, job_id)
 
     def suggest_glossary_candidates(
         self,
@@ -1640,22 +1478,9 @@ class TranslationEngine:
         limit: int = 30,
         min_occurrences: int = 2,
     ) -> list[GlossaryCandidate]:
-        """Deterministically mine recurring technical terms/acronyms from the job AST.
-
-        Filters out common English stopwords and terms already present in the
-        job/global glossary so operators or agents can lock terminology before translating.
-        """
-        doc = self._store.get_document(job_id)
-        if doc is None:
-            raise KeyError(f"Job not found: {job_id}")
-        existing = {
-            t.source_term.strip().lower() for t in self._store.list_glossary_terms(scope=job_id)
-        }
-        return _mine_glossary_candidates(
-            doc.translatable_blocks,
-            existing_lower=existing,
-            limit=max(1, min(limit, 100)),
-            min_occurrences=max(1, min_occurrences),
+        """Deterministically mine recurring technical terms/acronyms from the job AST."""
+        return run_suggest_glossary_candidates(
+            self._store, job_id, limit=limit, min_occurrences=min_occurrences
         )
 
     # --- 4. Verify & Export ------------------------------------------------
@@ -1760,102 +1585,16 @@ class TranslationEngine:
         )
 
 
-_GLOSSARY_STOPWORDS = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "with",
-        "this",
-        "that",
-        "from",
-        "into",
-        "table",
-        "figure",
-        "section",
-        "chapter",
-        "appendix",
-        "introduction",
-        "conclusion",
-        "abstract",
-        "references",
-        "however",
-        "therefore",
-        "although",
-        "because",
-        "where",
-        "which",
-        "while",
-        "when",
-        "what",
-        "these",
-        "those",
-        "their",
-        "there",
-    }
-)
-_ACRONYM_RE = re.compile(r"\b[A-Z][A-Z0-9-]{1,10}\b")
-_CAMEL_TERM_RE = re.compile(r"\b[A-Z][a-z]+[A-Z][A-Za-z0-9]*\b")
-_TITLE_PHRASE_RE = re.compile(
-    r"\b(?:[A-Z][a-z]+(?:-[A-Za-z]+)?)(?:\s+[A-Z][a-z]+(?:-[A-Za-z]+)?){1,3}\b"
-)
-
-
-def _mine_glossary_candidates(
-    blocks: Sequence[Block],
-    *,
-    existing_lower: set[str],
-    limit: int,
-    min_occurrences: int,
-) -> list[GlossaryCandidate]:
-    counts: dict[str, int] = {}
-    canonical: dict[str, str] = {}
-    first_block: dict[str, str] = {}
-
-    for blk in blocks:
-        text = blk.source_text
-        if not text:
-            continue
-        found: list[str] = []
-        found.extend(_TITLE_PHRASE_RE.findall(text))
-        found.extend(_CAMEL_TERM_RE.findall(text))
-        found.extend(_ACRONYM_RE.findall(text))
-        for raw in found:
-            term = raw.strip(" -")
-            key = term.lower()
-            if (
-                len(term) < 2
-                or key in existing_lower
-                or key in _GLOSSARY_STOPWORDS
-                or term.isdigit()
-            ):
-                continue
-            counts[key] = counts.get(key, 0) + 1
-            canonical.setdefault(key, term)
-            first_block.setdefault(key, blk.block_id)
-
-    ranked = sorted(
-        (
-            GlossaryCandidate(
-                term=canonical[k],
-                occurrences=cnt,
-                sample_block_id=first_block[k],
-            )
-            for k, cnt in counts.items()
-            if cnt >= min_occurrences
-        ),
-        key=lambda c: (-c.occurrences, -len(c.term), c.term.lower()),
-    )
-    return ranked[:limit]
-
-
 __all__ = [
     "BlockEditResult",
     "BlockRefineResult",
+    "CascadeReport",
     "ChapterContext",
     "ClaimedWorkPackage",
     "ExportResult",
     "GlossaryCandidate",
+    "IncrementalRecompilePlan",
+    "StaleBlockInfo",
     "SubmitWorkResult",
     "TmHint",
     "TranslationEngine",

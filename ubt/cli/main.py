@@ -1,14 +1,15 @@
-"""UBT CLI: 9 crisp, orthogonal commands backed by TranslationEngine.
+"""UBT CLI: 10 crisp, orthogonal commands backed by TranslationEngine.
 
 1. ``ubt translate`` — parse, translate (LLM or dry-run), verify, and export
 2. ``ubt status`` — inspect jobs or single-job progress/issues/artifacts
 3. ``ubt export`` — re-export an existing job into PDF/EPUB/HTML/Markdown/DOCX
-4. ``ubt qe`` — run tiered semantic Quality Estimation (QE) & list riskiest blocks
-5. ``ubt glossary`` — manage global or job-scoped terminology
-6. ``ubt serve`` — launch Security-by-Default REST + SSE API & Web Console
-7. ``ubt mcp`` — start the 12-tool MCP stdio server for external Agents
-8. ``ubt config`` — inspect or initialize settings
-9. ``ubt doctor`` — verify Python, PyMuPDF, Typst, MiTeX, BabelDOC, QE, and API config
+4. ``ubt recompile`` — content-addressed incremental diff & surgical re-translation of stale blocks
+5. ``ubt qe`` — run tiered semantic Quality Estimation (QE) & list riskiest blocks
+6. ``ubt glossary`` — manage global or job-scoped terminology
+7. ``ubt serve`` — launch Security-by-Default REST + SSE API & Web Console
+8. ``ubt mcp`` — start the 13-tool MCP stdio server for external Agents
+9. ``ubt config`` — inspect or initialize settings
+10. ``ubt doctor`` — verify Python, PyMuPDF, Typst, MiTeX, BabelDOC, QE, and API config
 """
 
 from __future__ import annotations
@@ -254,6 +255,148 @@ def export_command(
         )
     except Exception as exc:
         console.print(f"[bold red]Export failed:[/] {rich_escape(str(exc))}")
+        raise typer.Exit(code=1) from exc
+    finally:
+        engine.close()
+
+
+@app.command("recompile")
+def recompile_command(
+    job_id: Annotated[str, typer.Argument(help="Existing job ID to inspect or recompile.")],
+    execute: Annotated[
+        bool,
+        typer.Option(
+            "--execute",
+            "-x",
+            help="Invalidate stale blocks and immediately re-translate ONLY the affected subset.",
+        ),
+    ] = False,
+    dry_run: Annotated[
+        bool, typer.Option("--dry-run", help="Use deterministic mock LLM (0 API cost).")
+    ] = False,
+    provider: Annotated[str | None, typer.Option("--provider")] = None,
+    strong_model: Annotated[
+        str | None,
+        typer.Option("--strong-model", help="Optional strong model for Stage-B cascade polish."),
+    ] = None,
+    strong_provider: Annotated[str | None, typer.Option("--strong-provider")] = None,
+    no_cascade: Annotated[bool, typer.Option("--no-cascade")] = False,
+    export_format: Annotated[
+        ExportFormat | None,
+        typer.Option("--format", "-f", help="Optional format to re-export after execution."),
+    ] = None,
+    layout: Annotated[LayoutVariant, typer.Option("--layout")] = "single",
+    output: Annotated[Path | None, typer.Option("--output", "-o")] = None,
+    allow_issues: Annotated[bool, typer.Option("--allow-issues")] = False,
+    as_json: Annotated[bool, typer.Option("--json")] = False,
+) -> None:
+    """Inspect or execute content-addressed incremental recompilation of stale blocks."""
+    engine = TranslationEngine(Settings())
+    try:
+        job = engine.store.get_job(job_id)
+        if job is None:
+            console.print(f"[red]Job not found:[/] {rich_escape(job_id)}")
+            raise typer.Exit(code=1)
+
+        if not execute:
+            plan = engine.inspect_stale_blocks(job_id)
+            if as_json:
+                typer.echo(plan.model_dump_json(indent=2))
+                return
+            console.print(
+                f"[bold]Incremental Diff ({job_id})[/] — "
+                f"unchanged=[green]{plan.unchanged_blocks}[/] "
+                f"stale=[yellow]{plan.stale_blocks}[/] "
+                f"pending={plan.pending_blocks} / total={plan.total_translatable}"
+            )
+            if plan.samples:
+                tbl = Table(title="Stale Block Samples")
+                tbl.add_column("Block")
+                tbl.add_column("Section")
+                tbl.add_column("Reason")
+                tbl.add_column("Matched Terms")
+                for s in plan.samples:
+                    tbl.add_row(
+                        s.block_id,
+                        s.section_id,
+                        s.reason,
+                        ", ".join(s.matched_terms[:5]),
+                    )
+                console.print(tbl)
+            return
+
+        plan = engine.plan_incremental_recompile(job_id)
+        done: JobSummary | None = None
+        if plan.scheduled_work_units > 0:
+            client, max_conc = engine.resolve_llm_client(
+                target_lang=job.target_lang, dry_run=dry_run, provider_name=provider
+            )
+            strong_resolved = (
+                None
+                if no_cascade
+                else engine.resolve_strong_llm_client(
+                    target_lang=job.target_lang,
+                    dry_run=dry_run,
+                    strong_provider_name=strong_provider,
+                    strong_model=strong_model,
+                )
+            )
+
+            async def _run() -> JobSummary:
+                try:
+                    return await engine.run_llm_worker(
+                        job_id,
+                        llm_client=client,
+                        concurrency=max_conc,
+                        strong_client=strong_resolved[0] if strong_resolved else None,
+                        strong_concurrency=strong_resolved[1] if strong_resolved else None,
+                        strong_model_name=strong_resolved[2] if strong_resolved else "",
+                        enable_cascade=not no_cascade,
+                    )
+                finally:
+                    if isinstance(client, OpenAICompatibleClient):
+                        await client.aclose()
+                    if strong_resolved and isinstance(strong_resolved[0], OpenAICompatibleClient):
+                        await strong_resolved[0].aclose()
+
+            done = asyncio.run(_run())
+
+        exported_path: str | None = None
+        if export_format is not None:
+            exp = engine.verify_and_export(
+                job_id,
+                export_format=export_format,
+                layout=layout,
+                output_path=output,
+                allow_issues=allow_issues,
+            )
+            exported_path = exp.artifact.path
+
+        if as_json:
+            typer.echo(
+                json.dumps(
+                    {
+                        "plan": plan.model_dump(mode="json"),
+                        "summary": done.model_dump(mode="json") if done else None,
+                        "exported_path": exported_path,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+            return
+        console.print(
+            f"[bold green]Incremental recompile complete[/] — "
+            f"reused {plan.unchanged_blocks}/{plan.total_translatable} unchanged blocks, "
+            f"recompiled {plan.stale_blocks} stale block(s) across "
+            f"{plan.scheduled_work_units} work unit(s)."
+        )
+        if exported_path:
+            console.print(f"[bold green]Exported[/] {exported_path}")
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        console.print(f"[bold red]Recompile failed:[/] {rich_escape(str(exc))}")
         raise typer.Exit(code=1) from exc
     finally:
         engine.close()

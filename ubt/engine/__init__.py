@@ -7,6 +7,12 @@ from ubt.engine.book_memory import (
     prescan_book_memory_with_llm,
 )
 from ubt.engine.config import Settings
+from ubt.engine.fingerprint import (
+    IncrementalRecompilePlan,
+    StaleBlockInfo,
+    compute_job_fingerprints,
+    inspect_stale_blocks,
+)
 from ubt.engine.llm import (
     BlockTranslationItem,
     BookMemoryAnalyzer,
@@ -37,6 +43,7 @@ from ubt.engine.qe import (
 from ubt.engine.session import (
     BlockEditResult,
     BlockRefineResult,
+    CascadeReport,
     ChapterContext,
     ClaimedWorkPackage,
     ExportResult,
@@ -53,6 +60,7 @@ __all__ = [
     "BlockTranslationItem",
     "BookMemoryAnalyzer",
     "COMET_INSTALL_HINT",
+    "CascadeReport",
     "ChapterContext",
     "ClaimedWorkPackage",
     "DEFAULT_COMETKIWI_MODEL",
@@ -60,17 +68,19 @@ __all__ = [
     "DEFAULT_XCOMET_MODEL",
     "ExportResult",
     "GlossaryCandidate",
+    "IncrementalRecompilePlan",
     "LlmClient",
     "MockLlmClient",
     "OpenAICompatibleClient",
     "QE_LOCAL_INSTALL_HINT",
     "QeCritiqueClient",
     "QeScoringContext",
+    "Settings",
+    "StaleBlockInfo",
     "StructuredTranslationBatch",
     "SubmitWorkResult",
     "TmHint",
     "TranslationEngine",
-    "Settings",
     "WorkBlockItem",
     "build_cacheable_system_prefix",
     "build_heuristic_book_memory",
@@ -78,6 +88,8 @@ __all__ = [
     "build_qe_scoring_context",
     "classify_risk_level",
     "comet_available",
+    "compute_job_fingerprints",
+    "inspect_stale_blocks",
     "locate_span_in_text",
     "merge_book_memory",
     "parse_llm_critique_result",

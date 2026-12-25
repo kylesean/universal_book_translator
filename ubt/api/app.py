@@ -56,6 +56,7 @@ from ubt.engine import (
     ClaimedWorkPackage,
     ExportResult,
     GlossaryCandidate,
+    IncrementalRecompilePlan,
     OpenAICompatibleClient,
     Settings,
     SubmitWorkResult,
@@ -198,6 +199,13 @@ class RefineBlockRequest(BaseModel):
     provider: str | None = None
     dry_run: bool = False
     apply: bool = False
+
+
+class RecompileRequest(BaseModel):
+    block_ids: list[str] | None = None
+    execute: bool = False
+    provider: str | None = None
+    dry_run: bool = False
 
 
 class ExportJobRequest(BaseModel):
@@ -937,6 +945,44 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "status": "running",
             "already_running": not started,
         }
+
+    @router.get("/jobs/{job_id}/stale", response_model=IncrementalRecompilePlan)
+    async def inspect_stale_job_blocks(job_id: str) -> IncrementalRecompilePlan:
+        _validate_job_id(job_id)
+        try:
+            return await engine.store.run(engine.inspect_stale_blocks, job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/jobs/{job_id}/recompile", response_model=IncrementalRecompilePlan)
+    async def recompile_stale_job_blocks(
+        job_id: str, req: RecompileRequest | None = None
+    ) -> IncrementalRecompilePlan:
+        _validate_job_id(job_id)
+        body = req or RecompileRequest()
+        try:
+            plan = await engine.store.run(
+                engine.plan_incremental_recompile,
+                job_id,
+                block_ids=body.block_ids,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if body.execute and plan.scheduled_work_units > 0:
+            existing = active_tasks.get(job_id)
+            if existing is None or existing.done():
+                await engine.store.run(
+                    engine.store.set_job_status,
+                    job_id,
+                    "running",
+                    detail=f"Incremental recompile ({plan.stale_blocks} stale block(s))",
+                )
+                _schedule_job_background(
+                    job_id,
+                    dry_run=body.dry_run,
+                    provider_name=body.provider,
+                )
+        return plan
 
     @router.get("/jobs/{job_id}/events")
     async def stream_job_events(
