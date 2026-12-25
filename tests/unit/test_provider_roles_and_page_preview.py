@@ -222,8 +222,12 @@ def test_facsimile_page_attribution_and_single_page_live_pdf_preview(
         eng: TranslationEngine = app.state.engine
         asyncio.run(eng.run_llm_worker(job_id, llm_client=MockLlmClient("zh")))
 
-        r_prev = client.get(f"/api/jobs/{job_id}/pages/2/preview-pdf")
+        r_prev = client.get(
+            f"/api/jobs/{job_id}/pages/2/preview-pdf",
+            headers={"Accept-Encoding": "gzip"},
+        )
         assert r_prev.status_code == 200, r_prev.text
         assert r_prev.headers["content-type"].startswith("application/pdf")
+        assert "content-encoding" not in r_prev.headers
         assert "frame-ancestors 'self'" in r_prev.headers.get("content-security-policy", "")
         assert r_prev.content.startswith(b"%PDF-")

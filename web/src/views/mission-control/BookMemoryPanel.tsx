@@ -285,7 +285,7 @@ export function BookMemoryPanel({ jobId, isZh }: BookMemoryPanelProps) {
               placeholder={isZh ? '原文实体（如 MoE）' : 'Source entity'}
             />
             <Input
-              className="h-7 w-40 text-xs"
+              className="h-7 w-44 text-xs"
               value={newEntTarget}
               onChange={(e) => setNewEntTarget(e.target.value)}
               placeholder={isZh ? '锁定译名（如 混合专家）' : 'Locked target'}

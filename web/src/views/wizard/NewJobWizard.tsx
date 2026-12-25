@@ -616,17 +616,19 @@ export function NewJobWizard() {
               />
             </div>
 
-            <div className="space-y-2">
-              <FieldLabel htmlFor="ubt-pdf-parser">
-                {isZh ? 'PDF 语义解析引擎' : 'PDF Semantic Parser'}
-              </FieldLabel>
-              <ChoiceSelect
-                id="ubt-pdf-parser"
-                value={pdfParser}
-                onValueChange={(v) => setPdfParser(v as PdfParserMode)}
-                options={parserOptions}
-              />
-            </div>
+            {isPdfSelected ? (
+              <div className="space-y-2">
+                <FieldLabel htmlFor="ubt-pdf-parser">
+                  {isZh ? 'PDF 语义解析引擎' : 'PDF Semantic Parser'}
+                </FieldLabel>
+                <ChoiceSelect
+                  id="ubt-pdf-parser"
+                  value={pdfParser}
+                  onValueChange={(v) => setPdfParser(v as PdfParserMode)}
+                  options={parserOptions}
+                />
+              </div>
+            ) : null}
           </div>
 
           {/* Dual-Engine PDF Delivery Mode Switcher (auto-recommended by preflight, 1-click switch) */}
@@ -722,7 +724,8 @@ export function NewJobWizard() {
                 {isZh ? '高级选项（页码范围 / PDF 密码 / 单书术语表）' : 'Advanced Options (Page Range / PDF Password / Per-Book Glossary)'}
               </Button>
             </CollapsibleTrigger>
-            <CollapsibleContent className="mt-3 grid gap-4 rounded-xl border border-border/70 bg-background/50 p-4 sm:grid-cols-2">
+            <CollapsibleContent className="mt-3">
+              <div className="grid gap-4 rounded-xl border border-border/70 bg-background/50 p-4 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <FieldLabel htmlFor="ubt-pages">
                   {isZh ? '页码范围（可选，试翻前几页）' : 'Page Range (optional)'}
@@ -791,6 +794,7 @@ export function NewJobWizard() {
                   </div>
                 </div>
               ) : null}
+              </div>
             </CollapsibleContent>
           </Collapsible>
         </WizardSection>

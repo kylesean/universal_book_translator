@@ -15,6 +15,7 @@ import {
   type ArtifactRecord,
 } from '@/api/client'
 import { useI18n } from '@/i18n/useI18n'
+import { PdfBlobFrame } from '@/components/content/PdfBlobFrame'
 import { artifactFilename, formatArtifactSize, isPreviewableArtifact } from './artifactHelpers'
 
 export function PreviewDrawer({
@@ -69,7 +70,15 @@ export function PreviewDrawer({
         </DialogHeader>
 
         <div className="relative min-h-0 flex-1 bg-white">
-          {failed ? (
+          {item.format.toLowerCase() === 'pdf' ? (
+            <PdfBlobFrame
+              src={artifactDownloadUrl(jobId, item.artifact_id, { inline: true })}
+              title={title}
+              loadingLabel={t.quality.previewLoading}
+              errorLabel={t.quality.previewDownloadInstead}
+              className="size-full"
+            />
+          ) : failed ? (
             <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center">
               <AlertTriangle className="size-6 text-amber-600" />
               <p className="max-w-sm text-sm text-muted-foreground">

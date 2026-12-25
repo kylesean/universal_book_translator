@@ -119,6 +119,25 @@ _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _SAFE_JOB_ID_RE = re.compile(r"^job_[0-9a-f]{12}$")
 
 
+_SKIP_GZIP_SUFFIXES = ("/events", "/preview-pdf", "/image")
+
+
+class _SelectiveGZipMiddleware:
+    """Apply GZip compression to JSON/HTML/JS/CSS while never compressing PDFs, PNGs, or SSE."""
+
+    def __init__(self, app: Any, *, minimum_size: int = 1024) -> None:
+        self._app = app
+        self._gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope.get("type") == "http":
+            path = str(scope.get("path") or "")
+            if path.endswith(_SKIP_GZIP_SUFFIXES) or "/artifacts/" in path:
+                await self._app(scope, receive, send)
+                return
+        await self._gzip(scope, receive, send)
+
+
 def _validate_job_id(job_id: str) -> str:
     if not _SAFE_JOB_ID_RE.fullmatch(job_id):
         raise HTTPException(status_code=400, detail=f"Invalid job_id format: {job_id!r}")
@@ -194,8 +213,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             allowed_hosts.append(cleaned_h)
     if "*" not in allowed_hosts:
         app.add_middleware(TrustedHostMiddleware, allowed_hosts=allowed_hosts)
-    # Compress JSON/HTML/JS/CSS responses >= 1 KiB (cuts /blocks, /tm, and bundle transfers ~75%)
-    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    # Compress JSON/HTML/JS/CSS responses >= 1 KiB without touching binary PDF/PNG/artifacts or SSE
+    app.add_middleware(_SelectiveGZipMiddleware, minimum_size=1024)
 
     # Server-side revocable session store (random session IDs -> expiry) & login rate limiter
     expected_token = cfg.api_token.get_secret_value().strip() if cfg.api_token else ""
@@ -1135,7 +1154,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             headers={
                 "X-Content-Type-Options": "nosniff",
                 "Cache-Control": "no-store",
-                "Content-Security-Policy": "default-src 'none'; object-src 'self'; frame-ancestors 'self'",
+                "Content-Security-Policy": "frame-ancestors 'self'",
             },
         )
 
@@ -1398,11 +1417,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not art_path.is_file():
             raise HTTPException(status_code=404, detail="Artifact file missing on disk")
         if inline:
-            csp = (
-                "default-src 'none'; object-src 'self'; frame-ancestors 'self'"
-                if art.format.lower() == "pdf"
-                else "sandbox"
-            )
+            csp = "frame-ancestors 'self'" if art.format.lower() == "pdf" else "sandbox"
             return FileResponse(
                 path=str(art_path),
                 content_disposition_type="inline",

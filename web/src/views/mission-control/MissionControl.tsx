@@ -869,7 +869,7 @@ export function MissionControl() {
 
                 {summary.job.config?.trial_scope &&
                 Number(summary.job.config?.remaining_section_count ?? 0) > 0 ? (
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-3.5 py-2.5 text-xs text-indigo-950 dark:text-indigo-200">
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-950 dark:text-sky-200">
                     <div>
                       <p className="font-semibold">
                         {isZh

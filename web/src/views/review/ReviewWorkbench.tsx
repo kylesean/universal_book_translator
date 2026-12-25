@@ -33,6 +33,7 @@ import {
 import { Textarea } from '@/components/ui/textarea'
 import { useToast } from '@/components/ui/useToast'
 import { cn } from '@/lib/utils'
+import { PdfBlobFrame } from '@/components/content/PdfBlobFrame'
 import {
   pagePreviewPdfUrl,
   sourcePageImageUrl,
@@ -719,9 +720,9 @@ export function ReviewWorkbench() {
                       </Badge>
                     ) : null}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     {activeBlock.status === 'verified' ? (
-                      <span className="inline-flex items-center gap-1 text-xs text-emerald-700 dark:text-emerald-400">
+                      <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-xs text-emerald-700 dark:text-emerald-400">
                         <CheckCircle2 className="size-3.5" />
                         {isZh ? '门禁已通过' : 'Verified'}
                       </span>
@@ -749,7 +750,7 @@ export function ReviewWorkbench() {
                         {providers.filter((p) => (p.role ?? 'fast') !== 'vision').length > 1 ? (
                           <select
                             aria-label={isZh ? '选择精修模型' : 'Refine provider'}
-                            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                            className="h-8 max-w-[180px] rounded-md border border-input bg-background px-2 text-xs text-foreground"
                             value={refineProvider}
                             onChange={(e) => setRefineProvider(e.target.value)}
                           >
@@ -903,9 +904,9 @@ export function ReviewWorkbench() {
                           {(activeBlock.qe_error_spans ?? []).map((sp, i) => (
                             <span
                               key={i}
-                              className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-card px-2 py-0.5 text-[11px]"
+                              className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-md border border-border/80 bg-card px-2 py-0.5 text-[11px]"
                             >
-                              <span className="font-semibold">
+                              <span className="shrink-0 whitespace-nowrap font-semibold">
                                 [{qeSpanCategoryLabel(sp.category, isZh)}]
                               </span>
                               <span className="max-w-44 truncate font-mono text-muted-foreground">
@@ -1062,11 +1063,14 @@ export function ReviewWorkbench() {
                           className="w-full rounded-lg border border-border bg-white shadow-sm"
                         />
                       ) : (
-                        <iframe
+                        <PdfBlobFrame
                           key={`${jobId}-${activePage}-${previewRev}`}
                           src={pagePreviewPdfUrl(jobId, activePage, previewRev)}
                           title={`Live translated PDF preview page ${activePage}`}
-                          className="h-full min-h-[520px] w-full rounded-lg border border-border bg-white shadow-sm"
+                          loadingLabel={isZh ? '正在编译本页译文 PDF…' : 'Compiling page PDF…'}
+                          errorLabel={isZh ? '本页 PDF 预览编译失败' : 'Failed to compile page PDF'}
+                          retryLabel={isZh ? '重试' : 'Retry'}
+                          className="h-full min-h-[520px] w-full overflow-hidden rounded-lg border border-border shadow-sm"
                         />
                       )
                     ) : (
