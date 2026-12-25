@@ -37,6 +37,7 @@ from ubt.formats.pdf.stitcher import stitch_cross_page_blocks
 from ubt.formats.protocol import (
     FACSIMILE_LAYOUTS,
     ExportOptions,
+    LayoutVariant,
     PdfParserMode,
     compute_sha256,
     parse_gfm_table,
@@ -57,7 +58,13 @@ from ubt.ir import (
     SourceFormat,
     TablePayload,
 )
-from ubt.render.facsimile import compile_facsimile_pdf
+from ubt.render.facsimile import (
+    FacsimileNotInstalledError,
+    FacsimileSandboxError,
+    compile_facsimile_pdf,
+    extract_babeldoc_paragraphs,
+    strip_babeldoc_placeholders,
+)
 from ubt.render.typst.compiler import compile_document_to_pdf
 
 logger = logging.getLogger(__name__)
@@ -124,6 +131,10 @@ class PdfCodec:
                 return self._parse_vision(
                     doc, path, doc_id, sha, title, page_geometry, blob_store, selected
                 )
+            if resolved_parser == "facsimile":
+                return self._parse_facsimile(
+                    doc, path, doc_id, sha, title, page_geometry, blob_store, selected, pages=pages
+                )
             return self._parse_fast(
                 doc, path, doc_id, sha, title, page_geometry, blob_store, selected
             )
@@ -142,25 +153,41 @@ class PdfCodec:
                     f"Layout {options.layout!r} requires an original PDF source document; "
                     "use Typst reflow layouts ('single', 'two-col', 'bilingual') for non-PDF sources."
                 )
-            written, _stats = compile_facsimile_pdf(
-                Path(options.source_pdf_path),
-                document,
-                translations,
-                output_path,
-                target_lang=options.target_lang,
-                bilingual=(options.layout == "facsimile-bilingual"),
-                pages=options.pages,
-                font_family=options.font_family,
-            )
-            return written
+            try:
+                written, _stats = compile_facsimile_pdf(
+                    Path(options.source_pdf_path),
+                    document,
+                    translations,
+                    output_path,
+                    target_lang=options.target_lang,
+                    bilingual=(options.layout == "facsimile-bilingual"),
+                    pages=options.pages,
+                    font_family=options.font_family,
+                )
+                return written
+            except FacsimileNotInstalledError:
+                raise
+            except (FacsimileSandboxError, DocumentParseError) as exc:
+                if not options.fallback_to_reflow:
+                    raise
+                fallback_layout: LayoutVariant = (
+                    "bilingual" if options.layout == "facsimile-bilingual" else "single"
+                )
+                logger.warning(
+                    "BabelDOC facsimile export failed (%s); falling back gracefully to Typst %s PDF",
+                    exc,
+                    fallback_layout,
+                )
+                return compile_document_to_pdf(
+                    document,
+                    translations,
+                    blob_store,
+                    output_path,
+                    options.model_copy(update={"layout": fallback_layout}),
+                )
         return compile_document_to_pdf(document, translations, blob_store, output_path, options)
 
-    def _resolve_parser(self, doc: Any, selected: list[int]) -> PdfParserMode:
-        if self._parser != "auto":
-            return self._parser
-        if self._vlm_driver is not None:
-            return "vision"
-        # Sample up to 5 pages to detect scanned PDFs (no usable text layer).
+    def _is_scanned_pdf(self, doc: Any, selected: list[int]) -> bool:
         step = max(1, len(selected) // 5)
         sample_pages = selected[::step][:5]
         low_text = 0
@@ -168,8 +195,127 @@ class PdfCodec:
             text = str(doc[pno - 1].get_text("text") or "").strip()
             if len(text) < 40:
                 low_text += 1
-        is_scanned = bool(sample_pages) and low_text * 2 >= len(sample_pages)
-        return "vision" if is_scanned else "fast"
+        return bool(sample_pages) and low_text * 2 >= len(sample_pages)
+
+    def _resolve_parser(self, doc: Any, selected: list[int]) -> PdfParserMode:
+        if self._parser == "facsimile":
+            return "vision" if self._is_scanned_pdf(doc, selected) else "facsimile"
+        if self._parser != "auto":
+            return self._parser
+        if self._vlm_driver is not None:
+            return "vision"
+        return "vision" if self._is_scanned_pdf(doc, selected) else "fast"
+
+    def _parse_facsimile(
+        self,
+        doc: Any,
+        path: Path,
+        doc_id: str,
+        sha: str,
+        title: str,
+        page_geometry: PageGeometry | None,
+        blob_store: BlobStore,
+        selected: list[int],
+        *,
+        pages: set[int] | None = None,
+    ) -> Document:
+        """Single-source BabelDOC canonical IL ingest (eliminates split-brain matching)."""
+        pages_spec = ",".join(str(p) for p in sorted(pages)) if pages else None
+        try:
+            raw_paragraphs = extract_babeldoc_paragraphs(
+                path,
+                pages=pages_spec,
+                use_sandbox=True,
+            )
+        except (FacsimileNotInstalledError, FacsimileSandboxError, DocumentParseError) as exc:
+            logger.warning(
+                "BabelDOC single-source IL extraction unavailable for %s (%s); falling back to fast parser",
+                path.name,
+                exc,
+            )
+            return self._parse_fast(
+                doc, path, doc_id, sha, title, page_geometry, blob_store, selected
+            )
+
+        if not raw_paragraphs:
+            logger.warning(
+                "BabelDOC IL extraction returned 0 paragraphs for %s; falling back to fast parser",
+                path.name,
+            )
+            return self._parse_fast(
+                doc, path, doc_id, sha, title, page_geometry, blob_store, selected
+            )
+
+        sections: list[Section] = []
+        blocks: list[Block] = []
+        current_sec = "sec_0000"
+        order = 0
+
+        def _ensure_initial_section() -> None:
+            if not sections:
+                sections.append(Section(section_id=current_sec, title=title, level=1, order=0))
+
+        for raw in raw_paragraphs:
+            cleaned = raw.strip()
+            if not cleaned:
+                continue
+            plain = strip_babeldoc_placeholders(cleaned)
+            alpha_cnt = sum(1 for ch in plain if ch.isalpha())
+            translatable = alpha_cnt >= 2
+
+            is_heading = (
+                translatable
+                and len(plain) <= 140
+                and "\n" not in plain
+                and not plain.endswith((".", "!", "?", ";"))
+                and (
+                    bool(_SECTION_HEADING_RE.match(plain))
+                    or plain.lower() in {"abstract", "references", "acknowledgments", "appendix"}
+                    or (order <= 2 and len(plain) >= 12)
+                )
+            )
+            if is_heading:
+                level = 1 if (order <= 2 or plain.lower() in {"abstract", "references"}) else 2
+                current_sec = f"sec_{len(sections) + 1:04d}"
+                sections.append(
+                    Section(
+                        section_id=current_sec,
+                        title=plain,
+                        level=level,
+                        order=len(sections),
+                    )
+                )
+                payload: HeadingPayload | ParagraphPayload = HeadingPayload(
+                    level=level, text=cleaned
+                )
+            else:
+                _ensure_initial_section()
+                payload = ParagraphPayload(text=cleaned)
+
+            blocks.append(
+                Block(
+                    block_id=f"b{order:05d}",
+                    section_id=current_sec,
+                    order=order,
+                    payload=payload,
+                    translatable=translatable,
+                    anchor=SourceAnchor(page=selected[0] if selected else 1, source_file=path.name),
+                    facsimile_source=raw,
+                )
+            )
+            order += 1
+
+        if not sections:
+            sections.append(Section(section_id="sec_0000", title=title, level=1, order=0))
+        return Document(
+            doc_id=doc_id,
+            title=title,
+            source_format="pdf",
+            source_sha256=sha,
+            sections=tuple(sections),
+            blocks=tuple(blocks),
+            page_geometry=page_geometry,
+        )
 
     def _parse_fast(
         self,

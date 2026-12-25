@@ -22,6 +22,7 @@ _CURRENCY_TOKEN_RE = re.compile(
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _MD_BOLD_RE = re.compile(r"\*\*([^\n*](?:[^\n]*?[^\n*])?)\*\*")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^\n*\s](?:[^\n*]*?[^\n*\s])?)\*(?!\*)")
+_BABELDOC_PH_RE = re.compile(r"</?b\d+>|\{v\d+\}")
 
 _LANG_MAP: dict[str, str] = {
     "zh": ', lang: "zh", region: "CN"',
@@ -153,6 +154,8 @@ def render_typst_prose(
     use_mitex: bool = False,
 ) -> str:
     """Render prose containing inline/display math, `` `...` `` code, and Markdown emphasis."""
+    if "<b" in text or "</b" in text or "{v" in text:
+        text = re.sub(r" {2,}", " ", _BABELDOC_PH_RE.sub(" ", text)).strip()
     tokens = _tokenize_prose(text)
 
     out: list[str] = []

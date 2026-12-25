@@ -176,6 +176,8 @@ class Block(BaseModel):
     payload: BlockPayload
     translatable: bool = True
     anchor: SourceAnchor | None = None
+    # Exact raw BabelDOC IL paragraph string when ingested via single-source facsimile mode
+    facsimile_source: str | None = None
 
     @property
     def kind(self) -> str:
@@ -255,6 +257,7 @@ class ExportOptions(BaseModel):
     font_family: str | None = None
     source_pdf_path: str | None = None
     pages: str | None = None
+    fallback_to_reflow: bool = True
 
 
 def _split_gfm_cells(row_body: str) -> tuple[str, ...]:

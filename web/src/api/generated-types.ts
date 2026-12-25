@@ -754,7 +754,7 @@ export interface components {
              * @default auto
              * @enum {string}
              */
-            recommended_parser: "auto" | "vision" | "fast";
+            recommended_parser: "auto" | "vision" | "fast" | "facsimile";
             /**
              * Recommended Pdf Mode
              * @default reflow
@@ -922,7 +922,7 @@ export interface components {
              * @default auto
              * @enum {string}
              */
-            pdf_parser: "auto" | "vision" | "fast";
+            pdf_parser: "auto" | "vision" | "fast" | "facsimile";
             /** Pdf Render Mode */
             pdf_render_mode?: ("reflow" | "facsimile") | null;
             /** Pages */
@@ -1140,7 +1140,7 @@ export interface components {
              * @default auto
              * @enum {string}
              */
-            pdf_parser: "auto" | "vision" | "fast";
+            pdf_parser: "auto" | "vision" | "fast" | "facsimile";
             /** Pdf Render Mode */
             pdf_render_mode?: ("reflow" | "facsimile") | null;
             /** Pages */
@@ -1712,7 +1712,7 @@ export interface components {
             /** Api Key Configured */
             api_key_configured?: boolean | null;
             /** Pdf Parser Default */
-            pdf_parser_default?: ("auto" | "vision" | "fast") | null;
+            pdf_parser_default?: ("auto" | "vision" | "fast" | "facsimile") | null;
             /** Facsimile Available */
             facsimile_available?: boolean | null;
             /** Qe Local Available */

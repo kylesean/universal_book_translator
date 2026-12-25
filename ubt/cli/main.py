@@ -30,7 +30,7 @@ from ubt.engine import (
     Settings,
     TranslationEngine,
 )
-from ubt.formats import ExportFormat, LayoutVariant, PdfParserMode
+from ubt.formats import FACSIMILE_LAYOUTS, ExportFormat, LayoutVariant, PdfParserMode
 from ubt.mcp.server import mcp
 from ubt.store import JobSummary
 
@@ -65,7 +65,8 @@ def translate_command(
         ),
     ] = "single",
     parser: Annotated[
-        PdfParserMode, typer.Option("--parser", help="PDF parser: auto|vision|fast.")
+        PdfParserMode,
+        typer.Option("--parser", help="PDF parser: auto|vision|fast|facsimile."),
     ] = "auto",
     profile: Annotated[
         str, typer.Option("--profile", help="Translation style profile.")
@@ -96,6 +97,7 @@ def translate_command(
             target_lang=to,
             profile=profile,
             pdf_parser=parser,
+            pdf_render_mode="facsimile" if layout in FACSIMILE_LAYOUTS else "reflow",
             pdf_password=pdf_password,
         )
         job_id = summary.job.job_id

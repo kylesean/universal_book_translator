@@ -166,6 +166,7 @@ def build_cacheable_system_prefix(
         '3. Return ONLY valid JSON matching the schema {"translations": [{"block_id": "...", "text": "..."}]}.',
         "4. Translate ONLY items in `blocks` 1-to-1 by exact `block_id` — NEVER translate `preceding_context` (read-only reference) and NEVER shift or copy another block's text into a different `block_id`.",
         "5. Escape backslashes properly inside JSON strings (e.g. `\\\\text{...}`, `\\\\omega`, `\\\\beta`).",
+        "6. If a source block contains opaque layout placeholders like `<b1>`, `<b2>`, or `{v0}`, preserve every placeholder token verbatim in its grammatically natural position in the translation.",
     ]
     if book_memory is not None:
         if book_memory.book_summary.strip():

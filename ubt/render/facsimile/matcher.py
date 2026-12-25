@@ -16,6 +16,7 @@ import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from typing import Any
 
 from ubt.ir import Document
 
@@ -69,6 +70,14 @@ def alnum_key(norm_text: str) -> str:
 def extract_babeldoc_placeholders(text: str) -> list[str]:
     """Return ordered BabelDOC formula/rich-text placeholders present in ``text``."""
     return _BABELDOC_OPEN_FORMULA_RE.findall(text)
+
+
+def strip_babeldoc_placeholders(text: str) -> str:
+    """Strip opaque BabelDOC placeholders (``<bN>`` / ``{vN}``) for non-facsimile renderers."""
+    if "<b" not in text and "</b" not in text and "{v" not in text:
+        return text
+    cleaned = _BABELDOC_PLACEHOLDER_RE.sub(" ", text)
+    return _WS_RE.sub(" ", cleaned).strip()
 
 
 def reconcile_babeldoc_placeholders(source_with_placeholders: str, translated: str) -> str:
@@ -147,6 +156,7 @@ class MatchStats:
     """Telemetry counters recorded during a BabelDOC facsimile export pass."""
 
     total_queries: int = 0
+    canonical_exact_hits: int = 0
     exact_hits: int = 0
     alnum_hits: int = 0
     composite_hits: int = 0
@@ -156,13 +166,45 @@ class MatchStats:
 
     @property
     def matched_queries(self) -> int:
-        return self.exact_hits + self.alnum_hits + self.composite_hits + self.fuzzy_hits
+        return (
+            self.canonical_exact_hits
+            + self.exact_hits
+            + self.alnum_hits
+            + self.composite_hits
+            + self.fuzzy_hits
+        )
 
     @property
     def hit_rate(self) -> float:
         if self.total_queries == 0:
             return 1.0
         return self.matched_queries / self.total_queries
+
+    def to_dict(self) -> dict[str, int | float]:
+        return {
+            "total_queries": self.total_queries,
+            "canonical_exact_hits": self.canonical_exact_hits,
+            "exact_hits": self.exact_hits,
+            "alnum_hits": self.alnum_hits,
+            "composite_hits": self.composite_hits,
+            "fuzzy_hits": self.fuzzy_hits,
+            "fallback_hits": self.fallback_hits,
+            "misses": self.misses,
+            "hit_rate": round(self.hit_rate, 4),
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> MatchStats:
+        return cls(
+            total_queries=int(data.get("total_queries", 0)),
+            canonical_exact_hits=int(data.get("canonical_exact_hits", 0)),
+            exact_hits=int(data.get("exact_hits", 0)),
+            alnum_hits=int(data.get("alnum_hits", 0)),
+            composite_hits=int(data.get("composite_hits", 0)),
+            fuzzy_hits=int(data.get("fuzzy_hits", 0)),
+            fallback_hits=int(data.get("fallback_hits", 0)),
+            misses=int(data.get("misses", 0)),
+        )
 
 
 class UbtTranslationIndex:
@@ -181,6 +223,8 @@ class UbtTranslationIndex:
         self.stats = MatchStats()
 
         self._entries: list[_IndexedEntry] = []
+        # Stage 0: 1:1 byte-exact map for single-source BabelDOC IL ingested jobs
+        self._raw_exact_map: dict[str, str] = {}
         self._exact_map: dict[str, str] = {}
         self._alnum_map: dict[str, str] = {}
         self._token_index: dict[str, list[int]] = {}
@@ -193,6 +237,8 @@ class UbtTranslationIndex:
             trg = (translations.get(blk.block_id) or "").strip()
             if not trg:
                 continue
+            if blk.facsimile_source:
+                self._raw_exact_map.setdefault(blk.facsimile_source, trg)
             src = blk.source_text.strip()
             if not src:
                 continue
@@ -225,6 +271,12 @@ class UbtTranslationIndex:
         if not text or not text.strip():
             self.stats.misses += 1
             return text
+
+        # Stage 0: 1:1 canonical BabelDOC IL byte-exact match (O(1), zero split-brain)
+        raw_hit = self._raw_exact_map.get(text)
+        if raw_hit is not None:
+            self.stats.canonical_exact_hits += 1
+            return reconcile_babeldoc_placeholders(text, raw_hit)
 
         norm = normalize_for_match(text)
         if not norm:
@@ -562,4 +614,5 @@ __all__ = [
     "extract_babeldoc_placeholders",
     "normalize_for_match",
     "reconcile_babeldoc_placeholders",
+    "strip_babeldoc_placeholders",
 ]

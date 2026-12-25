@@ -283,7 +283,15 @@ class TranslationEngine:
 
         jid = job_id or f"job_{uuid.uuid4().hex[:12]}"
         blobs = self.blob_store(jid)
-        parser_mode = pdf_parser or self._settings.pdf_parser
+        parser_mode: PdfParserMode = pdf_parser or self._settings.pdf_parser
+        # Single-source canonical BabelDOC IL ingest: when the user selects facsimile PDF
+        # delivery and leaves parser on 'auto', use BabelDOC's canonical paragraph stream
+        # directly (eliminates split-brain matching and unlocks 100% 1:1 exact hit rate).
+        if pdf_render_mode == "facsimile" and parser_mode == "auto":
+            from ubt.render.facsimile import babeldoc_available
+
+            if babeldoc_available():
+                parser_mode = "facsimile"
         vlm_driver: Any | None = None
         if parser_mode in {"vision", "auto"} and (
             self._settings.vlm_endpoint or self._settings.vlm_model
