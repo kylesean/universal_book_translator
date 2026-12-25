@@ -16,7 +16,12 @@ import {
 } from '@/api/client'
 import { useI18n } from '@/i18n/useI18n'
 import { PdfBlobFrame } from '@/components/content/PdfBlobFrame'
-import { artifactFilename, formatArtifactSize, isPreviewableArtifact } from './artifactHelpers'
+import {
+  artifactFilename,
+  formatArtifactSize,
+  formatLayoutLabel,
+  isPreviewableArtifact,
+} from './artifactHelpers'
 
 export function PreviewDrawer({
   jobId,
@@ -27,11 +32,12 @@ export function PreviewDrawer({
   item: ArtifactRecord
   onClose: () => void
 }) {
-  const { t } = useI18n()
+  const { t, language } = useI18n()
+  const isZh = language.startsWith('zh')
   const [loaded, setLoaded] = useState(false)
   const [failed, setFailed] = useState(false)
   const filename = artifactFilename(item)
-  const title = `${item.format.toUpperCase()} · ${item.layout_variant}`
+  const title = `${item.format.toUpperCase()} · ${formatLayoutLabel(item.layout_variant, isZh, item.format)}`
 
   const download = () =>
     triggerBrowserDownload(artifactDownloadUrl(jobId, item.artifact_id), filename)

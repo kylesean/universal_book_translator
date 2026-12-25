@@ -20,18 +20,37 @@ export function isFacsimileLayout(layout: string): boolean {
   return layout === 'facsimile' || layout === 'facsimile-bilingual'
 }
 
-export function formatLayoutLabel(layout: string, isZh: boolean): string {
+export function formatLayoutLabel(layout: string, isZh: boolean, format = 'pdf'): string {
+  const isPdf = format.toLowerCase() === 'pdf'
   switch (layout) {
     case 'facsimile':
       return isZh ? '原版保真 (BabelDOC)' : 'Facsimile Overlay (BabelDOC)'
     case 'facsimile-bilingual':
       return isZh ? '原版双语对照 (BabelDOC)' : 'Facsimile Bilingual (BabelDOC)'
     case 'two-col':
-      return isZh ? '学术双栏 (Typst)' : 'Two-Column (Typst)'
+      return isPdf
+        ? isZh
+          ? '学术双栏 (Typst)'
+          : 'Two-Column (Typst)'
+        : isZh
+          ? '双栏布局'
+          : 'Two-Column'
     case 'bilingual':
-      return isZh ? '双语对照 (Typst)' : 'Bilingual (Typst)'
+      return isPdf
+        ? isZh
+          ? '双语对照 (Typst)'
+          : 'Bilingual (Typst)'
+        : isZh
+          ? '双语对照'
+          : 'Bilingual'
     case 'single':
-      return isZh ? '单栏出版 (Typst)' : 'Single Column (Typst)'
+      return isPdf
+        ? isZh
+          ? '单栏出版 (Typst)'
+          : 'Single Column (Typst)'
+        : isZh
+          ? '单栏阅读'
+          : 'Single Column'
     default:
       return layout
   }

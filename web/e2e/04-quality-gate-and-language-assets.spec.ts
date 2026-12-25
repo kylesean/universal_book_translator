@@ -79,8 +79,8 @@ test.describe('Quality Gate Export, Preview Drawer & Language Assets (Glossary +
     await textInputs.nth(1).fill('稀疏专家')
     await dialog.getByRole('button', { name: /保存|Save/ }).click()
     await expect(dialog).toBeHidden()
-    await expect(page.getByRole('cell', { name: 'Sparse Expert' })).toBeVisible()
-    await expect(page.getByRole('cell', { name: '稀疏专家' })).toBeVisible()
+    await expect(page.getByRole('cell', { name: 'Sparse Expert', exact: true })).toBeVisible()
+    await expect(page.getByRole('cell', { name: '稀疏专家', exact: true })).toBeVisible()
 
     // Switch to Translation Memory tab and verify entries exist from prior dry-run translations
     await page.getByRole('tab', { name: /翻译记忆库|Translation Memory/ }).click()

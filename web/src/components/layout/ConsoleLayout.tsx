@@ -219,8 +219,10 @@ function AppSidebar({
         >
           <Search className="size-4 shrink-0" />
           <span className="min-w-0 flex-1 truncate text-xs">{t.nav.searchCommands}</span>
-          <kbd className="rounded border border-sidebar-border bg-muted/60 px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
-            ⌘K
+          <kbd className="rounded border border-sidebar-border bg-muted/60 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground">
+            {typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent)
+              ? '⌘K'
+              : 'Ctrl K'}
           </kbd>
         </button>
       </SidebarHeader>
@@ -481,9 +483,9 @@ export function ConsoleLayout({ children }: ConsoleLayoutProps) {
           </Badge>
         </header>
 
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-background pb-[env(safe-area-inset-bottom,0px)]">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto bg-background pb-[env(safe-area-inset-bottom,0px)]">
           {children}
-        </main>
+        </div>
       </SidebarInset>
     </SidebarProvider>
   )

@@ -507,10 +507,18 @@ export function SystemDoctorView() {
             }
           >
             <div className="grid gap-3 p-4 sm:grid-cols-2">
-              <DoctorMetric label="Active Model" value={info?.model ?? '—'} mono />
-              <DoctorMetric label="Active API Base" value={info?.api_base ?? '—'} mono />
               <DoctorMetric
-                label="API Key Status"
+                label={isZh ? '当前快译模型' : 'Active Model'}
+                value={info?.model ?? '—'}
+                mono
+              />
+              <DoctorMetric
+                label={isZh ? '当前接口地址 (API Base)' : 'Active API Base'}
+                value={info?.api_base ?? '—'}
+                mono
+              />
+              <DoctorMetric
+                label={isZh ? 'API 密钥状态' : 'API Key Status'}
                 value={
                   info?.api_key_configured
                     ? isZh
@@ -522,9 +530,13 @@ export function SystemDoctorView() {
                 }
                 tone={info?.api_key_configured ? 'ok' : 'warn'}
               />
-              <DoctorMetric label="UBT_PDF_PARSER" value={info?.pdf_parser_default ?? 'auto'} mono />
               <DoctorMetric
-                label="Stage-B Strong Model"
+                label={isZh ? '默认 PDF 解析器' : 'UBT_PDF_PARSER'}
+                value={info?.pdf_parser_default ?? 'auto'}
+                mono
+              />
+              <DoctorMetric
+                label={isZh ? 'Stage-B 强模型' : 'Stage-B Strong Model'}
                 value={
                   info?.strong_model
                     ? info.cascade_enabled
@@ -542,7 +554,7 @@ export function SystemDoctorView() {
                 mono={Boolean(info?.strong_model)}
               />
               <DoctorMetric
-                label="Vision VLM OCR"
+                label={isZh ? '视觉 VLM OCR' : 'Vision VLM OCR'}
                 value={
                   info?.vision_model
                     ? `${info.vision_model}${info.vision_provider ? ` [${info.vision_provider}]` : ''}${info.vision_api_base ? ` @ ${info.vision_api_base}` : ''}`
@@ -554,7 +566,7 @@ export function SystemDoctorView() {
                 mono={Boolean(info?.vision_model)}
               />
               <DoctorMetric
-                label="UBT_DATA_DIR"
+                label={isZh ? '数据目录 (UBT_DATA_DIR)' : 'UBT_DATA_DIR'}
                 value={info?.data_dir ?? '—'}
                 mono
                 className="sm:col-span-2"
@@ -626,34 +638,34 @@ export function SystemDoctorView() {
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSaveProvider} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1.5">
+            <div className="grid gap-3 sm:grid-cols-12">
+              <div className="space-y-1.5 sm:col-span-5">
                 <Label htmlFor="prov-name">{isZh ? '配置名称' : 'Provider Name'}</Label>
                 <Input
                   id="prov-name"
                   value={provName}
                   onChange={(e) => setProvName(e.target.value)}
                   disabled={Boolean(editingExisting)}
-                  placeholder="gemma4-fast / bonsai-strong / xiaomi-ocr"
+                  placeholder="gemma4-fast"
                   required
                 />
               </div>
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 sm:col-span-7">
                 <Label htmlFor="prov-role">{isZh ? '模型角色（Role）' : 'Model Role'}</Label>
                 <select
                   id="prov-role"
                   value={provRole}
                   onChange={(e) => setProvRole(e.target.value as ProviderRole)}
-                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 text-xs text-foreground shadow-xs"
+                  className="flex h-9 w-full rounded-md border border-input bg-background px-3 pr-7 text-xs text-foreground shadow-xs"
                 >
                   <option value="fast">
-                    {isZh ? '快译主力（Fast · Stage-A 批量翻译）' : 'Fast (Stage-A bulk translation)'}
+                    {isZh ? '快译 Fast · 批量翻译' : 'Fast · Bulk translation'}
                   </option>
                   <option value="strong">
-                    {isZh ? '强模型精修（Strong · Stage-B 级联润色）' : 'Strong (Stage-B cascade polish)'}
+                    {isZh ? '强模型 Strong · 级联精修' : 'Strong · Cascade polish'}
                   </option>
                   <option value="vision">
-                    {isZh ? '视觉解析（Vision · 扫描 PDF VLM OCR）' : 'Vision (Scanned PDF VLM OCR)'}
+                    {isZh ? '视觉 Vision · 扫描件 OCR' : 'Vision · Scanned PDF OCR'}
                   </option>
                 </select>
               </div>

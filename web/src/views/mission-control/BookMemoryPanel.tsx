@@ -226,18 +226,26 @@ export function BookMemoryPanel({ jobId, isZh }: BookMemoryPanelProps) {
 
         <div className="grid gap-3 md:grid-cols-2">
           <div className="space-y-1.5">
-            <Label className="text-xs">{isZh ? '全书摘要' : 'Book Summary'}</Label>
+            <Label htmlFor="book-memory-summary" className="text-xs">
+              {isZh ? '全书摘要' : 'Book Summary'}
+            </Label>
             <textarea
-              className="min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              id="book-memory-summary"
+              rows={4}
+              className="min-h-24 w-full rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               value={effectiveSummary}
               onChange={(e) => setSummaryDraft(e.target.value)}
               placeholder={isZh ? '核心主题、学科背景、译文语境…' : 'Core subject, domain context…'}
             />
           </div>
           <div className="space-y-1.5">
-            <Label className="text-xs">{isZh ? '译文风格指南' : 'Style Guide'}</Label>
+            <Label htmlFor="book-memory-style" className="text-xs">
+              {isZh ? '译文风格指南' : 'Style Guide'}
+            </Label>
             <textarea
-              className="min-h-20 w-full rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              id="book-memory-style"
+              rows={4}
+              className="min-h-24 w-full rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
               value={effectiveStyle}
               onChange={(e) => setStyleDraft(e.target.value)}
               placeholder={isZh ? '人称、标点、术语保留策略…' : 'Tone, punctuation, term retention…'}

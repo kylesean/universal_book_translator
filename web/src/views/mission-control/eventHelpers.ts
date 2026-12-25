@@ -158,6 +158,48 @@ export function describeEvent(ev: JobEventFrame, isZh: boolean): string {
   return JSON.stringify(p)
 }
 
+export function formatJobStatusLabel(status: JobStatus, isZh: boolean): string {
+  if (!isZh) return status
+  switch (status) {
+    case 'created':
+      return '已创建'
+    case 'planned':
+      return '待运行'
+    case 'running':
+      return '运行中'
+    case 'paused':
+      return '已暂停'
+    case 'verifying':
+      return '待审校'
+    case 'completed':
+      return '已完成'
+    case 'failed':
+      return '失败'
+    case 'cancelled':
+      return '已取消'
+    default:
+      return status
+  }
+}
+
+export function formatBlockStatusLabel(status: string, isZh: boolean): string {
+  if (!isZh) return status.replace('_', ' ')
+  switch (status) {
+    case 'pending':
+      return '待译'
+    case 'translated':
+      return '已译'
+    case 'needs_review':
+      return '待审校'
+    case 'verified':
+      return '已通过'
+    case 'skipped':
+      return '已跳过'
+    default:
+      return status
+  }
+}
+
 export function statusBadgeTone(status: JobStatus): string {
   switch (status) {
     case 'completed':

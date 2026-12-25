@@ -83,6 +83,7 @@ import {
   describeEvent,
   formatCompactCount,
   formatEtaSeconds,
+  formatJobStatusLabel,
   statusBadgeTone,
   type LogLevel,
 } from './eventHelpers'
@@ -503,7 +504,7 @@ export function MissionControl() {
                       </div>
                     </div>
                     <Badge variant="outline" className={cn('shrink-0 text-[10px]', statusBadgeTone(job.status))}>
-                      {job.status}
+                      {formatJobStatusLabel(job.status, isZh)}
                     </Badge>
                   </button>
                 )
@@ -534,7 +535,7 @@ export function MissionControl() {
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="truncate text-lg font-semibold">{summary.job.title}</h2>
                       <Badge variant="outline" className={statusBadgeTone(summary.job.status)}>
-                        {summary.job.status}
+                        {formatJobStatusLabel(summary.job.status, isZh)}
                       </Badge>
                     </div>
                     <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -973,7 +974,7 @@ export function MissionControl() {
                     <div className="inline-flex flex-wrap items-center gap-1.5">
                       {providers.some((p) => (p.role ?? 'fast') !== 'vision') ? (
                         <Select value={cascadeTarget} onValueChange={setCascadeTarget}>
-                          <SelectTrigger className="h-8 w-44 text-xs">
+                          <SelectTrigger className="h-8 w-52 text-xs">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
@@ -1041,7 +1042,7 @@ export function MissionControl() {
 
               {/* Tabs: Deliverables / Book Memory / Gate Issues / Live Events */}
               <Tabs defaultValue="deliverables" className="w-full">
-                <TabsList>
+                <TabsList className="h-auto max-w-full flex-wrap justify-start">
                   <TabsTrigger value="deliverables">
                     {isZh ? '成品编译与预览' : 'Deliverables'} ({summary.artifacts.length})
                   </TabsTrigger>
@@ -1200,7 +1201,7 @@ export function MissionControl() {
                                   <Badge variant="secondary" className="font-mono text-[10px] uppercase">
                                     {art.format}
                                   </Badge>
-                                  <span>{formatLayoutLabel(art.layout_variant, isZh)}</span>
+                                  <span>{formatLayoutLabel(art.layout_variant, isZh, art.format)}</span>
                                   <span className="font-mono text-muted-foreground">
                                     {formatArtifactSize(art.size_bytes)}
                                   </span>

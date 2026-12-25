@@ -255,6 +255,13 @@ export function QualityGateView() {
     summary.open_critical_issues === 0 &&
     summary.open_major_issues === 0 &&
     summary.needs_review_blocks === 0
+  const isFullyTranslated =
+    summary.translatable_blocks === 0 ||
+    (summary.verified_blocks >= summary.translatable_blocks && !isTrialScope)
+  const readyToPublish = allPassed && isFullyTranslated
+  const quickEditIssues = quickEditBlockId
+    ? issues.filter((iss) => iss.block_id === quickEditBlockId)
+    : []
 
   const verifiedRatio =
     summary.translatable_blocks > 0
@@ -358,20 +365,26 @@ export function QualityGateView() {
       <Card className="p-5 shadow-card">
         <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-start gap-3">
-            {allPassed ? (
+            {readyToPublish ? (
               <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            ) : allPassed ? (
+              <ShieldCheck className="mt-0.5 size-6 shrink-0 text-sky-600 dark:text-sky-400" />
             ) : (
               <AlertTriangle className="mt-0.5 size-6 shrink-0 text-amber-600 dark:text-amber-400" />
             )}
             <div className="space-y-1">
               <h2 className="text-base font-semibold">
-                {allPassed
+                {readyToPublish
                   ? isZh
                     ? '6 项硬不变量门禁全部通过，可安全出版交付'
                     : 'All 6 Hard-Invariant Gates Passed — Ready to Publish'
-                  : isZh
-                    ? `发现 ${summary.open_critical_issues} 项严重 / ${summary.open_major_issues} 项重要问题，建议在审校工作台修复`
-                    : `${summary.open_critical_issues} critical / ${summary.open_major_issues} major findings open`}
+                  : allPassed
+                    ? isZh
+                      ? `已译块暂通过门禁（全书进度 ${summary.verified_blocks}/${summary.translatable_blocks}，尚未全部翻译）`
+                      : `Translated blocks pass gates (${summary.verified_blocks}/${summary.translatable_blocks} complete — translation still partial)`
+                    : isZh
+                      ? `发现 ${summary.open_critical_issues} 项严重 / ${summary.open_major_issues} 项重要问题，建议在审校工作台修复`
+                      : `${summary.open_critical_issues} critical / ${summary.open_major_issues} major findings open`}
               </h2>
               <p className="text-xs text-muted-foreground">
                 {isZh
@@ -385,12 +398,20 @@ export function QualityGateView() {
             variant="outline"
             className={cn(
               'shrink-0 px-3 py-1 text-xs font-semibold',
-              allPassed
+              readyToPublish
                 ? 'border-emerald-600/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
-                : 'border-amber-600/30 bg-amber-500/10 text-amber-700 dark:text-amber-400'
+                : allPassed
+                  ? 'border-sky-600/30 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                  : 'border-amber-600/30 bg-amber-500/10 text-amber-700 dark:text-amber-400'
             )}
           >
-            {allPassed ? t.quality.pillarStatusPass : t.quality.pillarStatusWarn}
+            {readyToPublish
+              ? t.quality.pillarStatusPass
+              : allPassed
+                ? isZh
+                  ? '部分完成'
+                  : 'Partial'
+                : t.quality.pillarStatusWarn}
           </Badge>
         </div>
       </Card>
@@ -400,7 +421,7 @@ export function QualityGateView() {
         <h2 className="text-sm font-semibold tracking-[-0.01em]">
           {isZh ? '确定性硬不变量质量门禁（6 项）' : 'Deterministic Hard-Invariant Gates (6)'}
         </h2>
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid items-start gap-3 md:grid-cols-2">
           {HARD_GATES.map((gate) => {
             const gateIssues = issuesByGate.get(gate.key) ?? []
             const hasCritical = gateIssues.some((i) => i.severity === 'critical')
@@ -657,7 +678,7 @@ export function QualityGateView() {
                     <Badge variant="secondary" className="font-mono text-[11px] uppercase">
                       {art.format}
                     </Badge>
-                    <span>{formatLayoutLabel(art.layout_variant, isZh)}</span>
+                    <span>{formatLayoutLabel(art.layout_variant, isZh, art.format)}</span>
                     <span className="font-mono text-xs text-muted-foreground">
                       {formatArtifactSize(art.size_bytes)}
                     </span>
@@ -717,6 +738,27 @@ export function QualityGateView() {
 
           {quickEditBlock ? (
             <div className="space-y-4">
+              {quickEditIssues.length > 0 ? (
+                <div className="space-y-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-950 dark:text-amber-200">
+                  <div className="flex items-center gap-1.5 font-semibold">
+                    <AlertTriangle className="size-3.5 shrink-0" />
+                    {isZh
+                      ? `待修复门禁告警（${quickEditIssues.length} 项）`
+                      : `Active Gate Finding(s) (${quickEditIssues.length})`}
+                  </div>
+                  <ul className="space-y-1 pl-5 list-disc">
+                    {quickEditIssues.map((iss) => (
+                      <li key={iss.id} className="leading-relaxed">
+                        <span className="font-mono text-[10px] font-semibold uppercase">
+                          [{iss.severity}]
+                        </span>{' '}
+                        {iss.message}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
               <div className="rounded-lg border border-border/80 bg-muted/30 p-3 text-xs">
                 <div className="mb-1 font-mono text-[11px] text-muted-foreground">
                   {isZh ? '原文' : 'Source'}
@@ -733,10 +775,15 @@ export function QualityGateView() {
               />
 
               <div className="space-y-1.5">
-                <div className="font-mono text-[11px] text-muted-foreground">
+                <label
+                  htmlFor="quick-edit-translation"
+                  className="block font-mono text-[11px] text-muted-foreground"
+                >
                   {isZh ? '译文' : 'Translation'}
-                </div>
+                </label>
                 <Textarea
+                  id="quick-edit-translation"
+                  autoFocus
                   value={quickEditDraft}
                   onChange={(e) => setQuickEditDraft(e.target.value)}
                   rows={8}

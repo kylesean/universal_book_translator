@@ -56,7 +56,9 @@ test.describe('PDF Review Workbench: Page Sync, Live Single-Page PDF Preview, An
     // Vision OCR providers must NEVER leak into the text refine model dropdown
     const refineSelect = page.getByLabel(/选择精修模型|Refine provider/)
     if ((await refineSelect.count()) > 0) {
-      await expect(refineSelect.locator('option', { hasText: 'xiaomi-ocr-0' })).toHaveCount(0)
+      await refineSelect.click()
+      await expect(page.getByRole('option', { name: /xiaomi-ocr-0/ })).toHaveCount(0)
+      await page.keyboard.press('Escape')
     }
 
     // Right PDF pane must display p.1 source PNG with valid loaded image dimensions

@@ -15,6 +15,8 @@ import {
 import {
   classifyEventLevel,
   describeEvent,
+  formatBlockStatusLabel,
+  formatJobStatusLabel,
   statusBadgeTone,
 } from '@/views/mission-control/eventHelpers'
 import {
@@ -258,6 +260,10 @@ describe('artifact, wizard, doctor, and API URL helpers', () => {
     expect(isFacsimileLayout('single')).toBe(false)
     expect(formatLayoutLabel('facsimile-bilingual', true)).toContain('BabelDOC')
     expect(formatLayoutLabel('single', false)).toContain('Typst')
+    expect(formatLayoutLabel('single', true, 'html')).toBe('单栏阅读')
+    expect(formatLayoutLabel('single', true, 'html')).not.toContain('Typst')
+    expect(formatJobStatusLabel('verifying', true)).toBe('待审校')
+    expect(formatBlockStatusLabel('needs_review', true)).toBe('待审校')
     expect(resolveDefaultExportLayout('pdf', { pdf_render_mode: 'facsimile' }, true)).toBe(
       'facsimile'
     )

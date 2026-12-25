@@ -95,10 +95,8 @@ export function useJobs() {
     queryFn: api.listJobs,
     refetchInterval: (q) => {
       const list = q.state.data ?? []
-      const hasActive = list.some((j) =>
-        ['created', 'planned', 'running', 'verifying'].includes(j.status)
-      )
-      return hasActive ? 4000 : 30000
+      const hasRunning = list.some((j) => j.status === 'running')
+      return hasRunning ? 4000 : 30000
     },
     refetchIntervalInBackground: false,
   })
@@ -153,9 +151,9 @@ export function useRecompileJob(jobId: string) {
           prev ? { ...prev, job: { ...prev.job, status: 'running' } } : prev
         )
       }
-      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.jobs })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.jobs, exact: true })
       void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
     },
   })
@@ -172,9 +170,9 @@ export function useExpandJobScope(jobId: string) {
           prev ? { ...prev, job: { ...prev.job, status: 'running' } } : prev
         )
       }
-      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.jobs })
-      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.jobs, exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId), exact: true })
       void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
     },
   })
@@ -185,10 +183,10 @@ export function useCascadePolishJob(jobId: string) {
   return useMutation({
     mutationFn: (payload: CascadePolishRequest = {}) => api.cascadePolishJob(jobId, payload),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId), exact: true })
       void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
     },
   })
@@ -270,11 +268,11 @@ export function useRefineBlock(jobId: string) {
       provider?: string
     }) => api.refineBlock(jobId, blockId, { apply, dry_run: dryRun, provider }),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId), exact: true })
       void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
-      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId), exact: true })
     },
   })
 }
@@ -379,9 +377,9 @@ export function useRunJob(jobId: string) {
       qc.setQueryData<JobSummary | undefined>(queryKeys.job(jobId), (prev) =>
         prev ? { ...prev, job: { ...prev.job, status: 'running' } } : prev
       )
-      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.jobs })
-      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.jobs, exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId), exact: true })
     },
   })
 }
@@ -427,12 +425,12 @@ export function useEditBlock(jobId: string) {
     mutationFn: ({ blockId, translatedText }: { blockId: string; translatedText: string }) =>
       api.editBlock(jobId, blockId, translatedText),
     onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
-      void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId), exact: true })
+      void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId), exact: true })
       void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
-      void qc.invalidateQueries({ queryKey: queryKeys.jobs })
+      void qc.invalidateQueries({ queryKey: queryKeys.jobs, exact: true })
     },
   })
 }

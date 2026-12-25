@@ -26,11 +26,21 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { SidebarTrigger } from '@/components/ui/sidebar'
+import { useSidebar } from '@/components/ui/sidebar-context'
+import {
   ResizableHandle,
   ResizablePanel,
   ResizablePanelGroup,
 } from '@/components/ui/resizable'
 import { Textarea } from '@/components/ui/textarea'
+import { formatBlockStatusLabel } from '@/views/mission-control/eventHelpers'
 import { useToast } from '@/components/ui/useToast'
 import { cn } from '@/lib/utils'
 import { PdfBlobFrame } from '@/components/content/PdfBlobFrame'
@@ -152,6 +162,18 @@ export function ReviewWorkbench() {
   const isZh = language === 'zh'
   const toast = useToast()
   const { jobId = '' } = useParams<{ jobId: string }>()
+  const { setOpen: setSidebarOpen } = useSidebar()
+  const didAutoCollapseRef = useRef(false)
+
+  // Auto-collapse navigation sidebar once on entry for compact desktop screens (<1280px)
+  // without interfering with subsequent manual SidebarTrigger toggles.
+  useEffect(() => {
+    if (didAutoCollapseRef.current) return
+    didAutoCollapseRef.current = true
+    if (typeof window !== 'undefined' && window.innerWidth < 1280) {
+      setSidebarOpen(false)
+    }
+  }, [setSidebarOpen])
 
   const blockFilter = useUiStore((s) => s.blockFilter)
   const setBlockFilter = useUiStore((s) => s.setBlockFilter)
@@ -350,8 +372,9 @@ export function ReviewWorkbench() {
     <div className="flex h-[calc(100vh-1rem)] min-h-[600px] flex-col">
       {/* Top Toolbar */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border/70 bg-card px-4 py-2.5">
-        <div className="flex items-center gap-3">
-          <Button variant="ghost" size="sm" asChild className="-ml-2 h-8 text-xs">
+        <div className="flex items-center gap-2">
+          <SidebarTrigger className="hidden size-7 md:inline-flex" aria-label={t.nav.toggleNavigation} />
+          <Button variant="ghost" size="sm" asChild className="h-8 px-2 text-xs">
             <Link to={`/jobs/${encodeURIComponent(jobId)}`}>
               <ArrowLeft />
               {t.nav.currentJob}
@@ -548,23 +571,35 @@ export function ReviewWorkbench() {
             <Button
               variant={showSourcePage ? 'secondary' : 'outline'}
               size="sm"
-              className="h-8 text-xs"
+              className={cn('h-8 text-xs', showSourcePage && 'border border-foreground/20')}
+              aria-pressed={showSourcePage}
+              title={
+                isZh
+                  ? '显示或收起右侧「原页 PNG / 本页译文 PDF」对照栏'
+                  : 'Toggle right-hand Source PNG / Live Page PDF pane'
+              }
               onClick={() => setShowSourcePage((v) => !v)}
             >
               <FileImage />
-              {isZh ? '原页对照' : 'PDF Page'}
+              {isZh ? '右侧对照栏' : 'PDF Pane'}
             </Button>
           ) : null}
 
           {viewMode === 'segments' ? (
             <Button
-              variant="outline"
+              variant={showRichPreview ? 'secondary' : 'outline'}
               size="sm"
-              className="h-8 text-xs"
+              className={cn('h-8 text-xs', showRichPreview && 'border border-foreground/20')}
+              aria-pressed={showRichPreview}
+              title={
+                isZh
+                  ? '显示或收起编辑器下方的单块公式与排版实时预览'
+                  : 'Toggle inline math & rich-text preview below the editor'
+              }
               onClick={() => setShowRichPreview((v) => !v)}
             >
               <Eye />
-              {showRichPreview ? (isZh ? '隐藏预览' : 'Hide Preview') : isZh ? '排版预览' : 'Preview'}
+              {isZh ? '块内预览' : 'Inline Preview'}
             </Button>
           ) : null}
 
@@ -653,7 +688,7 @@ export function ReviewWorkbench() {
                           </Badge>
                         ) : null}
                         <Badge variant="outline" className="text-[10px]">
-                          {blk.status}
+                          {formatBlockStatusLabel(blk.status, isZh)}
                         </Badge>
                       </div>
                     </div>
@@ -743,7 +778,7 @@ export function ReviewWorkbench() {
                                     : ''
                               )}
                             >
-                              {blk.status}
+                              {formatBlockStatusLabel(blk.status, isZh)}
                             </Badge>
                           </div>
                         </div>
@@ -812,22 +847,30 @@ export function ReviewWorkbench() {
                           </Button>
                         ) : null}
                         {providers.filter((p) => (p.role ?? 'fast') !== 'vision').length > 1 ? (
-                          <select
-                            aria-label={isZh ? '选择精修模型' : 'Refine provider'}
-                            className="h-8 max-w-[180px] rounded-md border border-input bg-background px-2 text-xs text-foreground"
-                            value={refineProvider}
-                            onChange={(e) => setRefineProvider(e.target.value)}
+                          <Select
+                            value={refineProvider || '__default__'}
+                            onValueChange={(v) => setRefineProvider(v === '__default__' ? '' : v)}
                           >
-                            <option value="">{isZh ? '默认模型' : 'Default model'}</option>
-                            {[
-                              ...providers.filter((p) => p.role === 'strong'),
-                              ...providers.filter((p) => (p.role ?? 'fast') === 'fast'),
-                            ].map((p) => (
-                              <option key={p.name} value={p.name}>
-                                {p.name} ({p.model}){p.role === 'strong' ? ' [Strong]' : ''}
-                              </option>
-                            ))}
-                          </select>
+                            <SelectTrigger
+                              aria-label={isZh ? '选择精修模型' : 'Refine provider'}
+                              className="h-8 w-44 text-xs"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="__default__">
+                                {isZh ? '默认模型' : 'Default model'}
+                              </SelectItem>
+                              {[
+                                ...providers.filter((p) => p.role === 'strong'),
+                                ...providers.filter((p) => (p.role ?? 'fast') === 'fast'),
+                              ].map((p) => (
+                                <SelectItem key={p.name} value={p.name}>
+                                  {p.name} ({p.model}){p.role === 'strong' ? ' [Strong]' : ''}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
                         ) : null}
                         <Button
                           variant="outline"

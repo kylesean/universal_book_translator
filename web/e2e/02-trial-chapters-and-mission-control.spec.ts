@@ -48,7 +48,7 @@ test.describe('Chapter-Scoped Trial, Mission Control, Book Memory, Stale Recompi
 
     // Wait for trial chapters (1 & 2) to finish translating via real SSE -> verifying
     await expect(page.getByText(/章节试译模式|Chapter Trial Scope/)).toBeVisible()
-    await expect(page.getByText('verifying').first()).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByText(/verifying|待审校/).first()).toBeVisible({ timeout: 20_000 })
     // Trial scope must NOT falsely label unscheduled chapters as "一键重译告警块"
     await expect(page.getByRole('button', { name: /一键重译告警块|Auto-repair/ })).toBeHidden()
 
@@ -86,7 +86,7 @@ test.describe('Chapter-Scoped Trial, Mission Control, Book Memory, Stale Recompi
 
     await page.reload()
     await expect(page.getByText(/章节试译模式|Chapter Trial Scope/)).toBeHidden({ timeout: 20_000 })
-    await expect(page.getByText('verifying').first()).toBeVisible({ timeout: 20_000 })
+    await expect(page.getByText(/verifying|待审校/).first()).toBeVisible({ timeout: 20_000 })
 
     guard.assertClean()
   })

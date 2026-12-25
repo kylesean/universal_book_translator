@@ -105,6 +105,7 @@ export function LanguageAssetsView() {
   const glossaryImportRef = useRef<HTMLInputElement>(null)
   const tmImportRef = useRef<HTMLInputElement>(null)
 
+  const [activeTab, setActiveTab] = useState('glossary')
   const [glossarySearch, setGlossarySearch] = useState('')
   const [tmSearch, setTmSearch] = useState('')
   const [debouncedTmSearch, setDebouncedTmSearch] = useState('')
@@ -201,13 +202,15 @@ export function LanguageAssetsView() {
               : 'Global glossary locks & Translation Memory (CSV / JSON / TMX import & export)'}
           </p>
         </div>
-        <Button size="sm" onClick={openAddDialog}>
-          <Plus />
-          {isZh ? '新增术语' : 'Add Term'}
-        </Button>
+        {activeTab === 'glossary' ? (
+          <Button size="sm" onClick={openAddDialog}>
+            <Plus />
+            {isZh ? '新增术语' : 'Add Term'}
+          </Button>
+        ) : null}
       </header>
 
-      <Tabs defaultValue="glossary" className="w-full">
+      <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
         <TabsList>
           <TabsTrigger value="glossary" className="gap-1.5">
             <BookA className="size-3.5" />
@@ -332,6 +335,7 @@ export function LanguageAssetsView() {
                             className="size-7 text-muted-foreground hover:text-foreground"
                             onClick={() => openEditDialog(item)}
                             title={isZh ? '编辑术语' : 'Edit term'}
+                            aria-label={isZh ? `编辑术语 ${item.source_term}` : `Edit term ${item.source_term}`}
                           >
                             <Pencil className="size-3.5" />
                           </Button>
@@ -346,6 +350,7 @@ export function LanguageAssetsView() {
                               })
                             }
                             title={isZh ? '删除术语' : 'Delete term'}
+                            aria-label={isZh ? `删除术语 ${item.source_term}` : `Delete term ${item.source_term}`}
                           >
                             <Trash2 className="size-3.5" />
                           </Button>
@@ -408,6 +413,7 @@ export function LanguageAssetsView() {
                 variant="outline"
                 size="sm"
                 className="h-8 text-xs"
+                disabled={tmEntries.length === 0}
                 onClick={() => triggerBrowserDownload(api.exportTmUrl(tmSearch), 'ubt_tm.json')}
               >
                 <Download />
@@ -478,6 +484,8 @@ export function LanguageAssetsView() {
                           size="icon"
                           className="size-7 text-muted-foreground hover:text-destructive"
                           onClick={() => setConfirmDeleteTmId(entry.id)}
+                          title={isZh ? '删除此条翻译记忆' : 'Delete TM entry'}
+                          aria-label={isZh ? '删除此条翻译记忆' : 'Delete TM entry'}
                         >
                           <Trash2 className="size-3.5" />
                         </Button>
