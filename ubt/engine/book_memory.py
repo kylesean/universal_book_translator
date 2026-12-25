@@ -20,6 +20,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from ubt.core.text_decode import sanitize_xml_text
+from ubt.engine.terms import mine_recurring_terms
 from ubt.ir import Block, Document, HeadingPayload, ParagraphPayload
 from ubt.store.models import (
     BookMemoryRecord,
@@ -32,57 +33,6 @@ from ubt.store.models import (
 
 logger = logging.getLogger(__name__)
 
-_ENTITY_STOPWORDS = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "with",
-        "this",
-        "that",
-        "from",
-        "into",
-        "table",
-        "figure",
-        "section",
-        "chapter",
-        "appendix",
-        "introduction",
-        "conclusion",
-        "abstract",
-        "references",
-        "however",
-        "therefore",
-        "although",
-        "because",
-        "where",
-        "which",
-        "while",
-        "when",
-        "what",
-        "these",
-        "those",
-        "their",
-        "there",
-        "in",
-        "on",
-        "at",
-        "to",
-        "of",
-        "by",
-        "as",
-        "an",
-        "we",
-        "it",
-        "is",
-        "are",
-    }
-)
-_ACRONYM_RE = re.compile(r"\b[A-Z][A-Z0-9-]{1,10}\b")
-_CAMEL_TERM_RE = re.compile(r"\b[A-Z][a-z]+[A-Z][A-Za-z0-9]*\b")
-_TITLE_PHRASE_RE = re.compile(
-    r"\b(?:[A-Z][a-z]+(?:-[A-Za-z]+)?)(?:\s+[A-Z][a-z]+(?:-[A-Za-z]+)?){1,3}\b"
-)
 _VALID_CATEGORIES: frozenset[str] = frozenset(
     {"term", "person", "place", "org", "concept", "symbol"}
 )
@@ -192,28 +142,12 @@ def _mine_terms_from_blocks(
     min_occurrences: int = 2,
     limit: int = 40,
 ) -> list[tuple[str, int]]:
-    counts: dict[str, int] = {}
-    canonical: dict[str, str] = {}
-    for blk in blocks:
-        text = blk.source_text
-        if not text:
-            continue
-        found: list[str] = []
-        found.extend(_TITLE_PHRASE_RE.findall(text))
-        found.extend(_CAMEL_TERM_RE.findall(text))
-        found.extend(_ACRONYM_RE.findall(text))
-        for raw in found:
-            term = raw.strip(" -")
-            key = term.lower()
-            if len(term) < 2 or key in _ENTITY_STOPWORDS or term.isdigit():
-                continue
-            counts[key] = counts.get(key, 0) + 1
-            canonical.setdefault(key, term)
-    ranked = sorted(
-        ((canonical[k], cnt) for k, cnt in counts.items() if cnt >= min_occurrences),
-        key=lambda pair: (-pair[1], -len(pair[0]), pair[0].lower()),
-    )
-    return ranked[:limit]
+    return [
+        (term, cnt)
+        for term, cnt, _bid in mine_recurring_terms(
+            blocks, min_occurrences=min_occurrences, limit=limit
+        )
+    ]
 
 
 def _group_blocks_by_section(doc: Document) -> dict[str, list[Block]]:

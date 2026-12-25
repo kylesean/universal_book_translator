@@ -19,7 +19,7 @@ from ubt.core.text_decode import decode_markup
 from ubt.core.xml_safety import assert_no_doctype, strip_doctype_declarations
 from ubt.engine import Settings, TranslationEngine
 from ubt.formats import DocxCodec, EpubCodec, ExportOptions, export_document, parse_document
-from ubt.formats.pdf.vlm_driver import parse_vlm_markdown_blocks
+from ubt.formats.pdf.vlm_driver import parse_vlm_structured_lines
 from ubt.gates.invariants import (
     check_artifact_integrity,
     check_completeness_and_language,
@@ -200,8 +200,8 @@ def test_b11_api_job_id_validation_upload_limit_and_delete_cleanup(tmp_path: Pat
 
 
 def test_b12_b14_b15_typst_fence_probe_blob_svg_two_col_pdf_and_pages_dos(tmp_path: Path) -> None:
-    # B12: Dynamic fence & block-comment probe rejection
-    assert TypstMathProbe().check("x /* comment */ + y") is False
+    # B12: Dynamic fence & empty MiTeX probe rejection
+    assert TypstMathProbe().check_mitex("") is False
     blobs = BlobStore(tmp_path / "blobs")
     with pytest.raises(ValueError, match="Unsafe SVG"):
         blobs.put_bytes(b"<svg><script>alert(1)</script></svg>", ext="svg")
@@ -241,7 +241,7 @@ def test_b12_b14_b15_typst_fence_probe_blob_svg_two_col_pdf_and_pages_dos(tmp_pa
 
     # B14: Malformed VLM JSON raises ValueError instead of passing raw JSON as prose
     with pytest.raises(ValueError, match="malformed JSON"):
-        parse_vlm_markdown_blocks("{broken json")
+        parse_vlm_structured_lines("{broken json")
 
     # B14: Two-column PDF reading order (left col top->bottom before right col)
     pdf_path = tmp_path / "two_col.pdf"

@@ -1,7 +1,7 @@
-"""UBT v3 modular SQLite JobStore facade (single-writer WAL + async actor).
+"""Modular SQLite JobStore facade (single-writer WAL + async actor).
 
 Bounded-context repositories live in dedicated sibling modules:
-- :mod:`ubt.store.schema` — DDL, schema evolution, row mappers & hash helpers
+- :mod:`ubt.store.schema` — DDL, row mappers & hash helpers
 - :mod:`ubt.store.tm_repo` — Glossary, Translation Memory & sqlite-vec hybrid search
 - :mod:`ubt.store.memory_qe_repo` — Providers, Book Memory, QE Scores, Events & Artifacts
 """
@@ -44,7 +44,6 @@ from ubt.store.schema import (
     _row_to_work_unit,
     _text_hash,
     _utc_now,
-    ensure_schema_columns,
 )
 from ubt.store.tm_repo import TmRepositoryMixin
 
@@ -55,7 +54,7 @@ _DOC_CACHE_MAX = 32
 
 
 class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
-    """Single-writer serialized SQLite v2 JobStore with both sync and async APIs.
+    """Single-writer serialized SQLite JobStore with both sync and async APIs.
 
     Every mutating operation runs through a single dedicated writer thread (actor
     pattern), eliminating cross-thread SQLite lock contention while keeping
@@ -64,7 +63,6 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
 
     def __init__(self, db_path: Path) -> None:
         self._db_path = Path(db_path)
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._writer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="ubt-store")
         self._doc_cache: OrderedDict[str, tuple[Document, dict[str, Block]]] = OrderedDict()
@@ -85,7 +83,6 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
         self._conn.row_factory = sqlite3.Row
         with self._lock:
             self._conn.executescript(_DDL)
-            ensure_schema_columns(self._conn)
             self._conn.execute(
                 "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('version', ?)",
                 (str(SCHEMA_VERSION),),
@@ -181,65 +178,59 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
         geom_json = (
             document.page_geometry.model_dump_json() if document.page_geometry is not None else None
         )
-        with self._lock:
-            self._conn.execute("BEGIN")
-            try:
+        with self._lock, self._tx(immediate=False):
+            self._conn.execute(
+                """
+                INSERT INTO jobs(
+                    job_id, status, title, source_path, source_sha256, source_format,
+                    source_lang, target_lang, profile, config_json, created_at, updated_at
+                ) VALUES (?, 'created', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    job_id,
+                    document.title,
+                    str(source_path),
+                    document.source_sha256,
+                    document.source_format,
+                    document.source_lang,
+                    target_lang,
+                    profile,
+                    cfg_json,
+                    now,
+                    now,
+                ),
+            )
+            self._conn.execute(
+                "INSERT INTO documents(job_id, ast_json, page_geometry_json, block_count) VALUES (?, ?, ?, ?)",
+                (job_id, document.model_dump_json(), geom_json, len(document.blocks)),
+            )
+            for blk in document.blocks:
+                status: BlockState = (
+                    "pending" if (blk.translatable and blk.source_text.strip()) else "skipped"
+                )
                 self._conn.execute(
                     """
-                    INSERT INTO jobs(
-                        job_id, status, title, source_path, source_sha256, source_format,
-                        source_lang, target_lang, profile, config_json, created_at, updated_at
-                    ) VALUES (?, 'created', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO blocks(
+                        job_id, block_id, seq, section_id, block_type, translatable,
+                        source_text, translated_text, status, revision, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?)
                     """,
                     (
                         job_id,
-                        document.title,
-                        str(source_path),
-                        document.source_sha256,
-                        document.source_format,
-                        document.source_lang,
-                        target_lang,
-                        profile,
-                        cfg_json,
-                        now,
+                        blk.block_id,
+                        blk.order,
+                        blk.section_id,
+                        blk.kind,
+                        1 if blk.translatable else 0,
+                        blk.source_text,
+                        status,
                         now,
                     ),
                 )
-                self._conn.execute(
-                    "INSERT INTO documents(job_id, ast_json, page_geometry_json, block_count) VALUES (?, ?, ?, ?)",
-                    (job_id, document.model_dump_json(), geom_json, len(document.blocks)),
-                )
-                for blk in document.blocks:
-                    status: BlockState = (
-                        "pending" if (blk.translatable and blk.source_text.strip()) else "skipped"
-                    )
-                    self._conn.execute(
-                        """
-                        INSERT INTO blocks(
-                            job_id, block_id, seq, section_id, block_type, translatable,
-                            source_text, translated_text, status, revision, updated_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, 0, ?)
-                        """,
-                        (
-                            job_id,
-                            blk.block_id,
-                            blk.order,
-                            blk.section_id,
-                            blk.kind,
-                            1 if blk.translatable else 0,
-                            blk.source_text,
-                            status,
-                            now,
-                        ),
-                    )
-                self._append_event_unlocked(
-                    job_id, "job_created", {"title": document.title, "blocks": len(document.blocks)}
-                )
-                self._conn.execute("COMMIT")
-                self._cache_document_unlocked(job_id, document)
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
+            self._append_event_unlocked(
+                job_id, "job_created", {"title": document.title, "blocks": len(document.blocks)}
+            )
+            self._cache_document_unlocked(job_id, document)
         self._notify_event_listeners(job_id)
         job = self.get_job(job_id)
         assert job is not None
@@ -259,20 +250,12 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
 
     def set_job_status(self, job_id: str, status: JobStatus, *, detail: str = "") -> None:
         now = _utc_now()
-        with self._lock:
-            self._conn.execute("BEGIN")
-            try:
-                self._conn.execute(
-                    "UPDATE jobs SET status = ?, updated_at = ? WHERE job_id = ?",
-                    (status, now, job_id),
-                )
-                self._append_event_unlocked(
-                    job_id, "job_status", {"status": status, "detail": detail}
-                )
-                self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
+        with self._lock, self._tx(immediate=False):
+            self._conn.execute(
+                "UPDATE jobs SET status = ?, updated_at = ? WHERE job_id = ?",
+                (status, now, job_id),
+            )
+            self._append_event_unlocked(job_id, "job_status", {"status": status, "detail": detail})
         self._notify_event_listeners(job_id)
 
     def delete_job(self, job_id: str) -> bool:
@@ -366,41 +349,6 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
                 (job_id,),
             ).fetchall()
         return {str(r["block_id"]): str(r["translated_text"]) for r in rows}
-
-    def update_block_translation(
-        self,
-        job_id: str,
-        block_id: str,
-        translated_text: str,
-        *,
-        status: BlockState = "translated",
-    ) -> BlockRecord:
-        now = _utc_now()
-        with self._lock:
-            self._conn.execute("BEGIN")
-            try:
-                cur = self._conn.execute(
-                    """
-                    UPDATE blocks
-                    SET translated_text = ?, status = ?, revision = revision + 1, updated_at = ?
-                    WHERE job_id = ? AND block_id = ?
-                    """,
-                    (translated_text, status, now, job_id, block_id),
-                )
-                if cur.rowcount == 0:
-                    raise KeyError(f"Block {block_id!r} not found in job {job_id!r}")
-                self._conn.execute("UPDATE jobs SET updated_at = ? WHERE job_id = ?", (now, job_id))
-                self._append_event_unlocked(
-                    job_id, "block_updated", {"block_id": block_id, "status": status}
-                )
-                self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
-        self._notify_event_listeners(job_id)
-        blk = self.get_block(job_id, block_id)
-        assert blk is not None
-        return blk
 
     def edit_block_atomic(
         self,
@@ -515,18 +463,6 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
             )
         self._notify_event_listeners(job_id)
         return updated_blk
-
-    def reverify_block_atomic(
-        self,
-        job_id: str,
-        block_id: str,
-        *,
-        status: BlockState,
-        revision: int,
-        gate_results: Sequence[GateResultRecord],
-    ) -> None:
-        """Update a block's status and gate findings without bumping ``revision``."""
-        self.reverify_blocks_batch(job_id, [(block_id, status, revision, gate_results)])
 
     def reverify_blocks_batch(
         self,
@@ -682,40 +618,34 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
     # --- Work Units (Unified Lease Protocol) -------------------------------
 
     def save_work_units(self, job_id: str, units: Sequence[WorkUnitRecord]) -> None:
-        with self._lock:
-            self._conn.execute("BEGIN")
-            try:
-                self._conn.execute("DELETE FROM work_units WHERE job_id = ?", (job_id,))
-                for wu in units:
-                    self._conn.execute(
-                        """
-                        INSERT INTO work_units(
-                            work_unit_id, job_id, seq, section_id, block_ids_json,
-                            status, worker_id, claim_token_hash, lease_expires_at, attempt
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            wu.work_unit_id,
-                            job_id,
-                            wu.seq,
-                            wu.section_id,
-                            json.dumps(list(wu.block_ids)),
-                            wu.status,
-                            wu.worker_id,
-                            wu.claim_token_hash,
-                            wu.lease_expires_at,
-                            wu.attempt,
-                        ),
-                    )
+        with self._lock, self._tx(immediate=False):
+            self._conn.execute("DELETE FROM work_units WHERE job_id = ?", (job_id,))
+            for wu in units:
                 self._conn.execute(
-                    "UPDATE jobs SET status = 'planned', updated_at = ? WHERE job_id = ? AND status = 'created'",
-                    (_utc_now(), job_id),
+                    """
+                    INSERT INTO work_units(
+                        work_unit_id, job_id, seq, section_id, block_ids_json,
+                        status, worker_id, claim_token_hash, lease_expires_at, attempt
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        wu.work_unit_id,
+                        job_id,
+                        wu.seq,
+                        wu.section_id,
+                        json.dumps(list(wu.block_ids)),
+                        wu.status,
+                        wu.worker_id,
+                        wu.claim_token_hash,
+                        wu.lease_expires_at,
+                        wu.attempt,
+                    ),
                 )
-                self._append_event_unlocked(job_id, "work_planned", {"work_units": len(units)})
-                self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
+            self._conn.execute(
+                "UPDATE jobs SET status = 'planned', updated_at = ? WHERE job_id = ? AND status = 'created'",
+                (_utc_now(), job_id),
+            )
+            self._append_event_unlocked(job_id, "work_planned", {"work_units": len(units)})
         self._notify_event_listeners(job_id)
 
     def list_work_units(self, job_id: str) -> list[WorkUnitRecord]:
@@ -787,7 +717,7 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
                     claimed.append((_row_to_work_unit(updated), token))
                 if claimed:
                     self._conn.execute(
-                        "UPDATE jobs SET status = 'running', updated_at = ? WHERE job_id = ? AND status IN ('created', 'planned', 'paused')",
+                        "UPDATE jobs SET status = 'running', updated_at = ? WHERE job_id = ? AND status IN ('created', 'planned')",
                         (now, job_id),
                     )
                     self._append_event_unlocked(
@@ -799,12 +729,37 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
                         },
                     )
                 self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
+            except BaseException:
+                if self._conn.in_transaction:
+                    self._conn.execute("ROLLBACK")
                 raise
         if claimed:
             self._notify_event_listeners(job_id)
         return claimed
+
+    def _verify_work_unit_lease_unlocked(
+        self,
+        job_id: str,
+        work_unit_id: str,
+        claim_token: str,
+        now: str,
+    ) -> sqlite3.Row:
+        tok_hash = _hash_token(claim_token)
+        row: sqlite3.Row | None = self._conn.execute(
+            "SELECT * FROM work_units WHERE job_id = ? AND work_unit_id = ?",
+            (job_id, work_unit_id),
+        ).fetchone()
+        if row is None:
+            raise KeyError(f"WorkUnit {work_unit_id!r} not found in job {job_id!r}")
+        expected_hash = row["claim_token_hash"]
+        if row["status"] != "claimed" or not expected_hash:
+            raise PermissionError(f"WorkUnit {work_unit_id!r} is not actively claimed")
+        if not secrets.compare_digest(str(expected_hash), tok_hash):
+            raise PermissionError(f"Invalid claim token for work unit {work_unit_id!r}")
+        expires = row["lease_expires_at"]
+        if expires is not None and str(expires) < now:
+            raise PermissionError(f"Lease expired for work unit {work_unit_id!r}")
+        return row
 
     def verify_work_unit_lease(
         self,
@@ -813,72 +768,11 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
         claim_token: str,
     ) -> WorkUnitRecord:
         """Verify that ``work_unit_id`` is actively claimed by ``claim_token`` and unexpired."""
-        tok_hash = _hash_token(claim_token)
-        now = _utc_now()
         with self._lock:
-            row = self._conn.execute(
-                "SELECT * FROM work_units WHERE job_id = ? AND work_unit_id = ?",
-                (job_id, work_unit_id),
-            ).fetchone()
-            if row is None:
-                raise KeyError(f"WorkUnit {work_unit_id!r} not found in job {job_id!r}")
-            expected_hash = row["claim_token_hash"]
-            if row["status"] != "claimed" or not expected_hash:
-                raise PermissionError(f"WorkUnit {work_unit_id!r} is not actively claimed")
-            if not secrets.compare_digest(str(expected_hash), tok_hash):
-                raise PermissionError(f"Invalid claim token for work unit {work_unit_id!r}")
-            expires = row["lease_expires_at"]
-            if expires is not None and str(expires) < now:
-                raise PermissionError(f"Lease expired for work unit {work_unit_id!r}")
+            row = self._verify_work_unit_lease_unlocked(
+                job_id, work_unit_id, claim_token, _utc_now()
+            )
             return _row_to_work_unit(row)
-
-    def complete_work_unit(
-        self,
-        job_id: str,
-        work_unit_id: str,
-        claim_token: str,
-        *,
-        status: WorkUnitState = "verified",
-    ) -> WorkUnitRecord:
-        tok_hash = _hash_token(claim_token)
-        now = _utc_now()
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                row = self._conn.execute(
-                    "SELECT * FROM work_units WHERE job_id = ? AND work_unit_id = ?",
-                    (job_id, work_unit_id),
-                ).fetchone()
-                if row is None:
-                    raise KeyError(f"WorkUnit {work_unit_id!r} not found in job {job_id!r}")
-                expected_hash = row["claim_token_hash"]
-                if row["status"] != "claimed" or not expected_hash:
-                    raise PermissionError(f"WorkUnit {work_unit_id!r} is not actively claimed")
-                if not secrets.compare_digest(str(expected_hash), tok_hash):
-                    raise PermissionError(f"Invalid claim token for work unit {work_unit_id!r}")
-                expires = row["lease_expires_at"]
-                if expires is not None and str(expires) < now:
-                    raise PermissionError(f"Lease expired for work unit {work_unit_id!r}")
-                self._conn.execute(
-                    "UPDATE work_units SET status = ? WHERE work_unit_id = ?",
-                    (status, work_unit_id),
-                )
-                self._append_event_unlocked(
-                    job_id,
-                    "work_completed",
-                    {"work_unit_id": work_unit_id, "status": status},
-                )
-                self._conn.execute("COMMIT")
-                final = self._conn.execute(
-                    "SELECT * FROM work_units WHERE work_unit_id = ?", (work_unit_id,)
-                ).fetchone()
-                assert final is not None
-                result = _row_to_work_unit(final)
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
-        self._notify_event_listeners(job_id)
-        return result
 
     def release_work_unit_lease(
         self,
@@ -942,120 +836,100 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
         content_hashes: Mapping[str, str] | None = None,
     ) -> WorkUnitRecord:
         """Validate lease and commit blocks, gates, TM, and work-unit status in ONE transaction."""
-        tok_hash = _hash_token(claim_token)
         now = _utc_now()
         hashes = content_hashes or {}
-        with self._lock:
-            self._conn.execute("BEGIN IMMEDIATE")
-            try:
-                row = self._conn.execute(
-                    "SELECT * FROM work_units WHERE job_id = ? AND work_unit_id = ?",
-                    (job_id, work_unit_id),
-                ).fetchone()
-                if row is None:
-                    raise KeyError(f"WorkUnit {work_unit_id!r} not found in job {job_id!r}")
-                expected_hash = row["claim_token_hash"]
-                if row["status"] != "claimed" or not expected_hash:
-                    raise PermissionError(f"WorkUnit {work_unit_id!r} is not actively claimed")
-                if not secrets.compare_digest(str(expected_hash), tok_hash):
-                    raise PermissionError(f"Invalid claim token for work unit {work_unit_id!r}")
-                expires = row["lease_expires_at"]
-                if expires is not None and str(expires) < now:
-                    raise PermissionError(f"Lease expired for work unit {work_unit_id!r}")
+        with self._lock, self._tx():
+            self._verify_work_unit_lease_unlocked(job_id, work_unit_id, claim_token, now)
 
-                revisions: dict[str, int] = {}
-                for bid, translated_text, blk_status in block_updates:
-                    cur = self._conn.execute(
+            revisions: dict[str, int] = {}
+            for bid, translated_text, blk_status in block_updates:
+                cur = self._conn.execute(
+                    """
+                    UPDATE blocks
+                    SET translated_text = ?, status = ?, revision = revision + 1,
+                        content_hash = ?, updated_at = ?
+                    WHERE job_id = ? AND block_id = ?
+                    """,
+                    (
+                        translated_text,
+                        blk_status,
+                        hashes.get(bid, ""),
+                        now,
+                        job_id,
+                        bid,
+                    ),
+                )
+                if cur.rowcount == 0:
+                    raise KeyError(f"Block {bid!r} not found in job {job_id!r}")
+                rev_row = self._conn.execute(
+                    "SELECT revision FROM blocks WHERE job_id = ? AND block_id = ?",
+                    (job_id, bid),
+                ).fetchone()
+                revisions[bid] = int(rev_row["revision"]) if rev_row is not None else 0
+
+            for bid, findings in gate_updates.items():
+                self._conn.execute(
+                    "DELETE FROM gate_results WHERE job_id = ? AND block_id = ?",
+                    (job_id, bid),
+                )
+                rev = revisions.get(bid, 0)
+                for res in findings:
+                    self._conn.execute(
                         """
-                        UPDATE blocks
-                        SET translated_text = ?, status = ?, revision = revision + 1,
-                            content_hash = ?, updated_at = ?
-                        WHERE job_id = ? AND block_id = ?
+                        INSERT INTO gate_results(
+                            job_id, block_id, revision, gate, severity, passed, message, evidence_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                         """,
                         (
-                            translated_text,
-                            blk_status,
-                            hashes.get(bid, ""),
-                            now,
                             job_id,
-                            bid,
+                            res.block_id,
+                            rev,
+                            res.gate,
+                            res.severity,
+                            1 if res.passed else 0,
+                            res.message,
+                            json.dumps(res.evidence, ensure_ascii=False),
                         ),
                     )
-                    if cur.rowcount == 0:
-                        raise KeyError(f"Block {bid!r} not found in job {job_id!r}")
-                    rev_row = self._conn.execute(
-                        "SELECT revision FROM blocks WHERE job_id = ? AND block_id = ?",
-                        (job_id, bid),
-                    ).fetchone()
-                    revisions[bid] = int(rev_row["revision"]) if rev_row is not None else 0
 
-                for bid, findings in gate_updates.items():
-                    self._conn.execute(
-                        "DELETE FROM gate_results WHERE job_id = ? AND block_id = ?",
-                        (job_id, bid),
-                    )
-                    rev = revisions.get(bid, 0)
-                    for res in findings:
-                        self._conn.execute(
-                            """
-                            INSERT INTO gate_results(
-                                job_id, block_id, revision, gate, severity, passed, message, evidence_json
-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                            """,
-                            (
-                                job_id,
-                                res.block_id,
-                                rev,
-                                res.gate,
-                                res.severity,
-                                1 if res.passed else 0,
-                                res.message,
-                                json.dumps(res.evidence, ensure_ascii=False),
-                            ),
-                        )
-
-                for src_lang, trg_lang, src_text, trg_text in tm_updates:
-                    sh = _text_hash(src_text)
-                    self._conn.execute(
-                        """
-                        INSERT INTO tm_entries(source_lang, target_lang, source_hash, source_text, target_text, updated_at)
-                        VALUES (?, ?, ?, ?, ?, ?)
-                        ON CONFLICT(source_lang, target_lang, source_hash) DO UPDATE SET
-                            target_text = excluded.target_text,
-                            updated_at = excluded.updated_at
-                        """,
-                        (src_lang, trg_lang, sh, src_text.strip(), trg_text.strip(), now),
-                    )
-                    tm_row = self._conn.execute(
-                        "SELECT id FROM tm_entries WHERE source_lang = ? AND target_lang = ? AND source_hash = ?",
-                        (src_lang, trg_lang, sh),
-                    ).fetchone()
-                    if tm_row is not None:
-                        self._upsert_tm_vec_unlocked(int(tm_row["id"]), src_text)
-
+            for src_lang, trg_lang, src_text, trg_text in tm_updates:
+                sh = _text_hash(src_text)
                 self._conn.execute(
-                    "UPDATE work_units SET status = ? WHERE work_unit_id = ?",
-                    (work_unit_status, work_unit_id),
+                    """
+                    INSERT INTO tm_entries(source_lang, target_lang, source_hash, source_text, target_text, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(source_lang, target_lang, source_hash) DO UPDATE SET
+                        target_text = excluded.target_text,
+                        updated_at = excluded.updated_at
+                    """,
+                    (src_lang, trg_lang, sh, src_text.strip(), trg_text.strip(), now),
                 )
-                self._conn.execute("UPDATE jobs SET updated_at = ? WHERE job_id = ?", (now, job_id))
-                self._append_event_unlocked(
-                    job_id,
-                    "work_completed",
-                    {
-                        "work_unit_id": work_unit_id,
-                        "status": work_unit_status,
-                        "blocks": len(block_updates),
-                    },
-                )
-                self._conn.execute("COMMIT")
-                final = self._conn.execute(
-                    "SELECT * FROM work_units WHERE work_unit_id = ?", (work_unit_id,)
+                tm_row = self._conn.execute(
+                    "SELECT id FROM tm_entries WHERE source_lang = ? AND target_lang = ? AND source_hash = ?",
+                    (src_lang, trg_lang, sh),
                 ).fetchone()
-                assert final is not None
-                result = _row_to_work_unit(final)
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
+                if tm_row is not None:
+                    self._upsert_tm_vec_unlocked(int(tm_row["id"]), src_text)
+
+            self._conn.execute(
+                "UPDATE work_units SET status = ? WHERE work_unit_id = ?",
+                (work_unit_status, work_unit_id),
+            )
+            self._conn.execute("UPDATE jobs SET updated_at = ? WHERE job_id = ?", (now, job_id))
+            self._append_event_unlocked(
+                job_id,
+                "work_completed",
+                {
+                    "work_unit_id": work_unit_id,
+                    "status": work_unit_status,
+                    "blocks": len(block_updates),
+                },
+            )
+            final = self._conn.execute(
+                "SELECT * FROM work_units WHERE work_unit_id = ?", (work_unit_id,)
+            ).fetchone()
+            assert final is not None
+            result = _row_to_work_unit(final)
         self._notify_event_listeners(job_id)
         return result
 
@@ -1067,41 +941,35 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
         block_id: str | None,
         results: Sequence[GateResultRecord],
     ) -> None:
-        with self._lock:
-            self._conn.execute("BEGIN")
-            try:
-                if block_id is None:
-                    self._conn.execute(
-                        "DELETE FROM gate_results WHERE job_id = ? AND block_id IS NULL",
-                        (job_id,),
-                    )
-                else:
-                    self._conn.execute(
-                        "DELETE FROM gate_results WHERE job_id = ? AND block_id = ?",
-                        (job_id, block_id),
-                    )
-                for res in results:
-                    self._conn.execute(
-                        """
-                        INSERT INTO gate_results(
-                            job_id, block_id, revision, gate, severity, passed, message, evidence_json
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        (
-                            job_id,
-                            res.block_id,
-                            res.revision,
-                            res.gate,
-                            res.severity,
-                            1 if res.passed else 0,
-                            res.message,
-                            json.dumps(res.evidence, ensure_ascii=False),
-                        ),
-                    )
-                self._conn.execute("COMMIT")
-            except Exception:
-                self._conn.execute("ROLLBACK")
-                raise
+        with self._lock, self._tx(immediate=False):
+            if block_id is None:
+                self._conn.execute(
+                    "DELETE FROM gate_results WHERE job_id = ? AND block_id IS NULL",
+                    (job_id,),
+                )
+            else:
+                self._conn.execute(
+                    "DELETE FROM gate_results WHERE job_id = ? AND block_id = ?",
+                    (job_id, block_id),
+                )
+            for res in results:
+                self._conn.execute(
+                    """
+                    INSERT INTO gate_results(
+                        job_id, block_id, revision, gate, severity, passed, message, evidence_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        job_id,
+                        res.block_id,
+                        res.revision,
+                        res.gate,
+                        res.severity,
+                        1 if res.passed else 0,
+                        res.message,
+                        json.dumps(res.evidence, ensure_ascii=False),
+                    ),
+                )
 
     def list_gate_results(
         self,

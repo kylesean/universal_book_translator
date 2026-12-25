@@ -27,12 +27,10 @@ from pathlib import Path
 
 from defusedxml import ElementTree as ET
 
+from ubt.core.patterns import CURRENCY_DOLLAR_RE, DISPLAY_MATH_RE, INLINE_MATH_RE
 from ubt.core.zip_safety import ZipReadBudget, read_member
-from ubt.formats.protocol import parse_gfm_table
 from ubt.gates.models import GateFinding
-from ubt.ir import Block, TablePayload
-from ubt.render.typst.math_transpiler import typstify_math
-from ubt.render.typst.mitex import mitex_available
+from ubt.ir import Block, TablePayload, parse_gfm_table
 from ubt.store.models import GlossaryTerm
 
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -46,11 +44,9 @@ _FOOTNOTE_REF_RE = re.compile(r"\[\^[^\]]+\]")
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _LEAKED_LATEX_RE = re.compile(r"\\(?:textbf|textit|emph|section|subsection|begin\{|end\{)")
 _DISPLAY_MARKER_RE = re.compile(r"(?<!\\)\$\$")
-_DISPLAY_MATH_RE = re.compile(r"\$\$([\s\S]*?)\$\$")
-_INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$")
-_CURRENCY_DOLLAR_RE = re.compile(
-    r"(?<!\\)\$\s*(?:-|\()?\d[\d,]*(?:\.\d+)?\)?(?:\s*(?:million|billion|trillion|thousand|[KkMmBbTt]\b|%|\+))?(?![A-Za-z_\\^=+\-*/])"
-)
+_DISPLAY_MATH_RE = DISPLAY_MATH_RE
+_INLINE_MATH_RE = INLINE_MATH_RE
+_CURRENCY_DOLLAR_RE = CURRENCY_DOLLAR_RE
 _UNESCAPED_DOLLAR_RE = re.compile(r"(?<!\\)\$")
 _REPETITION_RE = re.compile(r"(.{12,}?)\1{3,}")
 _NUMERIC_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9_])\d+(?:[.,]\d+)?(?:\s?[%KkMmBb])?(?![A-Za-z0-9_])")
@@ -93,7 +89,7 @@ def _balanced_braces(expr: str) -> bool:
 
 def _has_target_script(text: str, target_lang: str) -> bool:
     lang = target_lang.strip().lower().split("-")[0].split("_")[0]
-    if lang in {"zh", "zh_cn", "zh_tw"}:
+    if lang == "zh":
         return bool(_CJK_RE.search(text))
     if lang == "ja":
         return bool(_KANA_RE.search(text) or _CJK_RE.search(text))
@@ -237,16 +233,11 @@ def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
         )
 
     # 2. Validate every display math body (`$$...$$`)
-    has_mitex = mitex_available()
     for m in _DISPLAY_MATH_RE.finditer(without_code):
         expr = m.group(1).strip()
         if not expr:
             continue
-        if (
-            not _balanced_braces(expr)
-            or not _balanced_environments(expr)
-            or (not has_mitex and not typstify_math(expr))
-        ):
+        if not _balanced_braces(expr) or not _balanced_environments(expr):
             findings.append(
                 GateFinding(
                     gate="math_compile",
@@ -289,16 +280,12 @@ def check_math_compile(block: Block, translated_text: str) -> list[GateFinding]:
             )
         )
 
-    # 5. Check inline math bodies have balanced braces/envs (and transpile when MiTeX is absent)
+    # 5. Check inline math bodies have balanced braces/envs
     for m in _INLINE_MATH_RE.finditer(without_currency_first):
         expr = m.group(1).strip()
         if not expr:
             continue
-        if (
-            not _balanced_braces(expr)
-            or not _balanced_environments(expr)
-            or (not has_mitex and not typstify_math(expr))
-        ):
+        if not _balanced_braces(expr) or not _balanced_environments(expr):
             findings.append(
                 GateFinding(
                     gate="math_compile",

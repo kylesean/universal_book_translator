@@ -20,7 +20,6 @@ from ubt.ir import (
     Document,
     ExportOptions,
     FigurePayload,
-    FootnotePayload,
     FormulaPayload,
     HeadingPayload,
     ListPayload,
@@ -36,12 +35,12 @@ from ubt.render.typst.markup import (
     render_typst_table,
     typst_lang_arguments,
 )
-from ubt.render.typst.math_transpiler import strip_math_delimiters, typstify_math
 from ubt.render.typst.mitex import (
     MITEX_IMPORT_LINE,
     clean_latex_for_mitex,
     mitex_available,
     render_mitex_expr,
+    strip_math_delimiters,
 )
 from ubt.render.typst.typst_compile import typst_available, typst_compile
 from ubt.render.typst.typst_math_probe import TypstMathProbe
@@ -90,12 +89,11 @@ def _font_lists_for_language(target_lang: str, custom_font: str) -> tuple[str, s
 
     body_list = [
         *([custom_font] if custom_font else []),
-        "Liberation Serif",
         "Noto Serif",
         *regional,
     ]
-    sans_list = ["Noto Sans", "Liberation Sans", *regional_sans]
-    mono_list = ["Maple Mono NF CN", "Liberation Mono", "DejaVu Sans Mono", *regional_sans]
+    sans_list = ["Noto Sans", *regional_sans]
+    mono_list = ["DejaVu Sans Mono", "Noto Sans Mono", *regional_sans]
 
     def _fmt(items: list[str]) -> str:
         deduped = list(dict.fromkeys(items))
@@ -260,25 +258,8 @@ def build_typst_source(
     if doc_uses_mitex:
         preamble.insert(0, MITEX_IMPORT_LINE)
 
-    if math_probe is not None and raw_math_spans:
-        if doc_uses_mitex:
-            math_probe.check_mitex_many(raw_math_spans)
-            fallback_candidates: list[str] = []
-            for latex_body, is_display in raw_math_spans:
-                if not math_probe.check_mitex(latex_body, display=is_display):
-                    cand = typstify_math(latex_body)
-                    if cand:
-                        fallback_candidates.append(cand)
-            if fallback_candidates:
-                math_probe.check_many(fallback_candidates)
-        else:
-            all_candidates: list[str] = []
-            for latex_body, _is_display in raw_math_spans:
-                cand = typstify_math(latex_body)
-                if cand:
-                    all_candidates.append(cand)
-            if all_candidates:
-                math_probe.check_many(all_candidates)
+    if math_probe is not None and doc_uses_mitex and raw_math_spans:
+        math_probe.check_mitex_many(raw_math_spans)
 
     # When reflowing a multi-section document that originally contained a static text TOC
     # (whose page numbers become stale after reflow), replace those raw TOC blocks with
@@ -385,20 +366,13 @@ def build_typst_source(
                 if mitex_ok:
                     body.append(render_mitex_expr(inner, display=True))
                     continue
-            typst_math = typstify_math(inner)
-            probe_ok = (
-                math_probe.check(typst_math) if (typst_math and math_probe is not None) else True
+            raw_tex = p.latex.strip()
+            fence = _safe_fence(raw_tex)
+            body.append(
+                '#block(fill: rgb("#f8fafc"), stroke: 0.5pt + rgb("#e2e8f0"), '
+                "inset: 8pt, radius: 4pt, width: 100%)[\n"
+                f"{fence}tex\n{raw_tex}\n{fence}\n]"
             )
-            if typst_math and probe_ok:
-                body.append(f"$ {typst_math} $")
-            else:
-                raw_tex = p.latex.strip()
-                fence = _safe_fence(raw_tex)
-                body.append(
-                    '#block(fill: rgb("#f8fafc"), stroke: 0.5pt + rgb("#e2e8f0"), '
-                    "inset: 8pt, radius: 4pt, width: 100%)[\n"
-                    f"{fence}tex\n{raw_tex}\n{fence}\n]"
-                )
         elif isinstance(p, CodePayload):
             fence_lang = p.language if p.language.isidentifier() else ""
             fence = _safe_fence(p.code)
@@ -424,12 +398,6 @@ def build_typst_source(
                     )
                 else:
                     body.append(f"#figure({img_frame})")
-        elif isinstance(p, FootnotePayload):
-            target = (tr or p.text).strip()
-            body.append(
-                f'#text(font: ubt_sans_font, size: 8.3pt, fill: rgb("#64748b"))'
-                f"[[{escape_typst(p.label)}] {render_typst_prose(target, math_probe=math_probe, use_mitex=doc_uses_mitex)}]"
-            )
 
     return "\n".join(preamble) + "\n\n".join(body) + "\n"
 

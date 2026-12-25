@@ -15,6 +15,7 @@ from docx.table import Table as DocxTable
 from docx.text.paragraph import Paragraph as DocxParagraph
 
 from ubt.core.exceptions import DocumentParseError
+from ubt.core.patterns import strip_babeldoc_placeholders
 from ubt.core.text_decode import strip_xml_control_chars
 from ubt.core.xml_safety import assert_no_doctype
 from ubt.core.zip_safety import ZipReadBudget, read_member
@@ -194,22 +195,25 @@ class DocxCodec:
             options.title_override or document.title
         )
 
+        def _clean(val: str) -> str:
+            return strip_xml_control_chars(strip_babeldoc_placeholders(val))
+
         for blk in document.blocks:
             p = blk.payload
             tr = translations.get(blk.block_id)
             if isinstance(p, HeadingPayload):
-                text = strip_xml_control_chars((tr or p.text).strip())
+                text = _clean((tr or p.text).strip())
                 out_doc.add_heading(text, level=min(p.level, 4))
                 if bilingual and tr and tr.strip() != p.text.strip():
-                    out_doc.add_paragraph(strip_xml_control_chars(p.text.strip()))
+                    out_doc.add_paragraph(_clean(p.text.strip()))
             elif isinstance(p, (ParagraphPayload, QuotePayload)):
-                text = strip_xml_control_chars((tr or p.text).strip())
+                text = _clean((tr or p.text).strip())
                 if bilingual and tr and tr.strip() != p.text.strip():
-                    out_doc.add_paragraph(strip_xml_control_chars(p.text.strip()))
+                    out_doc.add_paragraph(_clean(p.text.strip()))
                 out_doc.add_paragraph(text)
             elif isinstance(p, ListPayload):
                 style = "List Number" if p.ordered else "List Bullet"
-                for line in strip_xml_control_chars(tr or blk.source_text).splitlines():
+                for line in _clean(tr or blk.source_text).splitlines():
                     cleaned = re.sub(r"^(?:[-*+]\s+|\d+[.)]\s+)", "", line.strip()).strip()
                     if cleaned:
                         out_doc.add_paragraph(cleaned, style=style)
@@ -222,14 +226,14 @@ class DocxCodec:
                         tbl = out_doc.add_table(rows=len(all_rows), cols=cols)
                         for r_idx, row in enumerate(all_rows):
                             for c_idx, cell_val in enumerate(row):
-                                tbl.cell(r_idx, c_idx).text = strip_xml_control_chars(cell_val)
+                                tbl.cell(r_idx, c_idx).text = _clean(cell_val)
             elif isinstance(p, (CodePayload, FormulaPayload)):
                 out_doc.add_paragraph(strip_xml_control_chars(blk.source_text))
             elif isinstance(p, FigurePayload):
                 clean_ext = p.asset.ext.lstrip(".").lower()
                 if blob_store.exists(p.asset) and clean_ext in {"png", "jpg", "jpeg", "gif"}:
                     out_doc.add_picture(io.BytesIO(blob_store.read_bytes(p.asset)))
-                cap = strip_xml_control_chars((tr or p.caption or "").strip())
+                cap = _clean((tr or p.caption or "").strip())
                 if cap:
                     out_doc.add_paragraph(cap)
 

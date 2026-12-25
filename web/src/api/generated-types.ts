@@ -246,6 +246,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{job_id}/cascade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cascade Polish Job */
+        post: operations["cascade_polish_job_api_jobs__job_id__cascade_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{job_id}/stale": {
         parameters: {
             query?: never;
@@ -975,6 +992,12 @@ export interface components {
             pdf_password?: string | null;
             /** Provider */
             provider?: string | null;
+            /** Strong Model */
+            strong_model?: string | null;
+            /** Strong Provider */
+            strong_provider?: string | null;
+            /** Enable Cascade */
+            enable_cascade?: boolean | null;
             /**
              * Run Llm
              * @default false
@@ -1038,6 +1061,73 @@ export interface components {
             query?: string | null;
             /** Target Lang */
             target_lang?: string | null;
+        };
+        /** CascadePolishRequest */
+        CascadePolishRequest: {
+            /** Strong Model */
+            strong_model?: string | null;
+            /** Strong Provider */
+            strong_provider?: string | null;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+            /** Qe Threshold */
+            qe_threshold?: number | null;
+            /** Max Fraction */
+            max_fraction?: number | null;
+        };
+        /**
+         * CascadeReport
+         * @description Telemetry summary produced by Stage B strong-model cascade escalation.
+         */
+        CascadeReport: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Strong Model
+             * @default
+             */
+            strong_model: string;
+            /**
+             * Candidates Selected
+             * @default 0
+             */
+            candidates_selected: number;
+            /**
+             * Revised Count
+             * @default 0
+             */
+            revised_count: number;
+            /**
+             * Accepted Count
+             * @default 0
+             */
+            accepted_count: number;
+            /**
+             * Failed Count
+             * @default 0
+             */
+            failed_count: number;
+            /**
+             * Avg Qe Before
+             * @default 0
+             */
+            avg_qe_before: number;
+            /**
+             * Avg Qe After
+             * @default 0
+             */
+            avg_qe_after: number;
+            /**
+             * Escalated Block Ids
+             * @default []
+             */
+            escalated_block_ids: string[];
         };
         /**
          * ChapterContext
@@ -1193,6 +1283,12 @@ export interface components {
             pdf_password?: string | null;
             /** Provider */
             provider?: string | null;
+            /** Strong Model */
+            strong_model?: string | null;
+            /** Strong Provider */
+            strong_provider?: string | null;
+            /** Enable Cascade */
+            enable_cascade?: boolean | null;
             /**
              * Run Llm
              * @default false
@@ -1282,6 +1378,11 @@ export interface components {
             allow_issues: boolean;
             /** Font Family */
             font_family?: string | null;
+            /**
+             * Fallback To Reflow
+             * @default true
+             */
+            fallback_to_reflow: boolean;
         };
         /** ExportResult */
         ExportResult: {
@@ -1294,6 +1395,16 @@ export interface components {
              * @default []
              */
             artifact_findings: components["schemas"]["GateFinding"][];
+            /**
+             * Fallback Used
+             * @default false
+             */
+            fallback_used: boolean;
+            /**
+             * Fallback Reason
+             * @default
+             */
+            fallback_reason: string;
         };
         /**
          * GateFinding
@@ -1461,7 +1572,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "created" | "planned" | "running" | "paused" | "verifying" | "completed" | "failed" | "cancelled";
+            status: "created" | "planned" | "running" | "verifying" | "completed" | "failed" | "cancelled";
             /** Title */
             title: string;
             /** Source Path */
@@ -1726,6 +1837,12 @@ export interface components {
             execute: boolean;
             /** Provider */
             provider?: string | null;
+            /** Strong Model */
+            strong_model?: string | null;
+            /** Strong Provider */
+            strong_provider?: string | null;
+            /** Enable Cascade */
+            enable_cascade?: boolean | null;
             /**
              * Dry Run
              * @default false
@@ -1846,6 +1963,14 @@ export interface components {
             qe_local_available?: boolean | null;
             /** Comet Available */
             comet_available?: boolean | null;
+            /** Strong Model */
+            strong_model?: string | null;
+            /** Cascade Enabled */
+            cascade_enabled?: boolean | null;
+            /** Cascade Qe Threshold */
+            cascade_qe_threshold?: number | null;
+            /** Cascade Max Fraction */
+            cascade_max_fraction?: number | null;
         };
         /** TmEntry */
         TmEntry: {
@@ -2474,6 +2599,9 @@ export interface operations {
                 dry_run?: boolean;
                 provider?: string | null;
                 repair_flagged?: boolean;
+                strong_model?: string | null;
+                strong_provider?: string | null;
+                enable_cascade?: boolean | null;
             };
             header?: never;
             path: {
@@ -2492,6 +2620,41 @@ export interface operations {
                     "application/json": {
                         [key: string]: unknown;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cascade_polish_job_api_jobs__job_id__cascade_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CascadePolishRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CascadeReport"];
                 };
             };
             /** @description Validation Error */
@@ -2607,7 +2770,7 @@ export interface operations {
     list_blocks_api_jobs__job_id__blocks_get: {
         parameters: {
             query?: {
-                status_filter?: string | null;
+                status_filter?: ("pending" | "translated" | "verified" | "needs_review" | "skipped") | null;
                 sort_by?: "seq" | "risk";
             };
             header?: never;

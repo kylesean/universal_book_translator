@@ -54,6 +54,7 @@ from ubt.engine.qe_service import (
 )
 from ubt.formats import (
     EXPORT_FORMAT_SUFFIX,
+    FACSIMILE_LAYOUTS,
     ExportFormat,
     ExportOptions,
     LayoutVariant,
@@ -164,6 +165,8 @@ class ExportResult(BaseModel):
     artifact: ArtifactRecord
     job_gate: JobGateReport
     artifact_findings: tuple[GateFinding, ...] = ()
+    fallback_used: bool = False
+    fallback_reason: str = ""
 
 
 def _is_safe_for_tm(src: str, trg: str, target_lang: str) -> bool:
@@ -1502,6 +1505,7 @@ class TranslationEngine:
         output_path: Path | None = None,
         allow_issues: bool = False,
         font_family: str | None = None,
+        fallback_to_reflow: bool = True,
     ) -> ExportResult:
         """Verify job invariants, export deliverable, check artifact integrity, and record it."""
         job = self._store.get_job(job_id)
@@ -1520,6 +1524,9 @@ class TranslationEngine:
             )
 
         suffix = EXPORT_FORMAT_SUFFIX[export_format]
+        effective_layout: LayoutVariant = layout
+        fallback_used = False
+        fallback_reason = ""
         target_out = output_path or (
             self._settings.artifacts_dir(job_id)
             / f"{Path(job.source_path).stem}_{job.target_lang}_{layout}{suffix}"
@@ -1540,16 +1547,45 @@ class TranslationEngine:
             font_family=font_family,
             source_pdf_path=source_pdf_path,
             pages=pages_str,
+            fallback_to_reflow=False
+            if (export_format == "pdf" and layout in FACSIMILE_LAYOUTS)
+            else fallback_to_reflow,
         )
-        exported_path = export_document(
-            doc,
-            tmap,
-            blobs,
-            target_out,
-            export_format=export_format,
-            options=opts,
-            source_path=Path(job.source_path) if job.source_path else None,
-        )
+        try:
+            exported_path = export_document(
+                doc,
+                tmap,
+                blobs,
+                target_out,
+                export_format=export_format,
+                options=opts,
+                source_path=Path(job.source_path) if job.source_path else None,
+            )
+        except Exception as exc:
+            if not (export_format == "pdf" and layout in FACSIMILE_LAYOUTS and fallback_to_reflow):
+                raise
+            fallback_used = True
+            fallback_reason = str(exc)
+            effective_layout = "bilingual" if layout == "facsimile-bilingual" else "single"
+            logger.warning(
+                "Facsimile PDF export failed for %s (%s); gracefully falling back to Typst %s",
+                job_id,
+                fallback_reason,
+                effective_layout,
+            )
+            fallback_out = output_path or (
+                self._settings.artifacts_dir(job_id)
+                / f"{Path(job.source_path).stem}_{job.target_lang}_{effective_layout}{suffix}"
+            )
+            exported_path = export_document(
+                doc,
+                tmap,
+                blobs,
+                fallback_out,
+                export_format=export_format,
+                options=opts.model_copy(update={"layout": effective_layout}),
+                source_path=Path(job.source_path) if job.source_path else None,
+            )
 
         art_findings = check_artifact_integrity(
             exported_path, export_format=export_format, target_lang=job.target_lang
@@ -1580,7 +1616,7 @@ class TranslationEngine:
         artifact = self._store.record_artifact(
             job_id=job_id,
             fmt=export_format,
-            layout_variant=layout,
+            layout_variant=effective_layout,
             path=exported_path,
         )
         if job_gate.passed and not art_blocking:
@@ -1590,6 +1626,8 @@ class TranslationEngine:
             artifact=artifact,
             job_gate=job_gate,
             artifact_findings=tuple(art_findings),
+            fallback_used=fallback_used,
+            fallback_reason=fallback_reason,
         )
 
 

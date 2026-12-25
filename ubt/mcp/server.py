@@ -1,7 +1,7 @@
-"""UBT v2 MCP stdio server: 11 orthogonal tools directly backed by TranslationEngine.
+"""UBT MCP stdio server: 13 orthogonal tools directly backed by TranslationEngine.
 
 Every external Agent (Claude / Codex / Cursor) drives the exact same WorkUnit
-protocol (``create -> book_memory -> claim -> submit -> edit -> verify_and_export``)
+protocol (``create -> book_memory -> claim -> submit -> qe_review -> edit -> recompile -> verify_and_export``)
 as the built-in LLM worker — zero duplicated orchestration logic.
 """
 
@@ -28,10 +28,12 @@ mcp = MCPServer(
     name="universal-book-translator",
     instructions=(
         "Universal Book Translator. Call ubt_create_job to parse a book into an immutable "
-        "AST + WorkUnits + heuristic Book Memory, optionally inspect/enrich the shared "
-        "book summary and entity ledger via ubt_book_memory, then either call ubt_run_llm_job "
-        "for automatic LLM translation OR loop ubt_claim_work -> translate -> ubt_submit_work "
-        "as an agent, fix any gate issues with ubt_edit_block, and finalize with ubt_verify_and_export."
+        "AST + WorkUnits + heuristic Book Memory, optionally enrich the shared book summary "
+        "and entity ledger via ubt_book_memory, then either call ubt_run_llm_job for automatic "
+        "LLM translation (with optional strong-model cascade) OR loop ubt_claim_work -> translate "
+        "-> ubt_submit_work as an agent, inspect/refine riskiest blocks via ubt_qe_review, fix "
+        "gate issues with ubt_edit_block, surgically re-translate stale blocks after glossary or "
+        "memory updates via ubt_recompile_stale, and finalize with ubt_verify_and_export."
     ),
 )
 
@@ -92,6 +94,7 @@ def ubt_create_job(
     pdf_parser: PdfParserMode = "auto",
     pdf_render_mode: PdfRenderMode | None = None,
     pages: str | None = None,
+    pdf_password: str | None = None,
 ) -> dict[str, Any]:
     """Parse a book (PDF/EPUB/DOCX/HTML/Markdown) into AST + BlobStore and plan WorkUnits."""
     eng, cfg = _engine()
@@ -105,6 +108,7 @@ def ubt_create_job(
             pdf_parser=pdf_parser,
             pdf_render_mode=pdf_render_mode,
             pages=page_set,
+            pdf_password=pdf_password,
         )
         return summary.model_dump(mode="json")
     except ToolError:
@@ -240,6 +244,8 @@ def ubt_verify_and_export(
     export_format: ExportFormat = "pdf",
     layout: LayoutVariant = "single",
     allow_issues: bool = False,
+    font_family: str | None = None,
+    fallback_to_reflow: bool = True,
 ) -> dict[str, Any]:
     """Run whole-job hard-invariant verification and export deliverable (Typst single/two-col/bilingual or BabelDOC facsimile/facsimile-bilingual)."""
     eng, _ = _engine()
@@ -249,6 +255,8 @@ def ubt_verify_and_export(
             export_format=export_format,
             layout=layout,
             allow_issues=allow_issues,
+            font_family=font_family,
+            fallback_to_reflow=fallback_to_reflow,
         )
         return res.model_dump(mode="json")
     except Exception as exc:
@@ -261,8 +269,12 @@ async def ubt_run_llm_job(
     dry_run: bool = False,
     concurrency: int | None = None,
     provider: str | None = None,
+    repair_flagged: bool = False,
+    strong_model: str | None = None,
+    strong_provider: str | None = None,
+    enable_cascade: bool | None = None,
 ) -> dict[str, Any]:
-    """Run the built-in concurrent LLM worker over all pending WorkUnits of ``job_id``."""
+    """Run the built-in concurrent LLM worker (with optional Stage-B strong-model cascade) over ``job_id``."""
     eng, _ = _engine()
     try:
         job = await eng.store.run(eng.store.get_job, job_id)
@@ -274,16 +286,33 @@ async def ubt_run_llm_job(
             dry_run=dry_run,
             provider_name=provider,
         )
+        strong_resolved = None
+        eff_cascade = False if dry_run else enable_cascade
+        if eff_cascade is not False and (strong_model or strong_provider):
+            strong_resolved = await eng.store.run(
+                eng.resolve_strong_llm_client,
+                target_lang=job.target_lang,
+                dry_run=dry_run,
+                strong_provider_name=strong_provider,
+                strong_model=strong_model,
+            )
         try:
             summary = await eng.run_llm_worker(
                 job_id,
                 llm_client=client,
                 concurrency=concurrency if concurrency is not None else prov_conc,
+                repair_flagged=repair_flagged,
+                strong_client=strong_resolved[0] if strong_resolved else None,
+                strong_concurrency=strong_resolved[1] if strong_resolved else None,
+                strong_model_name=strong_resolved[2] if strong_resolved else "",
+                enable_cascade=eff_cascade,
             )
             return summary.model_dump(mode="json")
         finally:
             if isinstance(client, OpenAICompatibleClient):
                 await client.aclose()
+            if strong_resolved and isinstance(strong_resolved[0], OpenAICompatibleClient):
+                await strong_resolved[0].aclose()
     except ToolError:
         raise
     except Exception as exc:
@@ -302,7 +331,7 @@ def ubt_job_status(job_id: str) -> dict[str, Any]:
 
 @mcp.tool()
 def ubt_list_jobs(limit: int = 50) -> dict[str, Any]:
-    """List recent translation jobs in the v2 SqliteJobStore."""
+    """List recent translation jobs in the SqliteJobStore."""
     eng, _ = _engine()
     jobs = eng.store.list_jobs(limit=max(1, min(limit, 200)))
     return {"jobs": [j.model_dump(mode="json") for j in jobs]}
@@ -431,22 +460,68 @@ def ubt_glossary(
 
 
 @mcp.tool()
-def ubt_recompile_stale(
+async def ubt_recompile_stale(
     job_id: str,
-    action: Literal["inspect", "plan"] = "inspect",
+    action: Literal["inspect", "plan", "execute"] = "inspect",
     block_ids: list[str] | None = None,
+    dry_run: bool = False,
+    provider: str | None = None,
+    strong_model: str | None = None,
+    enable_cascade: bool | None = None,
 ) -> dict[str, Any]:
-    """Inspect or schedule content-addressed incremental recompilation for stale blocks.
+    """Inspect, plan, or execute content-addressed incremental recompilation for stale blocks.
 
     Use after updating glossary terms or Book Memory entities so ONLY affected blocks
     are invalidated and re-translated (zero wasted work on unchanged blocks).
     """
     eng, _ = _engine()
-    if action == "plan":
-        plan = eng.plan_incremental_recompile(job_id, block_ids=block_ids)
-    else:
-        plan = eng.inspect_stale_blocks(job_id)
-    return plan.model_dump(mode="json")
+    try:
+        if action == "inspect":
+            plan = await eng.store.run(eng.inspect_stale_blocks, job_id)
+            return plan.model_dump(mode="json")
+        plan = await eng.store.run(eng.plan_incremental_recompile, job_id, block_ids=block_ids)
+        if action == "plan" or plan.scheduled_work_units == 0:
+            return plan.model_dump(mode="json")
+        job = await eng.store.run(eng.store.get_job, job_id)
+        if job is None:
+            raise ToolError(f"Job not found: {job_id}")
+        client, prov_conc = await eng.store.run(
+            eng.resolve_llm_client,
+            target_lang=job.target_lang,
+            dry_run=dry_run,
+            provider_name=provider,
+        )
+        strong_resolved = None
+        eff_cascade = False if dry_run else enable_cascade
+        if eff_cascade is not False and strong_model:
+            strong_resolved = await eng.store.run(
+                eng.resolve_strong_llm_client,
+                target_lang=job.target_lang,
+                dry_run=dry_run,
+                strong_model=strong_model,
+            )
+        try:
+            summary = await eng.run_llm_worker(
+                job_id,
+                llm_client=client,
+                concurrency=prov_conc,
+                strong_client=strong_resolved[0] if strong_resolved else None,
+                strong_concurrency=strong_resolved[1] if strong_resolved else None,
+                strong_model_name=strong_resolved[2] if strong_resolved else "",
+                enable_cascade=eff_cascade,
+            )
+            out = plan.model_dump(mode="json")
+            out["summary"] = summary.model_dump(mode="json")
+            return out
+        finally:
+            if isinstance(client, OpenAICompatibleClient):
+                await client.aclose()
+            if strong_resolved and isinstance(strong_resolved[0], OpenAICompatibleClient):
+                await strong_resolved[0].aclose()
+    except ToolError:
+        raise
+    except Exception as exc:
+        raise ToolError(str(exc)) from exc
 
 
 __all__ = [

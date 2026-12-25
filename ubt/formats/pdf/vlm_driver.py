@@ -350,33 +350,6 @@ def _coerce_vlm_bbox(
     )
 
 
-def parse_vlm_markdown_blocks(content: str) -> list[str]:
-    """Parse raw VLM Markdown/LaTeX/OTSL (or JSON ``{"lines": [...]}``) into logical blocks."""
-    text = _unwrap_outer_code_fence(sanitize_xml_text(content).strip())
-    if not text:
-        return []
-    m_wrap = _MD_WRAPPER_RE.match(text)
-    if m_wrap:
-        text = m_wrap.group(1).strip()
-
-    # Support VLMs returning {"lines": [...]} JSON; fail closed on malformed JSON instead of
-    # leaking broken JSON syntax into translated prose.
-    if text.startswith("{"):
-        try:
-            obj = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise ValueError(f"VLM returned malformed JSON transcript: {exc}") from exc
-        if isinstance(obj, dict) and isinstance(obj.get("lines"), list):
-            return [
-                _normalize_math_delimiters(str(x).strip())
-                for x in obj["lines"]
-                if isinstance(x, str) and str(x).strip()
-            ]
-        raise ValueError("VLM JSON transcript missing 'lines' array")
-
-    return _parse_vlm_markdown_body(text)
-
-
 def _parse_vlm_markdown_body(text: str) -> list[str]:
     # Normalize LaTeX delimiters: \[...\] -> $$...$$ and \(...\) -> $...$ outside code fences
     text = _normalize_math_outside_code_fences(text)
@@ -672,7 +645,6 @@ __all__ = [
     "VlmPreset",
     "html_table_to_gfm",
     "otsl_to_gfm_table",
-    "parse_vlm_markdown_blocks",
     "parse_vlm_structured_lines",
     "resolve_vlm_preset",
 ]

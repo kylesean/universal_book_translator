@@ -10,6 +10,7 @@ from pathlib import Path
 
 from bs4 import BeautifulSoup, Tag
 
+from ubt.core.patterns import strip_babeldoc_placeholders
 from ubt.core.text_decode import decode_markup, strip_xml_control_chars
 from ubt.core.xml_safety import strip_doctype_declarations
 from ubt.formats.protocol import ExportOptions, compute_sha256, parse_gfm_table
@@ -272,7 +273,7 @@ def _ingest_html_image(
 
 
 def _esc(text: str, *, quote: bool = False) -> str:
-    return html.escape(strip_xml_control_chars(text), quote=quote)
+    return html.escape(strip_xml_control_chars(strip_babeldoc_placeholders(text)), quote=quote)
 
 
 def _render_block_html(

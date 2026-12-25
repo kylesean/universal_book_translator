@@ -155,6 +155,71 @@ def _is_parser_resource_limit_error(exc: BaseException) -> bool:
     )
 
 
+def _invoke_babeldoc_with_retry(
+    *,
+    source_pdf: Path,
+    lang_in: str,
+    lang_out: str,
+    translator: Any,
+    pages: str | None,
+    work_dir: Path,
+    out_dir: Path,
+    no_dual: bool,
+    no_mono: bool,
+    font_family: str | None = None,
+    on_retry: Callable[[], None] | None = None,
+) -> tuple[Any, bool]:
+    """Build TranslationConfig and invoke BabelDOC with single relaxed-limits retry."""
+    from babeldoc.docvision.base_doclayout import DocLayoutModel
+    from babeldoc.format.pdf import high_level
+    from babeldoc.format.pdf.translation_config import (
+        TranslationConfig,
+        WatermarkOutputMode,
+    )
+
+    effective_pdf = _ensure_pdf_extension(source_pdf, work_dir)
+    high_level.init()
+    doc_layout_model = DocLayoutModel.load_available()
+
+    config_kwargs: dict[str, Any] = {
+        "translator": translator,
+        "input_file": effective_pdf,
+        "lang_in": lang_in,
+        "lang_out": lang_out,
+        "doc_layout_model": doc_layout_model,
+        "output_dir": out_dir,
+        "working_dir": work_dir,
+        "pages": pages,
+        "no_dual": no_dual,
+        "no_mono": no_mono,
+        "qps": 100,
+        "use_rich_pbar": False,
+        "disable_rich_text_translate": True,
+        "watermark_output_mode": WatermarkOutputMode.NoWatermark,
+        "auto_extract_glossary": False,
+        "save_auto_extracted_glossary": False,
+        "only_include_translated_page": bool(pages),
+        "deterministic_output": True,
+    }
+    if font_family and font_family.strip():
+        config_kwargs["primary_font_family"] = font_family.strip()
+
+    try:
+        return high_level.translate(TranslationConfig(**config_kwargs)), False
+    except RuntimeError as exc:
+        if _is_parser_resource_limit_error(exc):
+            logger.warning(
+                "BabelDOC hit parser resource limit on %s (%s); retrying with relaxed limits",
+                source_pdf.name,
+                exc,
+            )
+            if on_retry is not None:
+                on_retry()
+            config_kwargs["disable_parser_resource_limits"] = True
+            return high_level.translate(TranslationConfig(**config_kwargs)), True
+        raise
+
+
 def _extract_babeldoc_native(
     *,
     source_pdf: Path,
@@ -165,15 +230,8 @@ def _extract_babeldoc_native(
     out_dir: Path,
 ) -> tuple[list[str], bool]:
     """Extract BabelDOC's canonical ordered paragraph stream without writing a PDF."""
-    from babeldoc.docvision.base_doclayout import DocLayoutModel
-    from babeldoc.format.pdf import high_level
-    from babeldoc.format.pdf.translation_config import (
-        TranslationConfig,
-        WatermarkOutputMode,
-    )
     from babeldoc.translator.translator import BaseTranslator
 
-    effective_pdf = _ensure_pdf_extension(source_pdf, work_dir)
     collected: list[str] = []
 
     class _UbtParagraphCollector(BaseTranslator):  # type: ignore[misc]
@@ -194,47 +252,18 @@ def _extract_babeldoc_native(
             collected.append(text)
             return text
 
-    high_level.init()
-    doc_layout_model = DocLayoutModel.load_available()
-    translator = _UbtParagraphCollector(lang_in, lang_out)
-
-    config_kwargs: dict[str, Any] = {
-        "translator": translator,
-        "input_file": effective_pdf,
-        "lang_in": lang_in,
-        "lang_out": lang_out,
-        "doc_layout_model": doc_layout_model,
-        "output_dir": out_dir,
-        "working_dir": work_dir,
-        "pages": pages,
-        "no_dual": True,
-        "no_mono": True,
-        "qps": 100,
-        "use_rich_pbar": False,
-        "disable_rich_text_translate": True,
-        "watermark_output_mode": WatermarkOutputMode.NoWatermark,
-        "auto_extract_glossary": False,
-        "save_auto_extracted_glossary": False,
-        "only_include_translated_page": bool(pages),
-        "deterministic_output": True,
-    }
-
-    used_relaxed = False
-    try:
-        high_level.translate(TranslationConfig(**config_kwargs))
-    except RuntimeError as exc:
-        if _is_parser_resource_limit_error(exc):
-            logger.warning(
-                "BabelDOC IL extraction hit parser resource limit on %s (%s); retrying with relaxed limits",
-                source_pdf.name,
-                exc,
-            )
-            collected.clear()
-            used_relaxed = True
-            config_kwargs["disable_parser_resource_limits"] = True
-            high_level.translate(TranslationConfig(**config_kwargs))
-        else:
-            raise
+    _, used_relaxed = _invoke_babeldoc_with_retry(
+        source_pdf=source_pdf,
+        lang_in=lang_in,
+        lang_out=lang_out,
+        translator=_UbtParagraphCollector(lang_in, lang_out),
+        pages=pages,
+        work_dir=work_dir,
+        out_dir=out_dir,
+        no_dual=True,
+        no_mono=True,
+        on_retry=collected.clear,
+    )
     return collected, used_relaxed
 
 
@@ -305,15 +334,7 @@ def _run_babeldoc_native(
     out_dir: Path,
 ) -> Path:
     """Invoke BabelDOC 0.8+ high_level.translate using UBT's in-memory translator."""
-    from babeldoc.docvision.base_doclayout import DocLayoutModel
-    from babeldoc.format.pdf import high_level
-    from babeldoc.format.pdf.translation_config import (
-        TranslationConfig,
-        WatermarkOutputMode,
-    )
     from babeldoc.translator.translator import BaseTranslator
-
-    effective_pdf = _ensure_pdf_extension(source_pdf, work_dir)
 
     class _UbtMemoryTranslator(BaseTranslator):  # type: ignore[misc]
         # BabelDOC TranslationCache schema enforces max_length=20 on name.
@@ -335,50 +356,18 @@ def _run_babeldoc_native(
             del rate_limit_params
             return index.lookup(text)
 
-    high_level.init()
-    doc_layout_model = DocLayoutModel.load_available()
-    translator = _UbtMemoryTranslator(lang_in, lang_out)
-
-    config_kwargs: dict[str, Any] = {
-        "translator": translator,
-        "input_file": effective_pdf,
-        "lang_in": lang_in,
-        "lang_out": lang_out,
-        "doc_layout_model": doc_layout_model,
-        "output_dir": out_dir,
-        "working_dir": work_dir,
-        "pages": pages,
-        "no_dual": not bilingual,
-        "no_mono": bilingual,
-        "qps": 100,
-        "use_rich_pbar": False,
-        "disable_rich_text_translate": True,
-        "watermark_output_mode": WatermarkOutputMode.NoWatermark,
-        "auto_extract_glossary": False,
-        "save_auto_extracted_glossary": False,
-        "only_include_translated_page": bool(pages),
-        "deterministic_output": True,
-    }
-    if font_family and font_family.strip():
-        config_kwargs["primary_font_family"] = font_family.strip()
-
-    config = TranslationConfig(**config_kwargs)
-    try:
-        result = high_level.translate(config)
-    except RuntimeError as exc:
-        # BabelDOC 0.7+/0.8+ Rust parser guards against high-amplification Form XObject graphs
-        # (e.g. scientific matplotlib/TikZ plots repeating hundreds of marker XObjects).
-        # Retry once with parser resource limits relaxed for legitimate local academic PDFs.
-        if _is_parser_resource_limit_error(exc):
-            logger.warning(
-                "BabelDOC hit parser resource limit on %s (%s); retrying with relaxed parser limits",
-                source_pdf.name,
-                exc,
-            )
-            config_kwargs["disable_parser_resource_limits"] = True
-            result = high_level.translate(TranslationConfig(**config_kwargs))
-        else:
-            raise
+    result, _ = _invoke_babeldoc_with_retry(
+        source_pdf=source_pdf,
+        lang_in=lang_in,
+        lang_out=lang_out,
+        translator=_UbtMemoryTranslator(lang_in, lang_out),
+        pages=pages,
+        work_dir=work_dir,
+        out_dir=out_dir,
+        no_dual=not bilingual,
+        no_mono=bilingual,
+        font_family=font_family,
+    )
     produced = _select_babeldoc_artifact(result, bilingual=bilingual)
     if produced is None:
         kind = "bilingual" if bilingual else "mono"

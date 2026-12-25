@@ -30,7 +30,6 @@ from ubt.store.models import (
 )
 
 SCHEMA_VERSION = 5
-_DOC_CACHE_MAX = 32
 
 _DDL = """
 PRAGMA journal_mode = WAL;
@@ -208,13 +207,6 @@ def _hash_token(token: str) -> str:
 
 def _text_hash(text: str) -> str:
     return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
-
-
-def ensure_schema_columns(conn: sqlite3.Connection) -> None:
-    """Idempotently add newer columns (e.g. ``blocks.content_hash``) on existing DBs."""
-    cols = {str(r[1]) for r in conn.execute("PRAGMA table_info(blocks)").fetchall()}
-    if "content_hash" not in cols:
-        conn.execute("ALTER TABLE blocks ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''")
 
 
 def _escape_like(term: str) -> str:
@@ -461,4 +453,4 @@ def _row_to_provider_secret(row: sqlite3.Row) -> ProviderSecretRecord:
     )
 
 
-__all__ = ["SCHEMA_VERSION", "ensure_schema_columns"]
+__all__ = ["SCHEMA_VERSION"]

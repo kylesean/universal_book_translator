@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from ubt.core.patterns import strip_babeldoc_placeholders
 from ubt.core.text_decode import decode_markup
 from ubt.formats.protocol import ExportOptions, compute_sha256, parse_gfm_table
 from ubt.ir import (
@@ -255,22 +256,26 @@ class MarkdownCodec:
         parts: list[str] = []
         for blk in document.blocks:
             p = blk.payload
-            tr = translations.get(blk.block_id)
+            raw_tr = translations.get(blk.block_id)
+            tr = strip_babeldoc_placeholders(raw_tr) if raw_tr is not None else None
             if isinstance(p, HeadingPayload):
                 prefix = "#" * p.level
-                if bilingual and tr and tr.strip() != p.text.strip():
-                    parts.append(f"{prefix} {tr.strip()}\n\n*{p.text.strip()}*")
+                src_h = strip_babeldoc_placeholders(p.text).strip()
+                if bilingual and tr and tr.strip() != src_h:
+                    parts.append(f"{prefix} {tr.strip()}\n\n*{src_h}*")
                 else:
-                    parts.append(f"{prefix} {(tr or p.text).strip()}")
+                    parts.append(f"{prefix} {(tr or src_h).strip()}")
             elif isinstance(p, ParagraphPayload):
-                if bilingual and tr and tr.strip() != p.text.strip():
-                    parts.append(f"> {p.text.strip()}\n\n{tr.strip()}")
+                src_p = strip_babeldoc_placeholders(p.text).strip()
+                if bilingual and tr and tr.strip() != src_p:
+                    parts.append(f"> {src_p}\n\n{tr.strip()}")
                 else:
-                    parts.append((tr or p.text).strip())
+                    parts.append((tr or src_p).strip())
             elif isinstance(p, QuotePayload):
-                body = (tr or p.text).strip()
-                if bilingual and tr and tr.strip() != p.text.strip():
-                    parts.append(f"> {p.text.strip()}\n>\n> {body}")
+                src_q = strip_babeldoc_placeholders(p.text).strip()
+                body = (tr or src_q).strip()
+                if bilingual and tr and tr.strip() != src_q:
+                    parts.append(f"> {src_q}\n>\n> {body}")
                 else:
                     parts.append(f"> {body}")
             elif isinstance(p, ListPayload):

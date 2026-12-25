@@ -1,4 +1,4 @@
-"""Immutable record models for the UBT v2 JobStore."""
+"""Immutable record models for the UBT JobStore."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ JobStatus = Literal[
     "created",
     "planned",
     "running",
-    "paused",
     "verifying",
     "completed",
     "failed",

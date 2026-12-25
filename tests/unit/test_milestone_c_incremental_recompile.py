@@ -6,6 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from typer.testing import CliRunner
 
@@ -19,6 +20,8 @@ from ubt.mcp import server as mcp_server
 from ubt.store import SCHEMA_VERSION, BookMemoryRecord, ChapterMemory, EntityEntry, GlossaryTerm
 from ubt.store.memory_qe_repo import MemoryQeRepositoryMixin
 from ubt.store.tm_repo import TmRepositoryMixin
+
+pytestmark = pytest.mark.fast
 
 SAMPLE_MD = """# Introduction
 
@@ -183,12 +186,14 @@ def test_engine_incremental_recompile_reuses_unchanged_blocks(tmp_path: Path) ->
         engine.close()
 
 
-def test_rest_api_mcp_and_cli_incremental_recompile(tmp_path: Path, monkeypatch) -> None:
+def test_rest_api_mcp_and_cli_incremental_recompile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """REST /stale + /recompile, MCP ubt_recompile_stale, and CLI ubt recompile work end-to-end."""
     data_dir = tmp_path / "ubt"
     src = _make_source(tmp_path)
     monkeypatch.setenv("UBT_DATA_DIR", str(data_dir))
-    monkeypatch.setenv("UBT_ALLOWED_SOURCE_DIRS", str(tmp_path))
+    monkeypatch.setenv("UBT_ALLOWED_DIRS", str(tmp_path))
 
     # 1. Create & translate job via engine
     engine = TranslationEngine(Settings(data_dir=data_dir))
@@ -204,7 +209,7 @@ def test_rest_api_mcp_and_cli_incremental_recompile(tmp_path: Path, monkeypatch)
         engine.close()
 
     # 2. MCP inspect
-    mcp_res = mcp_server.ubt_recompile_stale(job_id, action="inspect")
+    mcp_res = asyncio.run(mcp_server.ubt_recompile_stale(job_id, action="inspect"))
     assert mcp_res["stale_blocks"] == 2
     assert mcp_res["applied"] is False
 
@@ -242,6 +247,6 @@ def test_rest_api_mcp_and_cli_incremental_recompile(tmp_path: Path, monkeypatch)
     assert exec_data["summary"]["verified_blocks"] == summary.translatable_blocks
 
     # 5. Confirm zero stale blocks remain via MCP
-    final_mcp = mcp_server.ubt_recompile_stale(job_id, action="inspect")
+    final_mcp = asyncio.run(mcp_server.ubt_recompile_stale(job_id, action="inspect"))
     assert final_mcp["stale_blocks"] == 0
     assert final_mcp["pending_blocks"] == 0

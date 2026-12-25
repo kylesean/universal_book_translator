@@ -632,6 +632,54 @@
               "default": false,
               "title": "Repair Flagged"
             }
+          },
+          {
+            "name": "strong_model",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strong Model"
+            }
+          },
+          {
+            "name": "strong_provider",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Strong Provider"
+            }
+          },
+          {
+            "name": "enable_cascade",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Enable Cascade"
+            }
           }
         ],
         "responses": {
@@ -643,6 +691,62 @@
                   "type": "object",
                   "additionalProperties": true,
                   "title": "Response Run Job Api Jobs  Job Id  Run Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/jobs/{job_id}/cascade": {
+      "post": {
+        "summary": "Cascade Polish Job",
+        "operationId": "cascade_polish_job_api_jobs__job_id__cascade_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/CascadePolishRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CascadeReport"
                 }
               }
             }
@@ -824,6 +928,13 @@
             "schema": {
               "anyOf": [
                 {
+                  "enum": [
+                    "pending",
+                    "translated",
+                    "verified",
+                    "needs_review",
+                    "skipped"
+                  ],
                   "type": "string"
                 },
                 {
@@ -2767,6 +2878,39 @@
             ],
             "title": "Provider"
           },
+          "strong_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Model"
+          },
+          "strong_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Provider"
+          },
+          "enable_cascade": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enable Cascade"
+          },
           "run_llm": {
             "type": "boolean",
             "title": "Run Llm",
@@ -2884,6 +3028,120 @@
         },
         "type": "object",
         "title": "BulkEvictTmRequest"
+      },
+      "CascadePolishRequest": {
+        "properties": {
+          "strong_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Model"
+          },
+          "strong_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Provider"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          },
+          "qe_threshold": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Qe Threshold"
+          },
+          "max_fraction": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.01
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Max Fraction"
+          }
+        },
+        "type": "object",
+        "title": "CascadePolishRequest"
+      },
+      "CascadeReport": {
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "default": false
+          },
+          "strong_model": {
+            "type": "string",
+            "title": "Strong Model",
+            "default": ""
+          },
+          "candidates_selected": {
+            "type": "integer",
+            "title": "Candidates Selected",
+            "default": 0
+          },
+          "revised_count": {
+            "type": "integer",
+            "title": "Revised Count",
+            "default": 0
+          },
+          "accepted_count": {
+            "type": "integer",
+            "title": "Accepted Count",
+            "default": 0
+          },
+          "failed_count": {
+            "type": "integer",
+            "title": "Failed Count",
+            "default": 0
+          },
+          "avg_qe_before": {
+            "type": "number",
+            "title": "Avg Qe Before",
+            "default": 0.0
+          },
+          "avg_qe_after": {
+            "type": "number",
+            "title": "Avg Qe After",
+            "default": 0.0
+          },
+          "escalated_block_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Escalated Block Ids",
+            "default": []
+          }
+        },
+        "type": "object",
+        "title": "CascadeReport",
+        "description": "Telemetry summary produced by Stage B strong-model cascade escalation."
       },
       "ChapterContext": {
         "properties": {
@@ -3178,6 +3436,39 @@
             ],
             "title": "Provider"
           },
+          "strong_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Model"
+          },
+          "strong_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Provider"
+          },
+          "enable_cascade": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enable Cascade"
+          },
           "run_llm": {
             "type": "boolean",
             "title": "Run Llm",
@@ -3345,6 +3636,11 @@
               }
             ],
             "title": "Font Family"
+          },
+          "fallback_to_reflow": {
+            "type": "boolean",
+            "title": "Fallback To Reflow",
+            "default": true
           }
         },
         "type": "object",
@@ -3369,6 +3665,16 @@
             "type": "array",
             "title": "Artifact Findings",
             "default": []
+          },
+          "fallback_used": {
+            "type": "boolean",
+            "title": "Fallback Used",
+            "default": false
+          },
+          "fallback_reason": {
+            "type": "string",
+            "title": "Fallback Reason",
+            "default": ""
           }
         },
         "type": "object",
@@ -3684,7 +3990,6 @@
               "created",
               "planned",
               "running",
-              "paused",
               "verifying",
               "completed",
               "failed",
@@ -4158,6 +4463,39 @@
             ],
             "title": "Provider"
           },
+          "strong_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Model"
+          },
+          "strong_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Provider"
+          },
+          "enable_cascade": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enable Cascade"
+          },
           "dry_run": {
             "type": "boolean",
             "title": "Dry Run",
@@ -4479,6 +4817,50 @@
               }
             ],
             "title": "Comet Available"
+          },
+          "strong_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Model"
+          },
+          "cascade_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cascade Enabled"
+          },
+          "cascade_qe_threshold": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cascade Qe Threshold"
+          },
+          "cascade_max_fraction": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cascade Max Fraction"
           }
         },
         "type": "object",

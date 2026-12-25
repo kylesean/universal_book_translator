@@ -327,6 +327,7 @@ _LANG_SCRIPT_TOKEN: dict[str, str] = {
     "hi": "devanagari",
     "mr": "devanagari",
     "ne": "devanagari",
+    "sa": "devanagari",
 }
 
 
@@ -372,25 +373,6 @@ class FontDigestMismatch(RuntimeError):
         )
 
 
-def describe() -> dict[str, object]:
-    """A report-friendly summary of the font set's state.
-
-    ``bundled`` is the fact that matters: True means the deliverable was
-    typeset against a fixed, redistributable set; False means it used ambient
-    system fonts and carries the portability caveat that implies.
-    """
-    directory = font_dir()
-    present = bundled_font_dir()
-    return {
-        "bundled": present is not None,
-        "directory": str(directory),
-        "expected_families": [face.family for face in BUNDLED_FONTS],
-        "missing": [
-            face.filename for face in BUNDLED_FONTS if not (directory / face.filename).is_file()
-        ],
-    }
-
-
 __all__ = [
     "BUNDLED_FONTS",
     "BundledFont",
@@ -400,7 +382,6 @@ __all__ = [
     "bundled_font_dir",
     "bundled_script_coverage",
     "can_isolate",
-    "describe",
     "digest",
     "font_dir",
 ]

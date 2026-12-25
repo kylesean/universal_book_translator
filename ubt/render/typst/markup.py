@@ -1,28 +1,34 @@
-"""Pure Typst markup lowering helpers for UBT v2 (zero v1 IR dependencies)."""
+"""Pure Typst markup lowering helpers for UBT."""
 
 from __future__ import annotations
 
 import re
 from typing import TYPE_CHECKING
 
+from ubt.core.patterns import (
+    CURRENCY_DOLLAR_RE,
+    DISPLAY_MATH_RE,
+    INLINE_MATH_RE,
+    strip_babeldoc_placeholders,
+)
 from ubt.ir import parse_gfm_table
-from ubt.render.typst.math_transpiler import clean_math_fallback_text, typstify_math
-from ubt.render.typst.mitex import clean_latex_for_mitex, render_mitex_expr
+from ubt.render.typst.mitex import (
+    clean_latex_for_mitex,
+    clean_math_fallback_text,
+    render_mitex_expr,
+)
 
 if TYPE_CHECKING:
     from ubt.render.typst.typst_math_probe import TypstMathProbe
 
 _TYPST_SPECIAL_RE = re.compile(r'([\\#*_$@<>`\[\]="\/])')
 _SAFE_LANG_RE = re.compile(r"^[a-z]{2,3}(?:-[a-z0-9]{2,4})?$")
-_DISPLAY_MATH_RE = re.compile(r"(?<!\\)\$\$(.+?)(?<!\\)\$\$", re.DOTALL)
-_INLINE_MATH_RE = re.compile(r"(?<!\\)\$([^$\n]+?)(?<!\\)\$")
-_CURRENCY_TOKEN_RE = re.compile(
-    r"(?<!\\)\$\s*\d[\d,]*(?:\.\d+)?(?:\s*(?:million|billion|trillion|thousand|[kKmMbB%]))?(?![A-Za-z_\\^=+\-*/])"
-)
+_DISPLAY_MATH_RE = DISPLAY_MATH_RE
+_INLINE_MATH_RE = INLINE_MATH_RE
+_CURRENCY_TOKEN_RE = CURRENCY_DOLLAR_RE
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _MD_BOLD_RE = re.compile(r"\*\*([^\n*](?:[^\n]*?[^\n*])?)\*\*")
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*([^\n*\s](?:[^\n*]*?[^\n*\s])?)\*(?!\*)")
-_BABELDOC_PH_RE = re.compile(r"</?b\d+>|\{v\d+\}")
 
 _LANG_MAP: dict[str, str] = {
     "zh": ', lang: "zh", region: "CN"',
@@ -154,8 +160,7 @@ def render_typst_prose(
     use_mitex: bool = False,
 ) -> str:
     """Render prose containing inline/display math, `` `...` `` code, and Markdown emphasis."""
-    if "<b" in text or "</b" in text or "{v" in text:
-        text = re.sub(r" {2,}", " ", _BABELDOC_PH_RE.sub(" ", text)).strip()
+    text = strip_babeldoc_placeholders(text)
     tokens = _tokenize_prose(text)
 
     out: list[str] = []
@@ -179,14 +184,7 @@ def render_typst_prose(
                     out.append(render_mitex_expr(clean_body, display=is_display))
                     pos = end
                     continue
-            transpiled = typstify_math(clean_body or body.strip())
-            ok = bool(transpiled) and (
-                math_probe.check(transpiled) if (math_probe is not None and transpiled) else True
-            )
-            if ok and transpiled:
-                out.append(f"$ {transpiled} $" if is_display else f"${transpiled}$")
-            else:
-                out.append(escape_typst(clean_math_fallback_text(body)))
+            out.append(escape_typst(clean_math_fallback_text(body)))
         pos = end
     if pos < len(text):
         out.append(_render_plain_markdown_segment(text[pos:]))

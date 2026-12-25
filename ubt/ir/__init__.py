@@ -1,4 +1,4 @@
-"""UBT v2 canonical immutable Document IR & Content-Addressed BlobStore."""
+"""UBT canonical immutable Document IR & Content-Addressed BlobStore."""
 
 from ubt.ir.blobs import (
     EXT_TO_MEDIA_TYPE,
@@ -15,11 +15,8 @@ from ubt.ir.models import (
     Document,
     ExportOptions,
     FigurePayload,
-    FootnotePayload,
     FormulaPayload,
     HeadingPayload,
-    InlineSpan,
-    InlineSpanKind,
     LayoutVariant,
     ListPayload,
     PageGeometry,
@@ -44,11 +41,8 @@ __all__ = [
     "ExportOptions",
     "FACSIMILE_LAYOUTS",
     "FigurePayload",
-    "FootnotePayload",
     "FormulaPayload",
     "HeadingPayload",
-    "InlineSpan",
-    "InlineSpanKind",
     "LayoutVariant",
     "ListPayload",
     "MAX_BLOB_BYTES",

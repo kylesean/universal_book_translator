@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 from collections.abc import Callable, Sequence
 from typing import Any, Literal
 
@@ -20,6 +19,7 @@ from ubt.engine.qe import (
     score_blocks_comet,
     score_blocks_metricx,
 )
+from ubt.engine.terms import mine_recurring_terms
 from ubt.gates import GateFinding, verify_block
 from ubt.ir import Block
 from ubt.store import (
@@ -53,59 +53,6 @@ class GlossaryCandidate(BaseModel):
     term: str
     occurrences: int
     sample_block_id: str
-
-
-_GLOSSARY_STOPWORDS = frozenset(
-    {
-        "the",
-        "and",
-        "for",
-        "with",
-        "this",
-        "that",
-        "from",
-        "into",
-        "table",
-        "figure",
-        "section",
-        "chapter",
-        "appendix",
-        "introduction",
-        "conclusion",
-        "abstract",
-        "references",
-        "however",
-        "therefore",
-        "although",
-        "because",
-        "where",
-        "which",
-        "while",
-        "when",
-        "what",
-        "these",
-        "those",
-        "their",
-        "there",
-        "in",
-        "on",
-        "at",
-        "to",
-        "of",
-        "by",
-        "as",
-        "an",
-        "we",
-        "it",
-        "is",
-        "are",
-    }
-)
-_ACRONYM_RE = re.compile(r"\b[A-Z][A-Z0-9-]{1,10}\b")
-_CAMEL_TERM_RE = re.compile(r"\b[A-Z][a-z]+[A-Z][A-Za-z0-9]*\b")
-_TITLE_PHRASE_RE = re.compile(
-    r"\b(?:[A-Z][a-z]+(?:-[A-Za-z]+)?)(?:\s+[A-Z][a-z]+(?:-[A-Za-z]+)?){1,3}\b"
-)
 
 
 def run_score_job_qe_heuristic(
@@ -422,45 +369,15 @@ def mine_glossary_candidates(
     limit: int,
     min_occurrences: int,
 ) -> list[GlossaryCandidate]:
-    counts: dict[str, int] = {}
-    canonical: dict[str, str] = {}
-    first_block: dict[str, str] = {}
-
-    for blk in blocks:
-        text = blk.source_text
-        if not text:
-            continue
-        found: list[str] = []
-        found.extend(_TITLE_PHRASE_RE.findall(text))
-        found.extend(_CAMEL_TERM_RE.findall(text))
-        found.extend(_ACRONYM_RE.findall(text))
-        for raw in found:
-            term = raw.strip(" -")
-            key = term.lower()
-            if (
-                len(term) < 2
-                or key in existing_lower
-                or key in _GLOSSARY_STOPWORDS
-                or term.isdigit()
-            ):
-                continue
-            counts[key] = counts.get(key, 0) + 1
-            canonical.setdefault(key, term)
-            first_block.setdefault(key, blk.block_id)
-
-    ranked = sorted(
-        (
-            GlossaryCandidate(
-                term=canonical[k],
-                occurrences=cnt,
-                sample_block_id=first_block[k],
-            )
-            for k, cnt in counts.items()
-            if cnt >= min_occurrences
-        ),
-        key=lambda c: (-c.occurrences, -len(c.term), c.term.lower()),
-    )
-    return ranked[:limit]
+    return [
+        GlossaryCandidate(term=term, occurrences=cnt, sample_block_id=bid)
+        for term, cnt, bid in mine_recurring_terms(
+            blocks,
+            existing_lower=existing_lower,
+            min_occurrences=min_occurrences,
+            limit=limit,
+        )
+    ]
 
 
 def run_suggest_glossary_candidates(

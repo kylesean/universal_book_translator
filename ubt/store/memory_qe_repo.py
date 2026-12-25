@@ -42,7 +42,7 @@ class MemoryQeRepositoryMixin:
     _lock: threading.RLock
     _notify_event_listeners: Callable[[str], None]
 
-    def _tx(self, *, immediate: bool = False) -> AbstractContextManager[None]:
+    def _tx(self, *, immediate: bool = True) -> AbstractContextManager[None]:
         raise NotImplementedError
 
     # --- Model Providers ---------------------------------------------------

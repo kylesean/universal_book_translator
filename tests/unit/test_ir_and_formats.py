@@ -251,14 +251,13 @@ def test_json_escaped_latex_and_xml_control_chars_never_break_exports(tmp_path: 
     """Single-backslash JSON escapes (\\t->TAB, \\b->BS, \\f->FF) must sanitize cleanly across formats."""
     from ubt.core.text_decode import sanitize_xml_text
     from ubt.gates import check_artifact_integrity
-    from ubt.render.typst.math_transpiler import typstify_math
+    from ubt.render.typst.mitex import clean_latex_for_mitex
 
     assert sanitize_xml_text("\text{_head} \x08eta \x0crac{1}{2}\x07") == (
         r"\text{_head} \beta \frac{1}{2}"
     )
-    transpiled = typstify_math("z_1 \\leftarrow \\text{lm}\text{_head}")
-    assert transpiled is not None
-    assert "ext{" not in transpiled
+    cleaned = clean_latex_for_mitex("z_1 \\leftarrow \\text{lm}\text{_head}")
+    assert r"\text{_head}" in cleaned
 
     md_path = tmp_path / "mangled.md"
     md_path.write_text("# Math\n\nPlaceholder paragraph.\n", encoding="utf-8")
@@ -301,10 +300,9 @@ def test_json_escaped_latex_and_xml_control_chars_never_break_exports(tmp_path: 
 def test_vlm_markdown_otsl_and_vector_figure_cropper(tmp_path: Path) -> None:
     """Verify VLM Markdown/OTSL parsing, vector figure cropping, and Typst single-col + math polish."""
     from ubt.formats.pdf.figure_cropper import extract_page_visual_regions
-    from ubt.formats.pdf.vlm_driver import otsl_to_gfm_table, parse_vlm_markdown_blocks
+    from ubt.formats.pdf.vlm_driver import otsl_to_gfm_table, parse_vlm_structured_lines
     from ubt.ir import PageGeometry
     from ubt.render.typst.markup import render_typst_prose
-    from ubt.render.typst.math_transpiler import typstify_math
 
     # 1. VLM Markdown + OTSL + LaTeX delimiter normalization
     raw_vlm = (
@@ -316,7 +314,7 @@ def test_vlm_markdown_otsl_and_vector_figure_cropper(tmp_path: Path) -> None:
         "$$\n\n"
         "<otsl><fcel>Model<fcel>Score<nl><fcel>LoopCD<fcel>73.3<nl></otsl>\n"
     )
-    parsed = parse_vlm_markdown_blocks(raw_vlm)
+    parsed = [ln.text for ln in parse_vlm_structured_lines(raw_vlm)]
     assert parsed[0] == "# Paper Title"
     assert "$R = 32$" in parsed[1]
     assert parsed[2].startswith("![FIGURE 1")
@@ -326,20 +324,11 @@ def test_vlm_markdown_otsl_and_vector_figure_cropper(tmp_path: Path) -> None:
         "<fcel>Model<fcel>Score<nl><fcel>LoopCD<fcel>73.3<nl>"
     )
 
-    # 2. Math transpiler polish: \tag, \xrightarrow, and multiline \\
-    eq_arrow = typstify_math(r"h_0 \xrightarrow{f} h_1 \tag{1}")
-    assert eq_arrow is not None
-    assert "stretch(arrow.r)^(f)" in eq_arrow
-    assert "quad (1)" in eq_arrow
-    eq_multi = typstify_math(r"a = 1 \\ b = 2 \tag{3}")
-    assert eq_multi is not None
-    assert "\\" in eq_multi
-
-    # 3. Markdown bold/italic rendering in Typst prose
-    prose_typ = render_typst_prose("**LoopCD-Hidden** uses *prelude* and $h_R$.")
+    # 2. Markdown bold/italic + MiTeX inline math rendering in Typst prose
+    prose_typ = render_typst_prose("**LoopCD-Hidden** uses *prelude* and $h_R$.", use_mitex=True)
     assert "#strong[LoopCD-Hidden]" in prose_typ
     assert "#emph[prelude]" in prose_typ
-    assert "$h_R$" in prose_typ
+    assert '#mi("h_R");' in prose_typ
 
     # 4. Vector figure clustering + cropping on synthetic diagram PDF & single-col layout respected
     pdf_path = tmp_path / "vector_fig.pdf"

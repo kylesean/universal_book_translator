@@ -25,14 +25,14 @@ from rich.markup import escape as rich_escape
 from rich.table import Table
 
 from ubt import __version__
-from ubt.api.app import collect_doctor_report, run_server
+from ubt.core import parse_pages_spec
 from ubt.engine import (
     OpenAICompatibleClient,
     Settings,
     TranslationEngine,
+    collect_doctor_report,
 )
 from ubt.formats import FACSIMILE_LAYOUTS, ExportFormat, LayoutVariant, PdfParserMode
-from ubt.mcp.server import mcp
 from ubt.store import JobSummary
 
 console = Console()
@@ -84,6 +84,12 @@ def translate_command(
     pdf_password: Annotated[
         str | None, typer.Option("--pdf-password", help="Password for encrypted PDF.")
     ] = None,
+    pages: Annotated[
+        str | None, typer.Option("--pages", help="Optional 1-indexed page subset (e.g. 1-5,10).")
+    ] = None,
+    font_family: Annotated[
+        str | None, typer.Option("--font-family", help="Optional primary font family override.")
+    ] = None,
     provider: Annotated[
         str | None,
         typer.Option("--provider", help="Named provider from SQLite store (defaults to default)."),
@@ -117,6 +123,7 @@ def translate_command(
             profile=profile,
             pdf_parser=parser,
             pdf_render_mode="facsimile" if layout in FACSIMILE_LAYOUTS else "reflow",
+            pages=parse_pages_spec(pages),
             pdf_password=pdf_password,
         )
         job_id = summary.job.job_id
@@ -168,6 +175,7 @@ def translate_command(
             layout=layout,
             output_path=output,
             allow_issues=allow_issues,
+            font_family=font_family,
         )
         console.print(
             f"[bold green]Exported[/] {exp.artifact.path} ({exp.artifact.size_bytes} bytes)"
@@ -556,6 +564,8 @@ def serve_command(
     ] = False,
 ) -> None:
     """Start the UBT REST + SSE server and Web Console."""
+    from ubt.api.app import run_server
+
     try:
         run_server(host=host, port=port, auth_token=auth_token, reload=reload)
     except RuntimeError as exc:
@@ -566,7 +576,9 @@ def serve_command(
 @app.command("mcp")
 def mcp_command() -> None:
     """Run the UBT stdio MCP server for external AI Agents."""
-    mcp.run(transport="stdio")
+    from ubt.mcp._entrypoint import main as mcp_main
+
+    mcp_main()
 
 
 @config_app.command("show")
@@ -574,12 +586,15 @@ def config_show() -> None:
     """Show effective UBT settings (secrets redacted)."""
     cfg = Settings()
     payload = cfg.model_dump(mode="json")
-    if payload.get("api_key"):
-        payload["api_key"] = "***"
-    if payload.get("api_token"):
-        payload["api_token"] = "***"
-    if payload.get("vlm_api_key"):
-        payload["vlm_api_key"] = "***"
+    for secret_key in (
+        "api_key",
+        "api_token",
+        "vlm_api_key",
+        "vlm_fallback_api_key",
+        "strong_api_key",
+    ):
+        if payload.get(secret_key):
+            payload[secret_key] = "***"
     typer.echo(json.dumps(payload, indent=2, ensure_ascii=False))
 
 
@@ -596,7 +611,7 @@ def config_init() -> None:
 def doctor_command(
     as_json: Annotated[bool, typer.Option("--json", help="Emit JSON output.")] = False,
 ) -> None:
-    """Check runtime prerequisites (Python, PyMuPDF, Typst, optional scan extra, LLM config)."""
+    """Check runtime prerequisites (Python, PyMuPDF, Typst, MiTeX, BabelDOC, QE, Cascade, LLM config)."""
     report = collect_doctor_report(Settings())
     if as_json:
         typer.echo(report.model_dump_json(indent=2))

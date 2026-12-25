@@ -28,7 +28,6 @@ from ubt.formats.pdf.codec import PdfCodec, _sort_pdf_blocks_reading_order
 from ubt.formats.pdf.vlm_driver import (
     _coerce_vlm_bbox,
     otsl_to_gfm_table,
-    parse_vlm_markdown_blocks,
     parse_vlm_structured_lines,
 )
 from ubt.gates.invariants import (
@@ -51,8 +50,7 @@ from ubt.ir import (
 from ubt.mcp.server import _validate_source_path
 from ubt.render.typst.compiler import build_typst_source
 from ubt.render.typst.markup import render_typst_prose, typst_lang_arguments
-from ubt.render.typst.math_ast_transpiler import transpile_latex_ast
-from ubt.render.typst.math_transpiler import typstify_math
+from ubt.render.typst.mitex import clean_math_fallback_text, escape_mitex_string, render_mitex_expr
 from ubt.render.typst.typst_math_probe import TypstMathProbe
 from ubt.store.models import GlossaryTerm
 from ubt.store.sqlite import SqliteJobStore
@@ -304,29 +302,17 @@ def test_blobstore_svg_hardening_and_html_media_type_escape(tmp_path: Path) -> N
 
 
 def test_typst_math_security_recursion_symbols_and_ast() -> None:
-    # \\# code-mode bypass rejected
-    assert typstify_math(r"a \\#(1+2)") is None
-    assert typstify_math("$x + y$") is None
-    # Deeply nested \frac fails closed cleanly without RecursionError
-    deep = r"\frac{" * 1000 + "1" + "}{1}" * 1000
-    assert typstify_math(deep) is None
-    # \Leftarrow maps to arrow.l.double, not <=
-    assert typstify_math(r"A \Leftarrow B") == "A arrow.l.double B"
-    # \text{loss and product} stays a single upright label
-    assert typstify_math(r"\text{loss and product}") == '#"loss and product"'
-    # Backslash inside CJK label is escaped for Typst string literal
-    assert typstify_math(r"\text{总\}") == '#"总\\\\"'
-    # Bracketed matrix entry [x] is preserved (not stripped as alignment arg)
-    assert (
-        transpile_latex_ast(
-            r"\begin{pmatrix} [x] & y \\ z & w \end{pmatrix}",
-            leaf_transpiler=typstify_math,
-        )
-        == "mat([x], y; z, w)"
-    )
-    # TypstMathProbe does not strip single $ and rejects bare $
-    assert TypstMathProbe._normalize("$x + y$") == "$x + y$"
-    assert TypstMathProbe().check("$x + y$") is False
+    # Quotes and backslashes inside MiTeX string literals are safely escaped
+    escaped = escape_mitex_string(r'\text{"quote"} \alpha')
+    assert r"\\" in escaped and r"\"" in escaped
+    expr = render_mitex_expr(r"A \Leftarrow B", display=False)
+    assert expr.startswith('#mi("') and expr.endswith('");')
+    # Readable fallback handles fractions & Greek without RecursionError on deeply nested braces
+    deep = r"\frac{" * 200 + "1" + "}{1}" * 200
+    assert isinstance(clean_math_fallback_text(deep), str)
+    assert clean_math_fallback_text(r"\frac{\alpha}{\beta}") == "(α)/(β)"
+    # Empty LaTeX is rejected cleanly by TypstMathProbe
+    assert TypstMathProbe().check_mitex("   ") is False
 
 
 def test_typst_prose_currency_display_math_and_regional_fonts(tmp_path: Path) -> None:
@@ -334,7 +320,9 @@ def test_typst_prose_currency_display_math_and_regional_fonts(tmp_path: Path) ->
         r"The price rose from \$5 to \$10."
     )
     assert render_typst_prose("Costs $5 and $10.") == r"Costs \$5 and \$10."
-    assert render_typst_prose("Equation $$x^2$$ here.") == "Equation $ x^2 $ here."
+    assert render_typst_prose("Equation $$x^2$$ here.", use_mitex=True) == (
+        'Equation #mitex("x^2"); here.'
+    )
     assert typst_lang_arguments("zh-hk") == ', lang: "zh", region: "HK"'
     assert typst_lang_arguments("zh-hant") == ', lang: "zh", region: "TW"'
 
@@ -443,7 +431,7 @@ def test_gates_currency_math_cjk_glossary_ragged_table_and_major_block(tmp_path:
 def test_vlm_parser_pdf_edge_cases_and_core_helpers(tmp_path: Path) -> None:
     # Multi-code-block page must NOT strip outer fences
     two_fences = "```python\nx = 1\n```\n\nProse in middle.\n\n```bash\necho hi\n```"
-    blocks = parse_vlm_markdown_blocks(two_fences)
+    blocks = [ln.text for ln in parse_vlm_structured_lines(two_fences)]
     assert len(blocks) == 3
     assert blocks[0].startswith("```python")
     assert blocks[1] == "Prose in middle."
@@ -451,14 +439,14 @@ def test_vlm_parser_pdf_edge_cases_and_core_helpers(tmp_path: Path) -> None:
 
     # Code fence regex literals containing \(...\) must NOT be rewritten to $...$
     code_with_parens = "```python\npat = r'\\(abc\\)'\n```\n\nMath \\(x + 1\\)."
-    blocks2 = parse_vlm_markdown_blocks(code_with_parens)
+    blocks2 = [ln.text for ln in parse_vlm_structured_lines(code_with_parens)]
     assert r"\(abc\)" in blocks2[0]
     assert "$x + 1$" in blocks2[1]
 
     # OTSL merged cell tags <lcel>/<ucel>/<xcel> and case-insensitive <NL>
     otsl = "<otsl><fcel>A<lcel><NL><fcel>1<fcel>2<NL></otsl>"
     assert "| A |  |" in otsl_to_gfm_table(otsl)
-    assert any("| A |" in b for b in parse_vlm_markdown_blocks(otsl))
+    assert any("| A |" in ln.text for ln in parse_vlm_structured_lines(otsl))
 
     # Explicit coord_system="points" preserves point coordinates without multiplying by page size
     assert _coerce_vlm_bbox(

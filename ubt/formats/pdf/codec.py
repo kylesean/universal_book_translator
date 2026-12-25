@@ -299,7 +299,7 @@ class PdfCodec:
                     order=order,
                     payload=payload,
                     translatable=translatable,
-                    anchor=SourceAnchor(page=selected[0] if selected else 1, source_file=path.name),
+                    anchor=SourceAnchor(page=None, source_file=path.name),
                     facsimile_source=raw,
                 )
             )
@@ -802,9 +802,7 @@ def _authenticate_or_raise(doc: Any, path: Path, password: str | None) -> None:
         return
     if password:
         raise DocumentParseError(f"Incorrect PDF password; could not decrypt: {path}")
-    raise DocumentParseError(
-        f"PDF is password-protected or encrypted; pass --pdf-password (or UBT_PDF_PASSWORD): {path}"
-    )
+    raise DocumentParseError(f"PDF is password-protected or encrypted; pass --pdf-password: {path}")
 
 
 def _extract_raw_block_text(raw: dict[str, Any]) -> str:

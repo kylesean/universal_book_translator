@@ -23,16 +23,6 @@ LayoutVariant = Literal[
     "facsimile-bilingual",
 ]
 FACSIMILE_LAYOUTS: frozenset[str] = frozenset({"facsimile", "facsimile-bilingual"})
-InlineSpanKind = Literal[
-    "text",
-    "bold",
-    "italic",
-    "code",
-    "math",
-    "link",
-    "superscript",
-    "footnote_ref",
-]
 
 
 class SourceAnchor(BaseModel):
@@ -45,22 +35,11 @@ class SourceAnchor(BaseModel):
     source_file: str | None = None
 
 
-class InlineSpan(BaseModel):
-    """Formatted inline run inside prose, headings, or captions."""
-
-    model_config = ConfigDict(frozen=True)
-
-    kind: InlineSpanKind = "text"
-    text: str
-    href: str | None = None
-
-
 class ParagraphPayload(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     kind: Literal["paragraph"] = "paragraph"
     text: str
-    spans: tuple[InlineSpan, ...] = ()
 
 
 class HeadingPayload(BaseModel):
@@ -116,7 +95,6 @@ class FormulaPayload(BaseModel):
     kind: Literal["formula"] = "formula"
     latex: str
     display: bool = True
-    fallback_asset: AssetRef | None = None
 
 
 class CodePayload(BaseModel):
@@ -135,14 +113,6 @@ class FigurePayload(BaseModel):
     caption: str | None = None
 
 
-class FootnotePayload(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    kind: Literal["footnote"] = "footnote"
-    label: str
-    text: str
-
-
 class QuotePayload(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -159,7 +129,6 @@ BlockPayload = Annotated[
     | FormulaPayload
     | CodePayload
     | FigurePayload
-    | FootnotePayload
     | QuotePayload,
     Field(discriminator="kind"),
 ]
@@ -188,8 +157,6 @@ class Block(BaseModel):
         """Canonical plain/markdown text sent to translation & invariant gates."""
         p = self.payload
         if isinstance(p, (ParagraphPayload, HeadingPayload, QuotePayload)):
-            return p.text
-        if isinstance(p, FootnotePayload):
             return p.text
         if isinstance(p, ListPayload):
             return "\n".join(
@@ -322,11 +289,8 @@ __all__ = [
     "ExportOptions",
     "FACSIMILE_LAYOUTS",
     "FigurePayload",
-    "FootnotePayload",
     "FormulaPayload",
     "HeadingPayload",
-    "InlineSpan",
-    "InlineSpanKind",
     "LayoutVariant",
     "ListPayload",
     "PageGeometry",

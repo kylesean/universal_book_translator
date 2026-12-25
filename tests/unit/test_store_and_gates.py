@@ -106,10 +106,25 @@ def test_sqlite_job_store_lifecycle_leases_tm_glossary_and_summary(tmp_path: Pat
 
         # Wrong claim token must be rejected
         with pytest.raises(PermissionError, match="Invalid claim token"):
-            store.complete_work_unit("job_1", "wu_0000", "wrong-token")
+            store.submit_work_unit_atomic(
+                job_id="job_1",
+                work_unit_id="wu_0000",
+                claim_token="wrong-token",
+                block_updates=[("b00000", "引言", "verified")],
+                gate_updates={},
+                tm_updates=[],
+                work_unit_status="verified",
+            )
 
-        store.update_block_translation("job_1", "b00000", "引言", status="verified")
-        store.complete_work_unit("job_1", "wu_0000", token0, status="verified")
+        store.submit_work_unit_atomic(
+            job_id="job_1",
+            work_unit_id="wu_0000",
+            claim_token=token0,
+            block_updates=[("b00000", "引言", "verified")],
+            gate_updates={},
+            tm_updates=[],
+            work_unit_status="verified",
+        )
 
         # Gate results, glossary, TM, events, artifacts
         store.replace_block_gate_results(
@@ -171,21 +186,28 @@ def test_async_actor_concurrent_writes(tmp_path: Path) -> None:
             )
             await asyncio.gather(
                 store.run(
-                    store.update_block_translation, "job_async", "b00000", "引言", status="verified"
+                    store.edit_block_atomic,
+                    "job_async",
+                    "b00000",
+                    "引言",
+                    status="verified",
+                    gate_results=(),
                 ),
                 store.run(
-                    store.update_block_translation,
+                    store.edit_block_atomic,
                     "job_async",
                     "b00001",
                     "自注意力段落",
                     status="verified",
+                    gate_results=(),
                 ),
                 store.run(
-                    store.update_block_translation,
+                    store.edit_block_atomic,
                     "job_async",
                     "b00002",
                     "| 模型 | 分数 |\n| --- | --- |\n| 基础 | 27.3 |\n| 大型 | 28.4 |",
                     status="verified",
+                    gate_results=(),
                 ),
             )
             tmap = await store.run(store.get_translations_map, "job_async")

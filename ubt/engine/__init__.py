@@ -7,6 +7,7 @@ from ubt.engine.book_memory import (
     prescan_book_memory_with_llm,
 )
 from ubt.engine.config import Settings
+from ubt.engine.doctor import DoctorCheckItem, DoctorReport, collect_doctor_report
 from ubt.engine.fingerprint import (
     IncrementalRecompilePlan,
     StaleBlockInfo,
@@ -66,6 +67,8 @@ __all__ = [
     "DEFAULT_COMETKIWI_MODEL",
     "DEFAULT_METRICX_MODEL",
     "DEFAULT_XCOMET_MODEL",
+    "DoctorCheckItem",
+    "DoctorReport",
     "ExportResult",
     "GlossaryCandidate",
     "IncrementalRecompilePlan",
@@ -87,6 +90,7 @@ __all__ = [
     "build_prescan_digest",
     "build_qe_scoring_context",
     "classify_risk_level",
+    "collect_doctor_report",
     "comet_available",
     "compute_job_fingerprints",
     "inspect_stale_blocks",

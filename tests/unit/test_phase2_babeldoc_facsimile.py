@@ -429,7 +429,8 @@ def test_preflight_auto_recommends_pdf_mode_and_api_doctor_contracts(
 
     monkeypatch.setattr("ubt.api.helpers.babeldoc_available", lambda: True)
     monkeypatch.setattr("ubt.api.app.babeldoc_available", lambda: True)
-    monkeypatch.setattr("ubt.api.app.babeldoc_version", lambda: "0.8.2")
+    monkeypatch.setattr("ubt.engine.doctor.babeldoc_available", lambda: True)
+    monkeypatch.setattr("ubt.engine.doctor.babeldoc_version", lambda: "0.8.2")
 
     res_multi = assess_document_file(multi_pdf, filename=multi_pdf.name)
     assert res_multi["recommended_pdf_mode"] == "facsimile"

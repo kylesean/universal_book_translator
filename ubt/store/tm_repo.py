@@ -29,7 +29,7 @@ class TmRepositoryMixin:
     _lock: threading.RLock
     _vec_enabled: bool
 
-    def _tx(self, *, immediate: bool = False) -> AbstractContextManager[None]:
+    def _tx(self, *, immediate: bool = True) -> AbstractContextManager[None]:
         raise NotImplementedError
 
     def _init_vec_extension_unlocked(self) -> None:

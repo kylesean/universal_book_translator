@@ -4,13 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import importlib.util
 import json
 import os
 import re
 import secrets
 import shutil
-import sys
 import threading
 import time
 import uuid
@@ -35,7 +33,6 @@ from fastapi import (
 )
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -49,11 +46,35 @@ from ubt.api.helpers import (
     render_pdf_page_png,
     validate_provider_url,
 )
+from ubt.api.schemas import (
+    AssessResponse,
+    AuthSessionRequest,
+    BulkEvictTmRequest,
+    CascadePolishRequest,
+    ClaimWorkRequest,
+    ClaimWorkResponse,
+    CreateJobRequest,
+    EditBlockRequest,
+    ExportJobRequest,
+    PrescanBookMemoryRequest,
+    ProviderProbeResult,
+    RecompileRequest,
+    RefineBlockRequest,
+    ScoreQeRequest,
+    SubmitWorkRequest,
+    SystemInfoResponse,
+    UpdateBookMemoryRequest,
+    UpsertEntitiesRequest,
+    UpsertGlossaryRequest,
+    UpsertProviderRequest,
+)
 from ubt.core.exceptions import DocumentParseError
 from ubt.engine import (
     BlockEditResult,
     BlockRefineResult,
-    ClaimedWorkPackage,
+    CascadeReport,
+    DoctorCheckItem,
+    DoctorReport,
     ExportResult,
     GlossaryCandidate,
     IncrementalRecompilePlan,
@@ -61,25 +82,21 @@ from ubt.engine import (
     Settings,
     SubmitWorkResult,
     TranslationEngine,
+    collect_doctor_report,
     comet_available,
     qe_local_available,
 )
 from ubt.formats import (
     SUPPORTED_SUFFIXES,
-    ExportFormat,
-    LayoutVariant,
     PdfParserMode,
     PdfRenderMode,
 )
-from ubt.formats.pdf import resolve_vlm_preset
-from ubt.render.facsimile import babeldoc_available, babeldoc_version
-from ubt.render.typst import MITEX_VERSION, mitex_available, typst_available, typst_version
+from ubt.render.facsimile import babeldoc_available
 from ubt.store import (
     ArtifactRecord,
     BlockRecord,
+    BlockState,
     BookMemoryRecord,
-    ChapterMemory,
-    EntityEntry,
     GateResultRecord,
     GlossaryTerm,
     JobRecord,
@@ -101,162 +118,6 @@ def _validate_job_id(job_id: str) -> str:
     return job_id
 
 
-class CreateJobRequest(BaseModel):
-    source_path: str
-    target_lang: str = "zh"
-    profile: str = "general"
-    pdf_parser: PdfParserMode = "auto"
-    pdf_render_mode: PdfRenderMode | None = None
-    pages: str | None = None
-    pdf_password: str | None = None
-    provider: str | None = None
-    run_llm: bool = False
-    dry_run: bool = False
-
-
-class UpsertProviderRequest(BaseModel):
-    api_base: str
-    model: str
-    api_key: str | None = None
-    timeout_s: float = Field(default=120.0, ge=5.0, le=600.0)
-    max_concurrency: int = Field(default=4, ge=1, le=32)
-    is_default: bool = False
-
-
-class ProviderProbeResult(BaseModel):
-    ok: bool
-    status_code: int | None = None
-    latency_ms: int
-    detail: str
-
-
-class AssessResponse(BaseModel):
-    filename: str
-    format: str
-    page_count: int | None = None
-    estimated_blocks: int
-    estimated_chars: int
-    estimated_tokens: int
-    encrypted: bool = False
-    recommended_parser: PdfParserMode = "auto"
-    recommended_pdf_mode: PdfRenderMode = "reflow"
-    recommended_layout: LayoutVariant = "single"
-    recommended_pdf_mode_reason: str = "long_form_book"
-    facsimile_available: bool = False
-
-
-class BulkEvictTmRequest(BaseModel):
-    query: str | None = None
-    target_lang: str | None = None
-
-
-class ClaimWorkRequest(BaseModel):
-    worker_id: str = "api-worker"
-    limit: int = Field(default=1, ge=1, le=8)
-    lease_seconds: int = Field(default=600, ge=30, le=3600)
-
-
-class SubmitWorkRequest(BaseModel):
-    work_unit_id: str
-    claim_token: str
-    translations: dict[str, str]
-    discovered_entities: list[EntityEntry] | None = None
-
-
-class UpdateBookMemoryRequest(BaseModel):
-    book_summary: str | None = None
-    style_guide: str | None = None
-    chapters: list[ChapterMemory] | None = None
-    entities: list[EntityEntry] | None = None
-
-
-class UpsertEntitiesRequest(BaseModel):
-    entities: list[EntityEntry]
-    override_locked: bool = False
-
-
-class PrescanBookMemoryRequest(BaseModel):
-    provider: str | None = None
-    dry_run: bool = False
-    force: bool = False
-
-
-class EditBlockRequest(BaseModel):
-    translated_text: str
-
-
-class ScoreQeRequest(BaseModel):
-    backend: Literal[
-        "auto", "heuristic", "metricx", "cometkiwi", "xcomet", "llm_critique", "hybrid"
-    ] = "auto"
-    model_name: str | None = None
-    critique_top_k: int = Field(default=5, ge=1, le=30)
-    provider: str | None = None
-    dry_run: bool = False
-
-
-class RefineBlockRequest(BaseModel):
-    provider: str | None = None
-    dry_run: bool = False
-    apply: bool = False
-
-
-class RecompileRequest(BaseModel):
-    block_ids: list[str] | None = None
-    execute: bool = False
-    provider: str | None = None
-    dry_run: bool = False
-
-
-class ExportJobRequest(BaseModel):
-    export_format: ExportFormat = "pdf"
-    layout: LayoutVariant = "single"
-    allow_issues: bool = False
-    font_family: str | None = None
-
-
-class UpsertGlossaryRequest(BaseModel):
-    scope: str = "global"
-    source_term: str
-    target_term: str
-    strict: bool = True
-    notes: str = ""
-
-
-class DoctorCheckItem(BaseModel):
-    name: str
-    ok: bool
-    detail: str
-
-
-class DoctorReport(BaseModel):
-    version: str
-    ok: bool
-    checks: list[DoctorCheckItem]
-
-
-class SystemInfoResponse(BaseModel):
-    version: str
-    auth_enabled: bool
-    data_dir: str | None = None
-    model: str | None = None
-    api_base: str | None = None
-    api_key_configured: bool | None = None
-    pdf_parser_default: PdfParserMode | None = None
-    facsimile_available: bool | None = None
-    qe_local_available: bool | None = None
-    comet_available: bool | None = None
-
-
-class AuthSessionRequest(BaseModel):
-    token: str = Field(min_length=1)
-
-
-class ClaimWorkResponse(BaseModel):
-    job_id: str
-    packages: list[ClaimedWorkPackage]
-
-
 def assert_safe_bind(host: str, token: str | None) -> None:
     """Enforce Security-by-Default: refuse non-loopback bind unless explicit API token is set."""
     if host.strip().lower() not in _LOOPBACK_HOSTS and not (token and token.strip()):
@@ -264,79 +125,6 @@ def assert_safe_bind(host: str, token: str | None) -> None:
             f"Refusing to bind UBT API to non-loopback host {host!r} without an explicit "
             "UBT_API_TOKEN (or --auth-token)."
         )
-
-
-def collect_doctor_report(settings: Settings) -> DoctorReport:
-    """Inspect runtime prerequisites cleanly."""
-    py_ver = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
-    has_pymupdf = importlib.util.find_spec("pymupdf") is not None
-    has_typst = typst_available()
-    t_ver = typst_version() if has_typst else None
-    has_mitex = mitex_available()
-    has_babeldoc = babeldoc_available()
-    babeldoc_ver = babeldoc_version() if has_babeldoc else None
-    has_qe_local = qe_local_available()
-    has_comet = comet_available()
-    vlm_ep = (
-        settings.vlm_endpoint or os.environ.get("UBT_VLM_ENDPOINT") or "http://127.0.0.1:9090/v1"
-    )
-    vlm_model = settings.vlm_model or os.environ.get("UBT_VLM_MODEL") or "xiaomi-ocr-0"
-    vlm_preset = resolve_vlm_preset(vlm_model, settings.vlm_preset)
-    has_key = bool(settings.api_key and settings.api_key.get_secret_value().strip())
-
-    checks = [
-        DoctorCheckItem(name="python", ok=sys.version_info >= (3, 12), detail=py_ver),
-        DoctorCheckItem(
-            name="pymupdf", ok=has_pymupdf, detail="installed" if has_pymupdf else "missing"
-        ),
-        DoctorCheckItem(name="typst", ok=has_typst, detail=t_ver or "binary not found on PATH"),
-        DoctorCheckItem(
-            name="mitex",
-            ok=has_mitex,
-            detail=f"bundled offline (@local/mitex:{MITEX_VERSION})"
-            if has_mitex
-            else "offline package missing",
-        ),
-        DoctorCheckItem(
-            name="babeldoc_facsimile",
-            ok=True,
-            detail=f"installed ({babeldoc_ver})"
-            if has_babeldoc
-            else "optional extra not installed (install: uv sync --extra facsimile)",
-        ),
-        DoctorCheckItem(
-            name="qe_engine",
-            ok=True,
-            detail=(
-                "layer0 built-in"
-                + (" + MetricX-24 (transformers/torch)" if has_qe_local else "")
-                + (" + COMET/XCOMET" if has_comet else "")
-                + ("" if has_qe_local else " (optional neural QE: uv sync --extra qe)")
-            ),
-        ),
-        DoctorCheckItem(
-            name="vision_vlm_parser",
-            ok=True,
-            detail=f"{vlm_model} (preset={vlm_preset}) @ {vlm_ep}"
-            + (
-                f" [fallback={settings.vlm_fallback_endpoint}]"
-                if settings.vlm_fallback_endpoint
-                else ""
-            ),
-        ),
-        DoctorCheckItem(
-            name="llm_api_key",
-            ok=True,
-            detail=f"configured ({settings.model})"
-            if has_key
-            else "unset (configure in Web Console Providers, MCP Agent, or UBT_API_KEY)",
-        ),
-    ]
-    return DoctorReport(
-        version=__version__,
-        ok=all(c.ok for c in checks),
-        checks=checks,
-    )
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -492,6 +280,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dry_run: bool,
         provider_name: str | None = None,
         repair_flagged: bool = False,
+        strong_model: str | None = None,
+        strong_provider: str | None = None,
+        enable_cascade: bool | None = None,
     ) -> bool:
         existing = active_tasks.get(job_id)
         if existing is not None and not existing.done():
@@ -502,6 +293,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 dry_run=dry_run,
                 provider_name=provider_name,
                 repair_flagged=repair_flagged,
+                strong_model=strong_model,
+                strong_provider=strong_provider,
+                enable_cascade=enable_cascade,
             )
         )
         active_tasks[job_id] = task
@@ -518,8 +312,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dry_run: bool,
         provider_name: str | None = None,
         repair_flagged: bool = False,
+        strong_model: str | None = None,
+        strong_provider: str | None = None,
+        enable_cascade: bool | None = None,
     ) -> None:
         client: Any = None
+        strong_resolved: tuple[Any, int, str] | None = None
         try:
             job = await engine.store.run(engine.store.get_job, job_id)
             if job is None:
@@ -530,11 +328,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 dry_run=dry_run,
                 provider_name=provider_name,
             )
+            eff_cascade = False if dry_run else enable_cascade
+            if eff_cascade is not False and (strong_model or strong_provider):
+                strong_resolved = await engine.store.run(
+                    engine.resolve_strong_llm_client,
+                    target_lang=job.target_lang,
+                    dry_run=dry_run,
+                    strong_provider_name=strong_provider,
+                    strong_model=strong_model,
+                )
             await engine.run_llm_worker(
                 job_id,
                 llm_client=client,
                 concurrency=max_conc,
                 repair_flagged=repair_flagged,
+                strong_client=strong_resolved[0] if strong_resolved else None,
+                strong_concurrency=strong_resolved[1] if strong_resolved else None,
+                strong_model_name=strong_resolved[2] if strong_resolved else "",
+                enable_cascade=eff_cascade,
             )
         except asyncio.CancelledError:
             raise
@@ -543,6 +354,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if isinstance(client, OpenAICompatibleClient):
                 await client.aclose()
+            if strong_resolved and isinstance(strong_resolved[0], OpenAICompatibleClient):
+                await strong_resolved[0].aclose()
 
     def _allowed_source_roots() -> list[Path]:
         allowed = cfg.parsed_allowed_dirs()
@@ -606,6 +419,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             facsimile_available=babeldoc_available(),
             qe_local_available=qe_local_available(),
             comet_available=comet_available(),
+            strong_model=cfg.strong_model,
+            cascade_enabled=cfg.cascade_enabled,
+            cascade_qe_threshold=cfg.cascade_qe_threshold,
+            cascade_max_fraction=cfg.cascade_max_fraction,
         )
 
     # --- Model Providers ---------------------------------------------------
@@ -734,7 +551,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail="Running translation worker",
             )
             _schedule_job_background(
-                summary.job.job_id, dry_run=req.dry_run, provider_name=req.provider
+                summary.job.job_id,
+                dry_run=req.dry_run,
+                provider_name=req.provider,
+                strong_model=req.strong_model,
+                strong_provider=req.strong_provider,
+                enable_cascade=req.enable_cascade,
             )
             refreshed = await engine.store.run(engine.store.get_job_summary, summary.job.job_id)
             if refreshed is not None:
@@ -796,6 +618,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         pages: Annotated[str | None, Form()] = None,
         pdf_password: Annotated[str | None, Form()] = None,
         provider: Annotated[str | None, Form()] = None,
+        strong_model: Annotated[str | None, Form()] = None,
+        strong_provider: Annotated[str | None, Form()] = None,
+        enable_cascade: Annotated[bool | None, Form()] = None,
         run_llm: Annotated[bool, Form()] = False,
         dry_run: Annotated[bool, Form()] = False,
         glossary_file: Annotated[UploadFile | None, File()] = None,
@@ -870,7 +695,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail="Running translation worker",
             )
             _schedule_job_background(
-                summary.job.job_id, dry_run=dry_run, provider_name=provider or None
+                summary.job.job_id,
+                dry_run=dry_run,
+                provider_name=provider or None,
+                strong_model=strong_model or None,
+                strong_provider=strong_provider or None,
+                enable_cascade=enable_cascade,
             )
             refreshed = await engine.store.run(engine.store.get_job_summary, summary.job.job_id)
             if refreshed is not None:
@@ -920,6 +750,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         dry_run: bool = False,
         provider: str | None = None,
         repair_flagged: bool = False,
+        strong_model: str | None = None,
+        strong_provider: str | None = None,
+        enable_cascade: bool | None = None,
     ) -> dict[str, Any]:
         _validate_job_id(job_id)
         job = await engine.store.run(engine.store.get_job, job_id)
@@ -939,12 +772,50 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             dry_run=dry_run,
             provider_name=provider,
             repair_flagged=repair_flagged,
+            strong_model=strong_model,
+            strong_provider=strong_provider,
+            enable_cascade=enable_cascade,
         )
         return {
             "job_id": job_id,
             "status": "running",
             "already_running": not started,
         }
+
+    @router.post("/jobs/{job_id}/cascade", response_model=CascadeReport)
+    async def cascade_polish_job(
+        job_id: str, req: CascadePolishRequest | None = None
+    ) -> CascadeReport:
+        _validate_job_id(job_id)
+        body = req or CascadePolishRequest()
+        job = await engine.store.run(engine.store.get_job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        resolved = await engine.store.run(
+            engine.resolve_strong_llm_client,
+            target_lang=job.target_lang,
+            dry_run=body.dry_run,
+            strong_provider_name=body.strong_provider,
+            strong_model=body.strong_model,
+        )
+        if resolved is None:
+            raise HTTPException(
+                status_code=400,
+                detail="No strong model configured (pass strong_model, strong_provider, or set UBT_STRONG_MODEL)",
+            )
+        strong_client, strong_conc, strong_name = resolved
+        try:
+            return await engine.run_cascade_polish(
+                job_id,
+                strong_client=strong_client,
+                strong_model_name=strong_name,
+                concurrency=strong_conc,
+                qe_threshold=body.qe_threshold,
+                max_fraction=body.max_fraction,
+            )
+        finally:
+            if isinstance(strong_client, OpenAICompatibleClient):
+                await strong_client.aclose()
 
     @router.get("/jobs/{job_id}/stale", response_model=IncrementalRecompilePlan)
     async def inspect_stale_job_blocks(job_id: str) -> IncrementalRecompilePlan:
@@ -981,6 +852,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     job_id,
                     dry_run=body.dry_run,
                     provider_name=body.provider,
+                    strong_model=body.strong_model,
+                    strong_provider=body.strong_provider,
+                    enable_cascade=body.enable_cascade,
                 )
         return plan
 
@@ -1070,7 +944,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @router.get("/jobs/{job_id}/blocks", response_model=list[BlockRecord])
     async def list_blocks(
         job_id: str,
-        status_filter: str | None = None,
+        status_filter: BlockState | None = None,
         sort_by: Literal["seq", "risk"] = "seq",
     ) -> list[BlockRecord]:
         _validate_job_id(job_id)
@@ -1221,6 +1095,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @router.get("/jobs/{job_id}/issues", response_model=list[GateResultRecord])
     async def list_issues(job_id: str) -> list[GateResultRecord]:
         _validate_job_id(job_id)
+        job = await engine.store.run(engine.store.get_job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
         return await engine.store.run(engine.store.list_gate_results, job_id, only_failed=True)
 
     @router.get("/jobs/{job_id}/glossary-candidates", response_model=list[GlossaryCandidate])
@@ -1349,6 +1226,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 layout=req.layout,
                 allow_issues=req.allow_issues,
                 font_family=req.font_family,
+                fallback_to_reflow=req.fallback_to_reflow,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1360,6 +1238,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @router.get("/jobs/{job_id}/artifacts", response_model=list[ArtifactRecord])
     async def list_artifacts(job_id: str) -> list[ArtifactRecord]:
         _validate_job_id(job_id)
+        job = await engine.store.run(engine.store.get_job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
         return await engine.store.run(engine.store.list_artifacts, job_id)
 
     @router.get("/jobs/{job_id}/artifacts/{artifact_id}")

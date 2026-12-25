@@ -66,13 +66,6 @@ class ZipReadBudget:
             return False
         return True
 
-    def allow(self, name: str, size: int) -> bool:
-        """Whether a *size*-byte member may be read; charge it when allowed."""
-        if not self.check(name, size):
-            return False
-        self.spent += size
-        return True
-
 
 def read_member(
     zf: zipfile.ZipFile, name: str, budget: ZipReadBudget | None = None
