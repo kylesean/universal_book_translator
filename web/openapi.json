@@ -540,6 +540,49 @@
         }
       }
     },
+    "/api/jobs/{job_id}/pause": {
+      "post": {
+        "summary": "Pause Job",
+        "operationId": "pause_job_api_jobs__job_id__pause_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  },
+                  "title": "Response Pause Job Api Jobs  Job Id  Pause Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}/cancel": {
       "post": {
         "summary": "Cancel Job",
@@ -3990,6 +4033,7 @@
               "created",
               "planned",
               "running",
+              "paused",
               "verifying",
               "completed",
               "failed",
@@ -4102,6 +4146,14 @@
             "type": "integer",
             "title": "Open Major Issues"
           },
+          "remaining_src_chars": {
+            "type": "integer",
+            "title": "Remaining Src Chars",
+            "default": 0
+          },
+          "usage": {
+            "$ref": "#/components/schemas/JobUsageRecord"
+          },
           "artifacts": {
             "items": {
               "$ref": "#/components/schemas/ArtifactRecord"
@@ -4125,6 +4177,43 @@
           "open_major_issues"
         ],
         "title": "JobSummary"
+      },
+      "JobUsageRecord": {
+        "properties": {
+          "prompt_tokens": {
+            "type": "integer",
+            "title": "Prompt Tokens",
+            "default": 0
+          },
+          "completion_tokens": {
+            "type": "integer",
+            "title": "Completion Tokens",
+            "default": 0
+          },
+          "cached_tokens": {
+            "type": "integer",
+            "title": "Cached Tokens",
+            "default": 0
+          },
+          "llm_requests": {
+            "type": "integer",
+            "title": "Llm Requests",
+            "default": 0
+          },
+          "translated_src_chars": {
+            "type": "integer",
+            "title": "Translated Src Chars",
+            "default": 0
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "title": "Elapsed Ms",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "title": "JobUsageRecord",
+        "description": "Cumulative LLM token, prompt-cache, and throughput telemetry for a job."
       },
       "PrescanBookMemoryRequest": {
         "properties": {

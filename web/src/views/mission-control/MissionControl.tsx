@@ -10,7 +10,9 @@ import {
   Download,
   Eye,
   FileOutput,
+  Gauge,
   Loader2,
+  Pause,
   Play,
   PlusCircle,
   RefreshCw,
@@ -46,6 +48,7 @@ import {
   type ArtifactRecord,
   type ExportFormat,
   type JobEventFrame,
+  type JobUsageRecord,
   type LayoutVariant,
 } from '@/api/client'
 import {
@@ -58,6 +61,7 @@ import {
   useJobStale,
   useJobs,
   useJobSummary,
+  usePauseJob,
   useProviders,
   useRunJob,
   useSystemInfo,
@@ -76,6 +80,8 @@ import { BookMemoryPanel } from './BookMemoryPanel'
 import {
   classifyEventLevel,
   describeEvent,
+  formatCompactCount,
+  formatEtaSeconds,
   statusBadgeTone,
   type LogLevel,
 } from './eventHelpers'
@@ -99,6 +105,7 @@ export function MissionControl() {
   const { data: providers = [] } = useProviders()
 
   const runMutation = useRunJob(activeJobId)
+  const pauseMutation = usePauseJob(activeJobId)
   const cancelMutation = useCancelJob(activeJobId)
   const deleteMutation = useDeleteJob()
   const exportMutation = useExportJob(activeJobId)
@@ -127,6 +134,12 @@ export function MissionControl() {
     attempted: number
     fixed: number
     remaining: number
+  } | null>(null)
+  const [livePreview, setLivePreview] = useState<{
+    jobId: string
+    blockId: string
+    sourceExcerpt: string
+    translatedExcerpt: string
   } | null>(null)
   const seenRepairFinishSeqByJobRef = useRef<Record<string, number>>({})
   const lastEventSeqByJobRef = useRef<Record<string, number>>({})
@@ -163,10 +176,13 @@ export function MissionControl() {
 
   const jobStatus = summary?.job.status
   const isRunning = jobStatus === 'running'
+  const isPaused = jobStatus === 'paused'
   const activeRepairProgress =
     repairProgress && repairProgress.jobId === activeJobId ? repairProgress : null
   const activeRepairResult =
     lastRepairResult && lastRepairResult.jobId === activeJobId ? lastRepairResult : null
+  const activeLivePreview =
+    livePreview && livePreview.jobId === activeJobId ? livePreview : null
 
   // Re-open SSE only when switching jobs or transitioning into `running` after an earlier stream closed.
   useEffect(() => {
@@ -264,6 +280,23 @@ export function MissionControl() {
           frame.kind === 'qe_scored' ||
           frame.kind === 'artifact_exported'
         ) {
+          if (frame.kind === 'work_completed') {
+            const rawPreview = frame.payload.preview
+            if (rawPreview && typeof rawPreview === 'object') {
+              const p = rawPreview as Record<string, unknown>
+              const srcEx = typeof p.source_excerpt === 'string' ? p.source_excerpt : ''
+              const trgEx = typeof p.translated_excerpt === 'string' ? p.translated_excerpt : ''
+              const bid = typeof p.block_id === 'string' ? p.block_id : ''
+              if (srcEx && trgEx) {
+                setLivePreview({
+                  jobId: activeJobId,
+                  blockId: bid,
+                  sourceExcerpt: srcEx,
+                  translatedExcerpt: trgEx,
+                })
+              }
+            }
+          }
           scheduleInvalidate(true, true)
         }
       },
@@ -303,7 +336,10 @@ export function MissionControl() {
   const filteredJobs = useMemo(() => {
     const q = search.trim().toLowerCase()
     return jobs.filter((job) => {
-      if (queueFilter === 'ACTIVE' && !['created', 'planned', 'running', 'verifying'].includes(job.status)) {
+      if (
+        queueFilter === 'ACTIVE' &&
+        !['created', 'planned', 'running', 'paused', 'verifying'].includes(job.status)
+      ) {
         return false
       }
       if (queueFilter === 'COMPLETED' && job.status !== 'completed') return false
@@ -502,29 +538,57 @@ export function MissionControl() {
                     <Button
                       size="sm"
                       onClick={() => runMutation.mutate(false)}
-                      disabled={runMutation.isPending || summary.job.status === 'running'}
+                      disabled={runMutation.isPending || isRunning}
                     >
                       <Play />
-                      {isZh ? '运行翻译' : 'Run LLM'}
+                      {isPaused
+                        ? isZh
+                          ? '继续翻译'
+                          : 'Resume'
+                        : isZh
+                          ? '运行翻译'
+                          : 'Run LLM'}
                     </Button>
                     <Button
                       variant="outline"
                       size="sm"
                       onClick={() => runMutation.mutate(true)}
-                      disabled={runMutation.isPending || summary.job.status === 'running'}
+                      disabled={runMutation.isPending || isRunning}
                     >
                       Dry-run
                     </Button>
-                    {summary.job.status === 'running' ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => cancelMutation.mutate()}
-                        disabled={cancelMutation.isPending}
-                      >
-                        <Square />
-                        {isZh ? '停止' : 'Cancel'}
-                      </Button>
+                    {isRunning ? (
+                      <>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() =>
+                            pauseMutation.mutate(undefined, {
+                              onSuccess: () =>
+                                toast.push(
+                                  isZh
+                                    ? '任务已暂停，已完成进度已安全保留，随时可点击继续'
+                                    : 'Job paused; completed progress preserved',
+                                  'info'
+                                ),
+                              onError: (err) => toast.push(err.message, 'error'),
+                            })
+                          }
+                          disabled={pauseMutation.isPending}
+                        >
+                          <Pause />
+                          {isZh ? '暂停' : 'Pause'}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => cancelMutation.mutate()}
+                          disabled={cancelMutation.isPending}
+                        >
+                          <Square />
+                          {isZh ? '停止' : 'Cancel'}
+                        </Button>
+                      </>
                     ) : null}
                     <Button
                       variant="ghost"
@@ -581,6 +645,68 @@ export function MissionControl() {
                             : 'Duplicate triggers are locked while running; results will refresh automatically.'}
                         </p>
                       </div>
+                    </div>
+                  </div>
+                ) : null}
+
+                {isPaused ? (
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                    <div className="flex items-start gap-2">
+                      <Pause className="mt-0.5 size-4 shrink-0" />
+                      <div>
+                        <p className="font-medium">
+                          {isZh
+                            ? '任务已暂停（或已从上次服务重启中自动恢复）'
+                            : 'Job paused (or recovered cleanly after server restart)'}
+                        </p>
+                        <p className="mt-0.5 opacity-85">
+                          {isZh
+                            ? `已安全保留 ${summary.completed_work_units}/${summary.total_work_units} 个已完成单元；点击右侧按钮即可从断点无缝继续。`
+                            : `${summary.completed_work_units}/${summary.total_work_units} completed unit(s) preserved. Resume seamlessly from the checkpoint.`}
+                        </p>
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      className="h-7 shrink-0 text-xs"
+                      disabled={runMutation.isPending}
+                      onClick={() => runMutation.mutate(false)}
+                    >
+                      <Play className="size-3.5" />
+                      {isZh ? '从断点继续' : 'Resume'}
+                    </Button>
+                  </div>
+                ) : null}
+
+                {summary.usage &&
+                ((summary.usage.llm_requests ?? 0) > 0 ||
+                  (summary.usage.translated_src_chars ?? 0) > 0) ? (
+                  <TelemetryStrip
+                    usage={summary.usage}
+                    remainingSrcChars={summary.remaining_src_chars ?? 0}
+                    isRunning={isRunning}
+                    isZh={isZh}
+                  />
+                ) : null}
+
+                {activeLivePreview ? (
+                  <div className="mt-3 rounded-lg border border-border/80 bg-muted/25 px-3 py-2.5 text-xs">
+                    <div className="mb-1.5 flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                        <Sparkles className="size-3.5 text-primary" />
+                        {isZh ? '实时双语预览' : 'Live Bilingual Preview'}
+                      </span>
+                      {activeLivePreview.blockId ? (
+                        <span className="font-mono text-[10px]">{activeLivePreview.blockId}</span>
+                      ) : null}
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      <p className="line-clamp-2 rounded bg-background/70 px-2 py-1.5 text-[11px] text-muted-foreground">
+                        {activeLivePreview.sourceExcerpt}
+                      </p>
+                      <p className="line-clamp-2 rounded bg-background px-2 py-1.5 text-[11px] text-foreground">
+                        {activeLivePreview.translatedExcerpt}
+                      </p>
                     </div>
                   </div>
                 ) : null}
@@ -1156,6 +1282,70 @@ function MiniMetric({ label, value }: { label: string; value: string }) {
     <div className="rounded-lg border border-border/70 bg-background/60 px-3 py-2">
       <div className="text-[11px] text-muted-foreground">{label}</div>
       <div className="mt-0.5 font-mono text-sm font-semibold text-foreground">{value}</div>
+    </div>
+  )
+}
+
+function TelemetryStrip({
+  usage,
+  remainingSrcChars,
+  isRunning,
+  isZh,
+}: {
+  usage: JobUsageRecord
+  remainingSrcChars: number
+  isRunning: boolean
+  isZh: boolean
+}) {
+  const promptTok = usage.prompt_tokens ?? 0
+  const completionTok = usage.completion_tokens ?? 0
+  const cachedTok = usage.cached_tokens ?? 0
+  const requests = usage.llm_requests ?? 0
+  const translatedChars = usage.translated_src_chars ?? 0
+  const elapsedSec = (usage.elapsed_ms ?? 0) / 1000
+  const charsPerSec = elapsedSec > 0.05 && translatedChars > 0 ? translatedChars / elapsedSec : 0
+  const etaSeconds =
+    isRunning && charsPerSec > 0 && remainingSrcChars > 0 ? remainingSrcChars / charsPerSec : null
+  const cacheHitPct = promptTok > 0 ? Math.min(100, Math.round((cachedTok / promptTok) * 100)) : 0
+
+  return (
+    <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 rounded-lg border border-border/70 bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+      <span className="inline-flex items-center gap-1 font-medium text-foreground">
+        <Gauge className="size-3.5 text-primary" />
+        {isZh ? '实时遥测' : 'Telemetry'}
+      </span>
+      {promptTok > 0 || completionTok > 0 ? (
+        <span className="font-mono">
+          {isZh ? 'Tokens：' : 'Tokens: '}
+          <strong className="text-foreground">{formatCompactCount(promptTok)}</strong>
+          {' in / '}
+          <strong className="text-foreground">{formatCompactCount(completionTok)}</strong>
+          {' out'}
+        </span>
+      ) : null}
+      {cachedTok > 0 ? (
+        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-600/25 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-medium text-emerald-700 dark:text-emerald-400">
+          {isZh ? '缓存命中' : 'Cache'} {cacheHitPct}% ({formatCompactCount(cachedTok)})
+        </span>
+      ) : null}
+      {charsPerSec > 0 ? (
+        <span className="font-mono">
+          {isZh ? '吞吐：' : 'Speed: '}
+          <strong className="text-foreground">{Math.round(charsPerSec)}</strong>
+          {isZh ? ' 字/秒' : ' ch/s'}
+        </span>
+      ) : null}
+      {etaSeconds !== null ? (
+        <span className="font-mono">
+          {isZh ? '预计剩余：' : 'ETA: '}
+          <strong className="text-foreground">{formatEtaSeconds(etaSeconds, isZh)}</strong>
+        </span>
+      ) : null}
+      {requests > 0 ? (
+        <span className="font-mono">
+          {requests} {isZh ? '次请求' : 'req'}
+        </span>
+      ) : null}
     </div>
   )
 }

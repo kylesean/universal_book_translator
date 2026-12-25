@@ -212,6 +212,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{job_id}/pause": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Pause Job */
+        post: operations["pause_job_api_jobs__job_id__pause_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{job_id}/cancel": {
         parameters: {
             query?: never;
@@ -1572,7 +1589,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "created" | "planned" | "running" | "verifying" | "completed" | "failed" | "cancelled";
+            status: "created" | "planned" | "running" | "paused" | "verifying" | "completed" | "failed" | "cancelled";
             /** Title */
             title: string;
             /** Source Path */
@@ -1621,10 +1638,52 @@ export interface components {
             /** Open Major Issues */
             open_major_issues: number;
             /**
+             * Remaining Src Chars
+             * @default 0
+             */
+            remaining_src_chars: number;
+            usage?: components["schemas"]["JobUsageRecord"];
+            /**
              * Artifacts
              * @default []
              */
             artifacts: components["schemas"]["ArtifactRecord"][];
+        };
+        /**
+         * JobUsageRecord
+         * @description Cumulative LLM token, prompt-cache, and throughput telemetry for a job.
+         */
+        JobUsageRecord: {
+            /**
+             * Prompt Tokens
+             * @default 0
+             */
+            prompt_tokens: number;
+            /**
+             * Completion Tokens
+             * @default 0
+             */
+            completion_tokens: number;
+            /**
+             * Cached Tokens
+             * @default 0
+             */
+            cached_tokens: number;
+            /**
+             * Llm Requests
+             * @default 0
+             */
+            llm_requests: number;
+            /**
+             * Translated Src Chars
+             * @default 0
+             */
+            translated_src_chars: number;
+            /**
+             * Elapsed Ms
+             * @default 0
+             */
+            elapsed_ms: number;
         };
         /** PrescanBookMemoryRequest */
         PrescanBookMemoryRequest: {
@@ -2546,6 +2605,39 @@ export interface operations {
                 content: {
                     "application/json": {
                         [key: string]: boolean;
+                    };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    pause_job_api_jobs__job_id__pause_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
                     };
                 };
             };

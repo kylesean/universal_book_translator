@@ -11,8 +11,10 @@ import asyncio
 import contextlib
 import json
 import re
-from collections.abc import Sequence
-from typing import Any, Protocol
+import threading
+import time
+from collections.abc import Mapping, Sequence
+from typing import Any, NamedTuple, Protocol
 
 import httpx
 from pydantic import BaseModel, ConfigDict
@@ -365,6 +367,43 @@ class MockLlmClient:
         }
 
 
+class LlmUsageDelta(NamedTuple):
+    """Drained real LLM token & prompt-cache usage delta since the last flush."""
+
+    prompt_tokens: int
+    completion_tokens: int
+    cached_tokens: int
+    llm_requests: int
+    elapsed_ms: int
+
+
+def _extract_usage(data: Mapping[str, Any] | dict[str, Any]) -> tuple[int, int, int]:
+    """Extract ``(prompt_tokens, completion_tokens, cached_tokens)`` across OpenAI/DeepSeek/llama.cpp."""
+    usage = data.get("usage")
+    prompt_tokens = 0
+    completion_tokens = 0
+    cached_tokens = 0
+    if isinstance(usage, dict):
+        prompt_tokens = max(0, int(usage.get("prompt_tokens") or usage.get("input_tokens") or 0))
+        completion_tokens = max(
+            0, int(usage.get("completion_tokens") or usage.get("output_tokens") or 0)
+        )
+        details = usage.get("prompt_tokens_details")
+        if isinstance(details, dict) and details.get("cached_tokens") is not None:
+            cached_tokens = max(0, int(details.get("cached_tokens") or 0))
+        elif usage.get("cache_read_input_tokens") is not None:
+            cached_tokens = max(0, int(usage.get("cache_read_input_tokens") or 0))
+        elif usage.get("prompt_cache_hit_tokens") is not None:
+            cached_tokens = max(0, int(usage.get("prompt_cache_hit_tokens") or 0))
+    if cached_tokens == 0:
+        timings = data.get("timings")
+        if isinstance(timings, dict) and timings.get("cache_n") is not None:
+            cached_tokens = max(0, int(timings.get("cache_n") or 0))
+    if prompt_tokens > 0 and cached_tokens > prompt_tokens:
+        cached_tokens = prompt_tokens
+    return prompt_tokens, completion_tokens, cached_tokens
+
+
 class OpenAICompatibleClient:
     """Async OpenAI-compatible structured-outputs client with connection pooling & fallback."""
 
@@ -382,6 +421,29 @@ class OpenAICompatibleClient:
         self._timeout_s = timeout_s
         self._client: httpx.AsyncClient | None = None
         self._client_loop: asyncio.AbstractEventLoop | None = None
+        self._usage_lock = threading.Lock()
+        self._prompt_tokens = 0
+        self._completion_tokens = 0
+        self._cached_tokens = 0
+        self._llm_requests = 0
+        self._elapsed_ms = 0
+
+    def drain_usage(self) -> LlmUsageDelta:
+        """Atomically read and reset accumulated real LLM usage counters."""
+        with self._usage_lock:
+            delta = LlmUsageDelta(
+                prompt_tokens=self._prompt_tokens,
+                completion_tokens=self._completion_tokens,
+                cached_tokens=self._cached_tokens,
+                llm_requests=self._llm_requests,
+                elapsed_ms=self._elapsed_ms,
+            )
+            self._prompt_tokens = 0
+            self._completion_tokens = 0
+            self._cached_tokens = 0
+            self._llm_requests = 0
+            self._elapsed_ms = 0
+            return delta
 
     def _get_client(self) -> httpx.AsyncClient:
         loop = asyncio.get_running_loop()
@@ -444,6 +506,7 @@ class OpenAICompatibleClient:
             headers["Authorization"] = f"Bearer {self._api_key}"
 
         client = self._get_client()
+        t0 = time.monotonic()
         last_exc: Exception | None = None
         data: dict[str, Any] | None = None
         for attempt in range(4):
@@ -484,6 +547,15 @@ class OpenAICompatibleClient:
                 raise
         if data is None:
             raise RuntimeError(f"LLM request failed after retries: {last_exc}")
+
+        elapsed_ms = max(1, int((time.monotonic() - t0) * 1000))
+        p_tok, c_tok, cache_tok = _extract_usage(data)
+        with self._usage_lock:
+            self._prompt_tokens += p_tok
+            self._completion_tokens += c_tok
+            self._cached_tokens += cache_tok
+            self._llm_requests += 1
+            self._elapsed_ms += elapsed_ms
 
         choices = data.get("choices")
         if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):

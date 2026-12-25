@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -108,6 +109,7 @@ from ubt.store import (
     TmEntry,
 )
 
+logger = logging.getLogger(__name__)
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _SAFE_JOB_ID_RE = re.compile(r"^job_[0-9a-f]{12}$")
@@ -149,6 +151,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        recovered = await engine.store.run(engine.store.recover_interrupted_jobs)
+        if recovered:
+            logger.info(
+                "Recovered %d interrupted job(s) into paused state: %s",
+                len(recovered),
+                ", ".join(recovered),
+            )
         try:
             yield
         finally:
@@ -729,6 +738,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
         return {"deleted": True}
 
+    @router.post("/jobs/{job_id}/pause")
+    async def pause_job(job_id: str) -> dict[str, str]:
+        _validate_job_id(job_id)
+        job = await engine.store.run(engine.store.get_job, job_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
+        task = active_tasks.pop(job_id, None)
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(TimeoutError, asyncio.CancelledError, Exception):
+                await asyncio.wait_for(asyncio.shield(task), timeout=5.0)
+        await engine.store.run(engine.store.pause_job, job_id, detail="Paused via API")
+        return {"job_id": job_id, "status": "paused"}
+
     @router.post("/jobs/{job_id}/cancel")
     async def cancel_job(job_id: str) -> dict[str, str]:
         _validate_job_id(job_id)
@@ -765,6 +788,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         detail = (
             "Repairing flagged blocks individually"
             if repair_flagged
+            else "Resumed translation worker"
+            if job.status == "paused"
             else "Running translation worker"
         )
         await engine.store.run(engine.store.set_job_status, job_id, "running", detail=detail)

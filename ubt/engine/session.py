@@ -764,6 +764,16 @@ class TranslationEngine:
                 block_ids=[bid for bid, _, _ in block_updates],
             )
             fp_map = {bid: all_fp.get(bid, "") for bid, _, _ in block_updates}
+        preview_excerpt: dict[str, str] | None = None
+        for bid, trg, _ in block_updates:
+            src_blk = block_by_id.get(bid)
+            if src_blk is not None and src_blk.source_text.strip() and trg.strip():
+                preview_excerpt = {
+                    "block_id": bid,
+                    "source_excerpt": " ".join(src_blk.source_text.split())[:160],
+                    "translated_excerpt": " ".join(trg.split())[:160],
+                }
+                break
         updated_wu = self._store.submit_work_unit_atomic(
             job_id=job_id,
             work_unit_id=work_unit_id,
@@ -773,6 +783,7 @@ class TranslationEngine:
             tm_updates=tm_updates,
             work_unit_status=wu_status,
             content_hashes=fp_map,
+            preview=preview_excerpt,
         )
         if discovered_entities:
             self.upsert_book_memory_entities(job_id, discovered_entities)
@@ -867,7 +878,7 @@ class TranslationEngine:
 
     def _sync_job_readiness(self, job_id: str) -> None:
         summary = self._store.get_job_summary(job_id)
-        if summary is None or summary.job.status in {"cancelled", "failed", "completed"}:
+        if summary is None or summary.job.status in {"cancelled", "paused", "failed", "completed"}:
             return
         if summary.completed_work_units < summary.total_work_units:
             return
@@ -878,6 +889,36 @@ class TranslationEngine:
         )
         if summary.job.status != "verifying":
             self._store.set_job_status(job_id, "verifying", detail=detail)
+
+    async def _flush_client_usage(
+        self,
+        job_id: str,
+        client: LlmClient,
+        *,
+        src_chars: int = 0,
+    ) -> None:
+        """Persist drained real LLM usage counters into ``job_usage`` if supported."""
+        drain_fn = getattr(client, "drain_usage", None)
+        if callable(drain_fn):
+            delta = drain_fn()
+            p_tok = int(getattr(delta, "prompt_tokens", 0) or 0)
+            c_tok = int(getattr(delta, "completion_tokens", 0) or 0)
+            cache_tok = int(getattr(delta, "cached_tokens", 0) or 0)
+            reqs = int(getattr(delta, "llm_requests", 0) or 0)
+            el_ms = int(getattr(delta, "elapsed_ms", 0) or 0)
+        else:
+            p_tok = c_tok = cache_tok = reqs = el_ms = 0
+        if any((p_tok, c_tok, cache_tok, reqs, src_chars, el_ms)):
+            await self._store.run(
+                self._store.add_job_usage,
+                job_id,
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                cached_tokens=cache_tok,
+                llm_requests=reqs,
+                translated_src_chars=src_chars,
+                elapsed_ms=el_ms,
+            )
 
     # --- 3. Built-in Concurrent LLM Worker (Same WorkUnit Protocol!) -------
 
@@ -911,7 +952,7 @@ class TranslationEngine:
             )
             if (
                 cur_summary is not None
-                and cur_summary.job.status != "cancelled"
+                and cur_summary.job.status not in {"cancelled", "paused"}
                 and (prescan_memory is True or has_pending_units)
             ):
                 cur_mem = await self._store.run(self.get_book_memory, job_id)
@@ -923,6 +964,7 @@ class TranslationEngine:
                         detail="Pre-scanning book memory (summaries & entity ledger)",
                     )
                     await self.prescan_book_memory(job_id, llm_client=llm_client)
+                    await self._flush_client_usage(job_id, llm_client)
 
         stop_event = asyncio.Event()
         fatal_error: list[Exception] = []
@@ -931,7 +973,7 @@ class TranslationEngine:
             worker_name = f"llm-worker-{worker_idx}"
             while not stop_event.is_set():
                 job = await self._store.run(self._store.get_job, job_id)
-                if job is None or job.status == "cancelled":
+                if job is None or job.status in {"cancelled", "paused"}:
                     return
                 pkgs = await self._store.run(
                     self.claim_work, job_id, worker_id=worker_name, limit=1
@@ -969,6 +1011,11 @@ class TranslationEngine:
                         blocks=pairs,
                         context_before=ctx_before,
                     )
+                    await self._flush_client_usage(
+                        job_id,
+                        llm_client,
+                        src_chars=sum(len(src) for _, src in pairs),
+                    )
                     result = await self._store.run(
                         self.submit_work,
                         job_id,
@@ -977,13 +1024,14 @@ class TranslationEngine:
                         translations=translations,
                     )
                 except asyncio.CancelledError:
+                    await self._flush_client_usage(job_id, llm_client)
                     await self._store.run(
                         self._store.release_work_unit_lease,
                         job_id,
                         pkg.work_unit_id,
                         pkg.claim_token,
                         mark_failed=False,
-                        error="Worker cancelled",
+                        error="Worker paused or cancelled",
                     )
                     raise
                 except Exception as exc:  # noqa: BLE001 - isolate unit error and release lease cleanly
@@ -1034,6 +1082,7 @@ class TranslationEngine:
                             context_before=ctx_before,
                             repair_feedback=feedback,
                         )
+                        await self._flush_client_usage(job_id, llm_client)
                     except Exception as exc:  # noqa: BLE001 - fall back to single-block rescue later
                         logger.warning("Repair batch failed on %s: %s", pkg.work_unit_id, exc)
                         break
@@ -1083,7 +1132,7 @@ class TranslationEngine:
         # and when repair_flagged=True also re-translate needs_review blocks individually so
         # batch ID-shift or dropped-token defects are cleanly fixed without cross-block drift.
         job = await self._store.run(self._store.get_job, job_id)
-        if job is not None and job.status != "cancelled":
+        if job is not None and job.status not in {"cancelled", "paused"}:
             pending_blocks = [
                 b
                 for b in await self._store.run(self._store.list_blocks, job_id, status="pending")
@@ -1136,7 +1185,7 @@ class TranslationEngine:
                     nonlocal completed_count, fixed_count
                     async with sem:
                         current_job = await self._store.run(self._store.get_job, job_id)
-                        if current_job is None or current_job.status == "cancelled":
+                        if current_job is None or current_job.status in {"cancelled", "paused"}:
                             return
                         fb_msgs = list(issues_by_block.get(blk.block_id, []))
                         expected_rev = blk.revision
@@ -1148,6 +1197,7 @@ class TranslationEngine:
                                     blocks=[(blk.block_id, blk.source_text)],
                                     repair_feedback={blk.block_id: fb_msgs} if fb_msgs else None,
                                 )
+                                await self._flush_client_usage(job_id, llm_client)
                             except Exception as exc:  # noqa: BLE001 - isolate single-block failure
                                 logger.warning(
                                     "Rescue attempt failed for %s: %s", blk.block_id, exc
@@ -1215,7 +1265,11 @@ class TranslationEngine:
         if isinstance(llm_client, MockLlmClient) and strong_client is None:
             should_cascade = False
         job_after_a = await self._store.run(self._store.get_job, job_id)
-        if should_cascade and job_after_a is not None and job_after_a.status != "cancelled":
+        if (
+            should_cascade
+            and job_after_a is not None
+            and job_after_a.status not in {"cancelled", "paused"}
+        ):
             resolved_strong = strong_client
             eff_strong_conc = strong_concurrency or self._settings.strong_max_concurrency
             eff_strong_name = strong_model_name or (self._settings.strong_model or "")
@@ -1345,6 +1399,7 @@ class TranslationEngine:
             concurrency=concurrency or self._settings.strong_max_concurrency,
             avg_qe_before=round(before_avg, 4),
         )
+        await self._flush_client_usage(job_id, strong_client)
         await self._store.run(self._sync_job_readiness, job_id)
         qe_after = await self._store.run(self.score_job_qe_heuristic, job_id, emit_event=True)
         final_report = report.model_copy(update={"avg_qe_after": round(qe_after.avg_score, 4)})

@@ -43,9 +43,9 @@ def _make_source(tmp_path: Path) -> Path:
     return src
 
 
-def test_store_modularization_and_schema_v5(tmp_path: Path) -> None:
-    """SqliteJobStore composes focused repository mixins and runs schema v5."""
-    assert SCHEMA_VERSION == 5
+def test_store_modularization_and_schema_v6(tmp_path: Path) -> None:
+    """SqliteJobStore composes focused repository mixins and runs schema v6."""
+    assert SCHEMA_VERSION == 6
     engine = TranslationEngine(Settings(data_dir=tmp_path / "ubt"))
     try:
         assert isinstance(engine.store, TmRepositoryMixin)

@@ -29,6 +29,7 @@ export type GlossaryTerm = Schemas['GlossaryTerm']
 export type IncrementalRecompilePlan = Schemas['IncrementalRecompilePlan']
 export type JobRecord = Schemas['JobRecord']
 export type JobSummary = Schemas['JobSummary']
+export type JobUsageRecord = Schemas['JobUsageRecord']
 export type ProviderProbeResult = Schemas['ProviderProbeResult']
 export type ProviderRecord = Schemas['ProviderRecord']
 export type QeErrorSpan = Schemas['QeErrorSpan']
@@ -356,6 +357,12 @@ export const api = {
   listGlossaryCandidates: (jobId: string, limit = 25, minOccurrences = 2) =>
     requestJson<GlossaryCandidate[]>(
       `/api/jobs/${encodeURIComponent(jobId)}/glossary-candidates?limit=${limit}&min_occurrences=${minOccurrences}`
+    ),
+
+  pauseJob: (jobId: string) =>
+    requestJson<{ job_id: string; status: string }>(
+      `/api/jobs/${encodeURIComponent(jobId)}/pause`,
+      { method: 'POST' }
     ),
 
   cancelJob: (jobId: string) =>

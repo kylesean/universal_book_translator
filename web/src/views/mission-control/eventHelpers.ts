@@ -14,7 +14,7 @@ export function classifyEventLevel(ev: JobEventFrame): Exclude<LogLevel, 'ALL'> 
   if (ev.kind === 'job_status') {
     const st = String(p.status ?? '')
     if (st === 'failed') return 'ERROR'
-    if (st === 'cancelled') return 'WARN'
+    if (st === 'cancelled' || st === 'paused') return 'WARN'
     return 'INFO'
   }
   if (ev.kind === 'work_completed') {
@@ -157,6 +157,8 @@ export function statusBadgeTone(status: JobStatus): string {
       return 'border-emerald-600/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
     case 'running':
       return 'border-blue-600/25 bg-blue-500/10 text-blue-700 dark:text-blue-400'
+    case 'paused':
+      return 'border-amber-600/30 bg-amber-500/10 text-amber-800 dark:text-amber-300'
     case 'verifying':
       return 'border-amber-600/25 bg-amber-500/10 text-amber-700 dark:text-amber-400'
     case 'failed':
@@ -165,4 +167,23 @@ export function statusBadgeTone(status: JobStatus): string {
     default:
       return 'border-border bg-secondary text-foreground'
   }
+}
+
+export function formatCompactCount(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return '0'
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`
+  return String(Math.round(n))
+}
+
+export function formatEtaSeconds(seconds: number, isZh: boolean): string {
+  if (!Number.isFinite(seconds) || seconds <= 0) return isZh ? '<1秒' : '<1s'
+  const rounded = Math.ceil(seconds)
+  if (rounded < 60) return isZh ? `约 ${rounded} 秒` : `~${rounded}s`
+  const mins = Math.floor(rounded / 60)
+  const secs = rounded % 60
+  if (mins < 60) return isZh ? `约 ${mins} 分 ${secs} 秒` : `~${mins}m ${secs}s`
+  const hrs = Math.floor(mins / 60)
+  const remMins = mins % 60
+  return isZh ? `约 ${hrs} 小时 ${remMins} 分` : `~${hrs}h ${remMins}m`
 }

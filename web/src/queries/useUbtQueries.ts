@@ -364,6 +364,20 @@ export function useRunJob(jobId: string) {
   })
 }
 
+export function usePauseJob(jobId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.pauseJob(jobId),
+    onSuccess: () => {
+      qc.setQueryData<JobSummary | undefined>(queryKeys.job(jobId), (prev) =>
+        prev ? { ...prev, job: { ...prev.job, status: 'paused' } } : prev
+      )
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.jobs })
+    },
+  })
+}
+
 export function useCancelJob(jobId: string) {
   const qc = useQueryClient()
   return useMutation({

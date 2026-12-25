@@ -28,6 +28,7 @@ from ubt.store.schema import (
     _row_to_book_memory,
     _row_to_event,
     _row_to_job,
+    _row_to_job_usage,
     _row_to_provider,
     _row_to_provider_secret,
     _row_to_qe_score,
@@ -578,6 +579,49 @@ class MemoryQeRepositoryMixin:
             ).fetchall()
         return [_row_to_artifact(r) for r in rows]
 
+    def add_job_usage(
+        self,
+        job_id: str,
+        *,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        cached_tokens: int = 0,
+        llm_requests: int = 0,
+        translated_src_chars: int = 0,
+        elapsed_ms: int = 0,
+    ) -> None:
+        """Atomically accumulate real LLM token, prompt-cache, and throughput counters."""
+        p_tok = max(0, int(prompt_tokens))
+        c_tok = max(0, int(completion_tokens))
+        cache_tok = max(0, int(cached_tokens))
+        reqs = max(0, int(llm_requests))
+        src_chars = max(0, int(translated_src_chars))
+        el_ms = max(0, int(elapsed_ms))
+        if not any((p_tok, c_tok, cache_tok, reqs, src_chars, el_ms)):
+            return
+        now = _utc_now()
+        with self._lock, self._tx():
+            exists = self._conn.execute("SELECT 1 FROM jobs WHERE job_id = ?", (job_id,)).fetchone()
+            if exists is None:
+                return
+            self._conn.execute(
+                """
+                INSERT INTO job_usage(
+                    job_id, prompt_tokens, completion_tokens, cached_tokens,
+                    llm_requests, translated_src_chars, elapsed_ms, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(job_id) DO UPDATE SET
+                    prompt_tokens = prompt_tokens + excluded.prompt_tokens,
+                    completion_tokens = completion_tokens + excluded.completion_tokens,
+                    cached_tokens = cached_tokens + excluded.cached_tokens,
+                    llm_requests = llm_requests + excluded.llm_requests,
+                    translated_src_chars = translated_src_chars + excluded.translated_src_chars,
+                    elapsed_ms = elapsed_ms + excluded.elapsed_ms,
+                    updated_at = excluded.updated_at
+                """,
+                (job_id, p_tok, c_tok, cache_tok, reqs, src_chars, el_ms, now),
+            )
+
     def get_job_summary(self, job_id: str) -> JobSummary | None:
         with self._lock:
             job_row = self._conn.execute(
@@ -587,7 +631,11 @@ class MemoryQeRepositoryMixin:
                 return None
             job = _row_to_job(job_row)
             b_rows = self._conn.execute(
-                "SELECT translatable, status, COUNT(*) AS n FROM blocks WHERE job_id = ? GROUP BY translatable, status",
+                """
+                SELECT translatable, status, COUNT(*) AS n,
+                       COALESCE(SUM(LENGTH(source_text)), 0) AS chars
+                FROM blocks WHERE job_id = ? GROUP BY translatable, status
+                """,
                 (job_id,),
             ).fetchall()
             w_rows = self._conn.execute(
@@ -601,12 +649,20 @@ class MemoryQeRepositoryMixin:
             a_rows = self._conn.execute(
                 "SELECT * FROM artifacts WHERE job_id = ? ORDER BY created_at DESC", (job_id,)
             ).fetchall()
+            u_row = self._conn.execute(
+                "SELECT * FROM job_usage WHERE job_id = ?", (job_id,)
+            ).fetchone()
         total_blocks = sum(int(r["n"]) for r in b_rows)
         translatable_blocks = sum(int(r["n"]) for r in b_rows if int(r["translatable"]) == 1)
         verified_blocks = sum(int(r["n"]) for r in b_rows if str(r["status"]) == "verified")
         needs_review_blocks = sum(int(r["n"]) for r in b_rows if str(r["status"]) == "needs_review")
         pending_blocks = sum(
             int(r["n"])
+            for r in b_rows
+            if int(r["translatable"]) == 1 and str(r["status"]) in {"pending", "translated"}
+        )
+        remaining_src_chars = sum(
+            int(r["chars"] or 0)
             for r in b_rows
             if int(r["translatable"]) == 1 and str(r["status"]) in {"pending", "translated"}
         )
@@ -627,6 +683,8 @@ class MemoryQeRepositoryMixin:
             completed_work_units=completed_wus,
             open_critical_issues=crit,
             open_major_issues=maj,
+            remaining_src_chars=remaining_src_chars,
+            usage=_row_to_job_usage(u_row),
             artifacts=tuple(_row_to_artifact(r) for r in a_rows),
         )
 

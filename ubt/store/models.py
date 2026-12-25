@@ -10,6 +10,7 @@ JobStatus = Literal[
     "created",
     "planned",
     "running",
+    "paused",
     "verifying",
     "completed",
     "failed",
@@ -249,6 +250,19 @@ class BookMemoryRecord(BaseModel):
     updated_at: str = ""
 
 
+class JobUsageRecord(BaseModel):
+    """Cumulative LLM token, prompt-cache, and throughput telemetry for a job."""
+
+    model_config = ConfigDict(frozen=True)
+
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    cached_tokens: int = 0
+    llm_requests: int = 0
+    translated_src_chars: int = 0
+    elapsed_ms: int = 0
+
+
 class JobSummary(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -262,6 +276,8 @@ class JobSummary(BaseModel):
     completed_work_units: int
     open_critical_issues: int
     open_major_issues: int
+    remaining_src_chars: int = 0
+    usage: JobUsageRecord = Field(default_factory=JobUsageRecord)
     artifacts: tuple[ArtifactRecord, ...] = ()
 
 
@@ -281,6 +297,7 @@ __all__ = [
     "JobRecord",
     "JobStatus",
     "JobSummary",
+    "JobUsageRecord",
     "ProviderRecord",
     "ProviderSecretRecord",
     "QeBackendKind",

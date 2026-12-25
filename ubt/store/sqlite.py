@@ -258,6 +258,69 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
             self._append_event_unlocked(job_id, "job_status", {"status": status, "detail": detail})
         self._notify_event_listeners(job_id)
 
+    def pause_job(self, job_id: str, *, detail: str = "Paused by user") -> bool:
+        """Atomically pause a job and release any active work-unit leases back to pending."""
+        now = _utc_now()
+        with self._lock, self._tx():
+            row = self._conn.execute(
+                "SELECT status FROM jobs WHERE job_id = ?", (job_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            self._conn.execute(
+                """
+                UPDATE work_units
+                SET status = 'pending', worker_id = NULL, claim_token_hash = NULL, lease_expires_at = NULL
+                WHERE job_id = ? AND status = 'claimed'
+                """,
+                (job_id,),
+            )
+            if str(row["status"]) not in {"completed", "cancelled"}:
+                self._conn.execute(
+                    "UPDATE jobs SET status = 'paused', updated_at = ? WHERE job_id = ?",
+                    (now, job_id),
+                )
+                self._append_event_unlocked(
+                    job_id, "job_status", {"status": "paused", "detail": detail}
+                )
+        self._notify_event_listeners(job_id)
+        return True
+
+    def recover_interrupted_jobs(self) -> list[str]:
+        """Self-heal jobs left in ``running`` state after a process crash or restart."""
+        now = _utc_now()
+        recovered: list[str] = []
+        with self._lock, self._tx():
+            rows = self._conn.execute(
+                "SELECT job_id FROM jobs WHERE status = 'running' ORDER BY updated_at DESC"
+            ).fetchall()
+            for row in rows:
+                jid = str(row["job_id"])
+                self._conn.execute(
+                    """
+                    UPDATE work_units
+                    SET status = 'pending', worker_id = NULL, claim_token_hash = NULL, lease_expires_at = NULL
+                    WHERE job_id = ? AND status = 'claimed'
+                    """,
+                    (jid,),
+                )
+                self._conn.execute(
+                    "UPDATE jobs SET status = 'paused', updated_at = ? WHERE job_id = ?",
+                    (now, jid),
+                )
+                self._append_event_unlocked(
+                    jid,
+                    "job_status",
+                    {
+                        "status": "paused",
+                        "detail": "Recovered interrupted run after server restart — ready to resume",
+                    },
+                )
+                recovered.append(jid)
+        for jid in recovered:
+            self._notify_event_listeners(jid)
+        return recovered
+
     def delete_job(self, job_id: str) -> bool:
         with self._lock, self._tx():
             self._doc_cache.pop(job_id, None)
@@ -679,6 +742,7 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
                 ).fetchone()
                 if job_row is None or str(job_row["status"]) in {
                     "cancelled",
+                    "paused",
                     "failed",
                     "completed",
                 }:
@@ -834,6 +898,7 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
         tm_updates: Sequence[tuple[str, str, str, str]],
         work_unit_status: WorkUnitState,
         content_hashes: Mapping[str, str] | None = None,
+        preview: Mapping[str, str] | None = None,
     ) -> WorkUnitRecord:
         """Validate lease and commit blocks, gates, TM, and work-unit status in ONE transaction."""
         now = _utc_now()
@@ -916,14 +981,17 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
                 (work_unit_status, work_unit_id),
             )
             self._conn.execute("UPDATE jobs SET updated_at = ? WHERE job_id = ?", (now, job_id))
+            completed_payload: dict[str, Any] = {
+                "work_unit_id": work_unit_id,
+                "status": work_unit_status,
+                "blocks": len(block_updates),
+            }
+            if preview:
+                completed_payload["preview"] = dict(preview)
             self._append_event_unlocked(
                 job_id,
                 "work_completed",
-                {
-                    "work_unit_id": work_unit_id,
-                    "status": work_unit_status,
-                    "blocks": len(block_updates),
-                },
+                completed_payload,
             )
             final = self._conn.execute(
                 "SELECT * FROM work_units WHERE work_unit_id = ?", (work_unit_id,)

@@ -19,6 +19,7 @@ from ubt.store.models import (
     GateResultRecord,
     GlossaryTerm,
     JobRecord,
+    JobUsageRecord,
     ProviderRecord,
     ProviderSecretRecord,
     QeBackendKind,
@@ -29,7 +30,7 @@ from ubt.store.models import (
     WorkUnitRecord,
 )
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 _DDL = """
 PRAGMA journal_mode = WAL;
@@ -194,6 +195,17 @@ CREATE TABLE IF NOT EXISTS qe_scores (
 
 CREATE INDEX IF NOT EXISTS idx_qe_scores_job_risk
     ON qe_scores(job_id, risk_score DESC, block_id);
+
+CREATE TABLE IF NOT EXISTS job_usage (
+    job_id TEXT PRIMARY KEY REFERENCES jobs(job_id) ON DELETE CASCADE,
+    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+    completion_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    llm_requests INTEGER NOT NULL DEFAULT 0,
+    translated_src_chars INTEGER NOT NULL DEFAULT 0,
+    elapsed_ms INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
 """
 
 
@@ -450,6 +462,19 @@ def _row_to_provider_secret(row: sqlite3.Row) -> ProviderSecretRecord:
     return ProviderSecretRecord(
         **base.model_dump(),
         api_key=str(row["api_key"] or ""),
+    )
+
+
+def _row_to_job_usage(row: sqlite3.Row | None) -> JobUsageRecord:
+    if row is None:
+        return JobUsageRecord()
+    return JobUsageRecord(
+        prompt_tokens=max(0, int(row["prompt_tokens"] or 0)),
+        completion_tokens=max(0, int(row["completion_tokens"] or 0)),
+        cached_tokens=max(0, int(row["cached_tokens"] or 0)),
+        llm_requests=max(0, int(row["llm_requests"] or 0)),
+        translated_src_chars=max(0, int(row["translated_src_chars"] or 0)),
+        elapsed_ms=max(0, int(row["elapsed_ms"] or 0)),
     )
 
 
