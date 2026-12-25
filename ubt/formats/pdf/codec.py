@@ -337,6 +337,26 @@ class PdfCodec:
             if current_sec == "sec_0000" and not sections:
                 sections.append(Section(section_id="sec_0000", title=title, level=1, order=0))
 
+        def _append_block(
+            payload: Any,
+            *,
+            translatable: bool,
+            anchor: SourceAnchor,
+        ) -> None:
+            nonlocal order
+            _ensure_initial_section()
+            blocks.append(
+                Block(
+                    block_id=f"b{order:05d}",
+                    section_id=current_sec,
+                    order=order,
+                    payload=payload,
+                    translatable=translatable,
+                    anchor=anchor,
+                )
+            )
+            order += 1
+
         body_font = _estimate_body_font_size(doc, selected)
 
         for pno in selected:
@@ -504,6 +524,26 @@ class PdfCodec:
             if current_sec == "sec_0000" and not sections:
                 sections.append(Section(section_id="sec_0000", title=title, level=1, order=0))
 
+        def _append_block(
+            payload: Any,
+            *,
+            translatable: bool,
+            anchor: SourceAnchor,
+        ) -> None:
+            nonlocal order
+            _ensure_initial_section()
+            blocks.append(
+                Block(
+                    block_id=f"b{order:05d}",
+                    section_id=current_sec,
+                    order=order,
+                    payload=payload,
+                    translatable=translatable,
+                    anchor=anchor,
+                )
+            )
+            order += 1
+
         scale = self._vlm_dpi / 72.0
 
         def _iter_recognized_pages() -> Iterator[tuple[int, Any, float, float, Any]]:
@@ -584,17 +624,11 @@ class PdfCodec:
                     if role == "figure" and line.measured_box is not None:
                         asset = _crop_bbox_to_blob(page, line.measured_box, blob_store)
                         if asset is not None:
-                            blocks.append(
-                                Block(
-                                    block_id=f"b{order:05d}",
-                                    section_id=current_sec,
-                                    order=order,
-                                    payload=FigurePayload(asset=asset, caption=txt),
-                                    translatable=bool(txt),
-                                    anchor=anchor,
-                                )
+                            _append_block(
+                                FigurePayload(asset=asset, caption=txt),
+                                translatable=bool(txt),
+                                anchor=anchor,
                             )
-                            order += 1
                         continue
 
                     if not txt:
@@ -623,67 +657,19 @@ class PdfCodec:
                                 box_pt = (bx0, by0, bx1, by1)
                             asset = _crop_bbox_to_blob(page, box_pt, blob_store)
                             if asset is not None:
-                                blocks.append(
-                                    Block(
-                                        block_id=f"b{order:05d}",
-                                        section_id=current_sec,
-                                        order=order,
-                                        payload=FigurePayload(asset=asset, caption=caption),
-                                        translatable=bool(caption),
-                                        anchor=anchor,
-                                    )
+                                _append_block(
+                                    FigurePayload(asset=asset, caption=caption),
+                                    translatable=bool(caption),
+                                    anchor=anchor,
                                 )
-                                order += 1
                             continue
 
                         if fig_cursor < len(fallback_figures):
                             reg = fallback_figures[fig_cursor]
                             fig_cursor += 1
-                            blocks.append(
-                                Block(
-                                    block_id=f"b{order:05d}",
-                                    section_id=current_sec,
-                                    order=order,
-                                    payload=FigurePayload(asset=reg.asset, caption=caption),
-                                    translatable=bool(caption),
-                                    anchor=SourceAnchor(
-                                        page=pno,
-                                        bbox=(
-                                            reg.bbox_top_left[0],
-                                            page_h - reg.bbox_top_left[3],
-                                            reg.bbox_top_left[2],
-                                            page_h - reg.bbox_top_left[1],
-                                        ),
-                                        source_file=path.name,
-                                    ),
-                                )
-                            )
-                            order += 1
-                        elif caption:
-                            blocks.append(
-                                Block(
-                                    block_id=f"b{order:05d}",
-                                    section_id=current_sec,
-                                    order=order,
-                                    payload=ParagraphPayload(text=caption),
-                                    translatable=True,
-                                    anchor=anchor,
-                                )
-                            )
-                            order += 1
-                        continue
-
-                    # Case 3: Bare `FIGURE N ...` caption when using text-only Markdown VLM
-                    if _FIGURE_CAPTION_RE.match(txt) and fig_cursor < len(fallback_figures):
-                        reg = fallback_figures[fig_cursor]
-                        fig_cursor += 1
-                        blocks.append(
-                            Block(
-                                block_id=f"b{order:05d}",
-                                section_id=current_sec,
-                                order=order,
-                                payload=FigurePayload(asset=reg.asset, caption=txt),
-                                translatable=True,
+                            _append_block(
+                                FigurePayload(asset=reg.asset, caption=caption),
+                                translatable=bool(caption),
                                 anchor=SourceAnchor(
                                     page=pno,
                                     bbox=(
@@ -695,8 +681,32 @@ class PdfCodec:
                                     source_file=path.name,
                                 ),
                             )
+                        elif caption:
+                            _append_block(
+                                ParagraphPayload(text=caption),
+                                translatable=True,
+                                anchor=anchor,
+                            )
+                        continue
+
+                    # Case 3: Bare `FIGURE N ...` caption when using text-only Markdown VLM
+                    if _FIGURE_CAPTION_RE.match(txt) and fig_cursor < len(fallback_figures):
+                        reg = fallback_figures[fig_cursor]
+                        fig_cursor += 1
+                        _append_block(
+                            FigurePayload(asset=reg.asset, caption=txt),
+                            translatable=True,
+                            anchor=SourceAnchor(
+                                page=pno,
+                                bbox=(
+                                    reg.bbox_top_left[0],
+                                    page_h - reg.bbox_top_left[3],
+                                    reg.bbox_top_left[2],
+                                    page_h - reg.bbox_top_left[1],
+                                ),
+                                source_file=path.name,
+                            ),
                         )
-                        order += 1
                         continue
 
                     payload = _classify_vlm_markdown_line(txt)
@@ -711,42 +721,26 @@ class PdfCodec:
                             )
                         )
                     translatable = not isinstance(payload, (FormulaPayload, CodePayload))
-                    blocks.append(
-                        Block(
-                            block_id=f"b{order:05d}",
-                            section_id=current_sec,
-                            order=order,
-                            payload=payload,
-                            translatable=translatable,
-                            anchor=anchor,
-                        )
-                    )
-                    order += 1
+                    _append_block(payload, translatable=translatable, anchor=anchor)
 
                 # Attach any remaining unplaced fallback figures so no illustration is lost
                 while fig_cursor < len(fallback_figures):
                     reg = fallback_figures[fig_cursor]
                     fig_cursor += 1
-                    blocks.append(
-                        Block(
-                            block_id=f"b{order:05d}",
-                            section_id=current_sec,
-                            order=order,
-                            payload=FigurePayload(asset=reg.asset, caption=reg.caption),
-                            translatable=False,
-                            anchor=SourceAnchor(
-                                page=pno,
-                                bbox=(
-                                    reg.bbox_top_left[0],
-                                    page_h - reg.bbox_top_left[3],
-                                    reg.bbox_top_left[2],
-                                    page_h - reg.bbox_top_left[1],
-                                ),
-                                source_file=path.name,
+                    _append_block(
+                        FigurePayload(asset=reg.asset, caption=reg.caption),
+                        translatable=False,
+                        anchor=SourceAnchor(
+                            page=pno,
+                            bbox=(
+                                reg.bbox_top_left[0],
+                                page_h - reg.bbox_top_left[3],
+                                reg.bbox_top_left[2],
+                                page_h - reg.bbox_top_left[1],
                             ),
-                        )
+                            source_file=path.name,
+                        ),
                     )
-                    order += 1
         finally:
             if owns_driver and hasattr(driver, "close"):
                 driver.close()

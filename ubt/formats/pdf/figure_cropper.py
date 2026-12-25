@@ -284,12 +284,12 @@ def extract_page_visual_regions(
             continue
         if isinstance(r, tuple):
             x0, y0, x1, y1 = float(r[0]), float(r[1]), float(r[2]), float(r[3])
-            w, h = x1 - x0, y1 - y0
+            w, h = abs(x1 - x0), abs(y1 - y0)
             if w <= 0.5 and h <= 0.5:
                 continue
             if h <= 2.5 and w >= page_w * 0.25:
                 continue
-            if w >= page_w * 0.85 and h >= page_h * 0.85:
+            if w >= page_w * 0.72 and h >= page_h * 0.24:
                 continue
             rect = pymupdf.Rect(x0, y0, x1, y1)
         else:

@@ -315,7 +315,7 @@ class TypstMathASTVisitor:
         if env_name in _CASES_ENVS:
             rendered_cases: list[str] = []
             for row in grid:
-                rendered_cells = [self._transpile_cell(c) for c in row]
+                rendered_cells = [self._transpile_cell(c, _depth) for c in row]
                 rendered_cases.append(" & ".join(rendered_cells))
             cases_str = ", ".join(rendered_cases)
             return f"cases({cases_str})"
@@ -323,12 +323,12 @@ class TypstMathASTVisitor:
         if env_name in _ALIGN_ENVS:
             rendered_lines: list[str] = []
             for row in grid:
-                rendered_cells = [self._transpile_cell(c) for c in row]
+                rendered_cells = [self._transpile_cell(c, _depth) for c in row]
                 rendered_lines.append(" & ".join(rendered_cells))
             return " \\\n ".join(rendered_lines)
 
         # Fallback for unrecognized environments: unwrap inner nodes
-        return self.transpile_nodes(nodelist)
+        return self.transpile_nodes(nodelist, _depth=_depth)
 
 
 def transpile_latex_ast(

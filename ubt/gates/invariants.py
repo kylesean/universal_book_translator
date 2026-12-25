@@ -19,12 +19,13 @@ from __future__ import annotations
 
 import re
 import unicodedata
-import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
+
+from defusedxml import ElementTree as ET
 
 from ubt.core.zip_safety import ZipReadBudget, read_member
 from ubt.formats.protocol import parse_gfm_table

@@ -821,6 +821,11 @@ export interface components {
         BlockEditResult: {
             block: components["schemas"]["BlockRecord"];
             gate_report: components["schemas"]["BlockGateReport"];
+            /**
+             * Applied
+             * @default true
+             */
+            applied: boolean;
         };
         /**
          * BlockGateReport

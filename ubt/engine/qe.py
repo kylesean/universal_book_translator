@@ -260,10 +260,11 @@ def score_block_heuristic(
     used_ranges: list[tuple[int, int]] = []
     protected = _mask_protected_ranges(trg)
 
-    # 1. Hard-invariant gate findings
+    # 1. Hard-invariant gate findings & non-blocking info advisories
     crit_gates = [g for g in gate_issues if not g.passed and g.severity == "critical"]
     major_gates = [g for g in gate_issues if not g.passed and g.severity == "major"]
-    info_gates = [g for g in gate_issues if not g.passed and g.severity == "info"]
+    # Info advisories are emitted with severity="info" and passed=True (non-blocking).
+    info_gates = [g for g in gate_issues if g.severity == "info"]
     if crit_gates:
         penalty += min(0.6, 0.35 * len(crit_gates))
         notes.append(f"{len(crit_gates)} critical gate failure(s)")

@@ -79,10 +79,11 @@ def compute_job_fingerprints(
     profile: str,
     glossary: Sequence[GlossaryTerm] = (),
     book_memory: BookMemoryRecord | None = None,
+    block_ids: set[str] | frozenset[str] | Sequence[str] | None = None,
 ) -> tuple[dict[str, str], dict[str, tuple[str, ...]]]:
-    """Compute deterministic content hashes and matched term keys for all translatable blocks.
+    """Compute deterministic content hashes and matched term keys for translatable blocks.
 
-    Runs in O(N) time across the document via pre-compiled alternation regexes.
+    Runs in O(|block_ids|) when ``block_ids`` is given, or O(N) across the full document.
     Returns ``(hash_by_block_id, matched_terms_by_block_id)``.
     """
     lang_norm = target_lang.strip().lower()
@@ -115,8 +116,11 @@ def compute_job_fingerprints(
 
     hashes: dict[str, str] = {}
     matched_terms: dict[str, tuple[str, ...]] = {}
+    target_ids = set(block_ids) if block_ids is not None else None
 
     for blk in doc.blocks:
+        if target_ids is not None and blk.block_id not in target_ids:
+            continue
         if not blk.translatable:
             continue
         src_text = blk.source_text.strip()

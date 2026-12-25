@@ -208,7 +208,15 @@ export function MissionControl() {
               }
             }
           }
-        } else if (frame.kind === 'job_status' || frame.kind === 'work_completed') {
+        } else if (
+          frame.kind === 'job_status' ||
+          frame.kind === 'work_completed' ||
+          frame.kind === 'cascade_escalated' ||
+          frame.kind === 'incremental_recompile_planned' ||
+          frame.kind === 'book_memory_updated' ||
+          frame.kind === 'qe_scored' ||
+          frame.kind === 'artifact_exported'
+        ) {
           scheduleInvalidate(true)
         }
       },

@@ -19,12 +19,12 @@ export const en: TranslationKeys = {
   doctor: {
     auth: {
       checking: "Signing in...",
-      failed: "Invalid API key",
-      keyLabel: "API key",
-      keyPlaceholder: "UBT_API_KEY value...",
+      failed: "Invalid server API token",
+      keyLabel: "Server API token",
+      keyPlaceholder: "UBT_API_TOKEN value...",
       signIn: "Sign in",
       signOut: "Sign out",
-      subtitle: "This server runs with the X-API-Key gate enabled. Enter the key to open the console.",
+      subtitle: "This server runs with UBT_API_TOKEN authentication enabled. Enter the server token to open the console.",
       title: "Server authentication required",
     },
   },

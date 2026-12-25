@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -257,3 +258,119 @@ def test_sandbox_extract_and_compile_wire_protocol_with_mocked_runner(
     assert out_pdf.is_file()
     assert stats.canonical_exact_hits == 2
     assert stats.hit_rate == 1.0
+
+
+def test_sandbox_real_subprocess_protocol_and_secret_isolation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real subprocess execution of ubt.render.facsimile.sandbox verifies argv, errors & secret stripping."""
+    import subprocess
+    import sys
+
+    from ubt.render.facsimile.sandbox import FacsimileSandboxError, run_sandbox_command
+
+    # 1. Invalid argv returns exit code 2
+    proc = subprocess.run(
+        [sys.executable, "-m", "ubt.render.facsimile.sandbox", "invalid"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 2
+    assert "Usage:" in proc.stderr
+
+    # 2. Invalid mode via run_sandbox_command raises FacsimileSandboxError
+    with pytest.raises(FacsimileSandboxError, match="exited with code 2"):
+        run_sandbox_command("bogus_mode", {})
+
+    # 3. Real subprocess failure propagates structured error from response.json
+    with pytest.raises(FacsimileSandboxError, match="failed:"):
+        run_sandbox_command(
+            "extract",
+            {"source_pdf": str(tmp_path / "does_not_exist.pdf"), "lang_in": "en", "lang_out": "zh"},
+        )
+
+    # 4. Parent secrets are stripped from sandbox child environment
+    monkeypatch.setenv("UBT_API_KEY", "sk-secret-must-not-leak")
+    monkeypatch.setenv("UBT_API_TOKEN", "tok-secret-must-not-leak")
+    monkeypatch.setenv("PGPASSWORD", "pg-secret-must-not-leak")
+    captured_env: dict[str, str] = {}
+
+    def _capture_run(cmd: Any, **kwargs: Any) -> Any:
+        captured_env.update(kwargs.get("env") or {})
+        resp_p = Path(cmd[-1])
+        resp_p.write_text('{"ok": true, "echo": 1}', encoding="utf-8")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("ubt.render.facsimile.sandbox.subprocess.run", _capture_run)
+    res = run_sandbox_command("extract", {"source_pdf": "x.pdf"})
+    assert res["ok"] is True
+    assert "UBT_API_KEY" not in captured_env
+    assert "UBT_API_TOKEN" not in captured_env
+    assert "PGPASSWORD" not in captured_env
+
+
+def test_dry_run_never_triggers_real_cascade_and_qe_counts_info_advisories(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """MockLlmClient dry-run never fires strong-model HTTP calls; QE penalizes info advisories."""
+    from ubt.engine.llm import MockLlmClient
+    from ubt.engine.qe import score_block_heuristic
+    from ubt.store.models import BlockRecord, GateResultRecord
+
+    src = tmp_path / "sample.md"
+    src.write_text("# Title\n\nA clear paragraph about compilers.\n", encoding="utf-8")
+    eng = TranslationEngine(
+        Settings(
+            data_dir=tmp_path / "data",
+            strong_model="bonsai25-27b",
+            strong_api_base="http://127.0.0.1:1/unreachable",
+            cascade_enabled=True,
+        )
+    )
+    called = False
+
+    def _boom(*_a: Any, **_k: Any) -> Any:
+        nonlocal called
+        called = True
+        raise AssertionError("Strong model must not be resolved during dry-run")
+
+    monkeypatch.setattr(eng, "resolve_strong_llm_client", _boom)
+    try:
+        summary = eng.create_job(src, target_lang="zh")
+        asyncio.run(eng.run_llm_worker(summary.job.job_id, llm_client=MockLlmClient("zh")))
+        assert called is False
+    finally:
+        eng.close()
+
+    # Info advisory (passed=True, severity="info") should reduce heuristic QE score
+    blk = BlockRecord(
+        job_id="job_1234567890ab",
+        block_id="b00001",
+        seq=1,
+        section_id="sec_0001",
+        block_type="paragraph",
+        translatable=True,
+        source_text="Hello world",
+        translated_text="你好世界",
+        status="verified",
+        updated_at="2026-12-25T00:00:00Z",
+    )
+    base_qe = score_block_heuristic(job_id=blk.job_id, block=blk, target_lang="zh", gate_issues=())
+    info_qe = score_block_heuristic(
+        job_id=blk.job_id,
+        block=blk,
+        target_lang="zh",
+        gate_issues=(
+            GateResultRecord(
+                job_id=blk.job_id,
+                block_id=blk.block_id,
+                revision=1,
+                gate="reference_conservation",
+                severity="info",
+                passed=True,
+                message="Advisory note",
+            ),
+        ),
+    )
+    assert info_qe.score < base_qe.score

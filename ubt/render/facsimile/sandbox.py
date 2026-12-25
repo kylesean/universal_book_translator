@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 import subprocess
 import sys
 import tempfile
@@ -25,6 +24,7 @@ import traceback
 from pathlib import Path
 from typing import Any
 
+from ubt.core.env import subprocess_env
 from ubt.core.exceptions import DocumentParseError
 
 
@@ -45,7 +45,7 @@ def run_sandbox_command(
         resp_path = root / "response.json"
         req_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
-        env = os.environ.copy()
+        env = subprocess_env(allow_hf_token=True)
         # Prevent local proxy env vars from interfering with loopback or offline asset probes
         for k in (
             "ALL_PROXY",

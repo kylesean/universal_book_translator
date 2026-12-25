@@ -265,6 +265,8 @@ def test_b12_b14_b15_typst_fence_probe_blob_svg_two_col_pdf_and_pages_dos(tmp_pa
 
 
 def test_b13_repair_loop_ignores_hallucinated_block_id(tmp_path: Path) -> None:
+    calls = 0
+
     class _HallucinatingLlm:
         async def translate_batch(
             self,
@@ -274,16 +276,17 @@ def test_b13_repair_loop_ignores_hallucinated_block_id(tmp_path: Path) -> None:
             context_before: Sequence[str] = (),
             repair_feedback: dict[str, list[str]] | None = None,
         ) -> dict[str, str]:
+            nonlocal calls
+            calls += 1
             del system_prefix, context_before
             if repair_feedback:
-                return {"hallucinated_id": "不应崩溃", blocks[0][0]: "正常中文修复译文。"}
-            return {
-                bid: "Still English untranslated text for testing repair loop." for bid, _ in blocks
-            }
+                return {"hallucinated_id": "不应崩溃", blocks[0][0]: "正常中文修复译文 $x + y$。"}
+            # Round 1 returns unbalanced math so math_compile genuinely fails and triggers repair
+            return {bid: "不平衡公式 $x + y 触发修复循环。" for bid, _ in blocks}
 
     src = tmp_path / "repair.md"
     src.write_text(
-        "# Heading\n\nA sufficiently long English sentence to trigger script check.\n",
+        "# Heading\n\nCompute the sum $x + y$ for each sample.\n",
         encoding="utf-8",
     )
     eng = TranslationEngine(Settings(data_dir=tmp_path / "rdata"))
@@ -294,6 +297,7 @@ def test_b13_repair_loop_ignores_hallucinated_block_id(tmp_path: Path) -> None:
                 summary.job.job_id, llm_client=_HallucinatingLlm(), max_repair_rounds=1
             )
         )
+        assert calls >= 2, "Repair loop must actually execute on round-1 blocking failure"
         assert out.verified_blocks >= 1
     finally:
         eng.close()

@@ -19,12 +19,12 @@ export const zh: TranslationKeys = {
   doctor: {
     auth: {
       checking: "登录中…",
-      failed: "API 密钥无效",
-      keyLabel: "API 密钥",
-      keyPlaceholder: "UBT_API_KEY 的值…",
+      failed: "服务访问令牌无效",
+      keyLabel: "服务访问令牌",
+      keyPlaceholder: "UBT_API_TOKEN 的值…",
       signIn: "登录",
       signOut: "退出登录",
-      subtitle: "该服务已启用 X-API-Key 门禁，请输入密钥以打开控制台。",
+      subtitle: "该服务已启用 UBT_API_TOKEN 鉴权门禁，请输入服务访问令牌以打开控制台。",
       title: "需要服务器鉴权",
     },
   },

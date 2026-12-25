@@ -1,8 +1,9 @@
 export type DoctorTone = 'ok' | 'warn' | 'fail' | 'skip'
 
 export function toneForStatus(status: string): DoctorTone {
-  if (status === 'FAIL') return 'fail'
-  if (status === 'WARN') return 'warn'
-  if (status === 'SKIP') return 'skip'
+  const norm = status.trim().toUpperCase()
+  if (norm === 'FAIL') return 'fail'
+  if (norm === 'WARN') return 'warn'
+  if (norm === 'SKIP') return 'skip'
   return 'ok'
 }

@@ -284,8 +284,8 @@ export function SystemDoctorView() {
             title={isZh ? '核心运行时依赖检查' : 'Runtime Prerequisite Checks'}
             description={
               isZh
-                ? 'UBT 依赖 PyMuPDF 解析文档、Typst 编译出版级 PDF，可选安装 [scan] 扩展支持离线 Docling OCR。'
-                : 'UBT relies on PyMuPDF for semantic parsing, Typst for PDF publication typesetting, and optional [scan] extra for offline Docling OCR.'
+                ? 'UBT 依赖 PyMuPDF 解析文档、Typst + 内置 MiTeX 排版出版级 PDF，可选安装 [facsimile]（BabelDOC 原版保真）与 [qe]（本地神经网络 QE）扩展。'
+                : 'UBT relies on PyMuPDF for semantic parsing, Typst + bundled MiTeX for publication PDFs, and optional [facsimile] (BabelDOC) and [qe] (neural QE) extras.'
             }
           >
             {isLoading ? (
@@ -293,7 +293,7 @@ export function SystemDoctorView() {
             ) : (
               <div className="divide-y divide-border/70">
                 {(doctor?.checks ?? []).map((chk) => {
-                  const status = chk.ok ? 'ok' : 'warn'
+                  const status = chk.ok ? 'OK' : 'WARN'
                   return (
                     <div
                       key={chk.name}

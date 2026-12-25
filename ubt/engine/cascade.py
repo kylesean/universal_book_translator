@@ -69,11 +69,12 @@ def select_cascade_candidates(
     selected: list[tuple[BlockRecord, str]] = []
     seen: set[str] = set()
 
-    def _add(blk: BlockRecord, reason: str) -> None:
+    def _add(blk: BlockRecord, reason: str) -> bool:
         if blk.block_id in seen or len(selected) >= budget:
-            return
+            return False
         seen.add(blk.block_id)
         selected.append((blk, reason))
+        return True
 
     # Priority 1: Remaining hard-gate failures (`needs_review`)
     for blk in translatable:
@@ -88,11 +89,15 @@ def select_cascade_candidates(
         for blk in translatable:
             if heading_added >= heading_cap:
                 break
-            if is_toc_block(blk.source_text):
-                _add(blk, "toc_polish")
-                heading_added += 1
-            elif blk.block_type == "heading" and len(blk.source_text.strip()) >= 4:
-                _add(blk, "heading_polish")
+            if (
+                is_toc_block(blk.source_text)
+                and _add(blk, "toc_polish")
+                or (
+                    blk.block_type == "heading"
+                    and len(blk.source_text.strip()) >= 4
+                    and _add(blk, "heading_polish")
+                )
+            ):
                 heading_added += 1
 
     # Priority 3: Riskiest Layer-0/Layer-1 QE blocks below threshold

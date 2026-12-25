@@ -208,6 +208,8 @@ export function subscribeJobEvents(
     'block_updated',
     'repair_progress',
     'repair_finished',
+    'cascade_escalated',
+    'incremental_recompile_planned',
     'artifact_exported',
   ]
   es.onmessage = handle

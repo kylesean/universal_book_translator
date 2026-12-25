@@ -154,6 +154,7 @@ class BlockEditResult(BaseModel):
 
     block: BlockRecord
     gate_report: BlockGateReport
+    applied: bool = True
 
 
 class ExportResult(BaseModel):
@@ -757,6 +758,7 @@ class TranslationEngine:
                 profile=job.profile,
                 glossary=glossary,
                 book_memory=mem_for_fp,
+                block_ids=[bid for bid, _, _ in block_updates],
             )
             fp_map = {bid: all_fp.get(bid, "") for bid, _, _ in block_updates}
         updated_wu = self._store.submit_work_unit_atomic(
@@ -828,6 +830,7 @@ class TranslationEngine:
                 profile=job.profile,
                 glossary=glossary,
                 book_memory=mem,
+                block_ids=(block_id,),
             )
             blk_hash = all_fp.get(block_id, "")
         rec = self._store.edit_block_atomic(
@@ -844,7 +847,7 @@ class TranslationEngine:
             # Optimistic concurrency guard: block was modified concurrently (e.g. manual edit).
             current = self._store.get_block(job_id, block_id)
             assert current is not None
-            return BlockEditResult(block=current, gate_report=rep)
+            return BlockEditResult(block=current, gate_report=rep, applied=False)
         qe_rec = score_block_heuristic(
             job_id=job_id,
             block=rec,
@@ -1205,6 +1208,9 @@ class TranslationEngine:
         should_cascade = (
             self._settings.cascade_enabled if enable_cascade is None else enable_cascade
         )
+        # Never leak real strong-model HTTP calls when running in MockLlmClient dry-run mode
+        if isinstance(llm_client, MockLlmClient) and strong_client is None:
+            should_cascade = False
         job_after_a = await self._store.run(self._store.get_job, job_id)
         if should_cascade and job_after_a is not None and job_after_a.status != "cancelled":
             resolved_strong = strong_client
@@ -1212,7 +1218,9 @@ class TranslationEngine:
             eff_strong_name = strong_model_name or (self._settings.strong_model or "")
             owns_strong = False
             if resolved_strong is None and self._settings.strong_model:
-                auto_strong = self.resolve_strong_llm_client(target_lang=job_after_a.target_lang)
+                auto_strong = await self._store.run(
+                    self.resolve_strong_llm_client, target_lang=job_after_a.target_lang
+                )
                 if auto_strong is not None:
                     resolved_strong, eff_strong_conc, eff_strong_name = auto_strong
                     owns_strong = True
@@ -1318,7 +1326,7 @@ class TranslationEngine:
                 sync_readiness=False,
                 expected_revision=expected_rev,
             )
-            return res.gate_report.passed, res.block.revision
+            return res.applied and res.gate_report.passed, res.block.revision
 
         report = await run_cascade_escalation(
             job_id=job_id,

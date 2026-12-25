@@ -11,6 +11,7 @@ from pathlib import Path
 from bs4 import BeautifulSoup, Tag
 
 from ubt.core.text_decode import decode_markup, strip_xml_control_chars
+from ubt.core.xml_safety import strip_doctype_declarations
 from ubt.formats.protocol import ExportOptions, compute_sha256, parse_gfm_table
 from ubt.ir import (
     AssetRef,
@@ -65,7 +66,7 @@ class HtmlCodec:
     ) -> Document:
         del pages, pdf_password
         path = Path(source_path).resolve()
-        raw_html = decode_markup(path.read_bytes())
+        raw_html = strip_doctype_declarations(decode_markup(path.read_bytes()))
         sha = compute_sha256(path)
         doc_id = f"html_{sha[:12]}"
         soup = BeautifulSoup(raw_html, "lxml")
