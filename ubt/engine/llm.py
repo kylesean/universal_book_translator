@@ -18,23 +18,16 @@ import httpx
 from pydantic import BaseModel, ConfigDict
 
 from ubt.core.text_decode import sanitize_xml_text
+from ubt.core.toc import format_toc_multiline
 from ubt.store.models import BookMemoryRecord, GlossaryTerm
 
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 _FENCED_JSON_RE = re.compile(r"```(?:json)?\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)
-_DOT_LEADER_RE = re.compile(r"(?:\.\s*){6,}|(?:·\s*){6,}|(?:…\s*){3,}|_{8,}")
 
 
 def _sanitize_source_for_llm(text: str) -> str:
-    """Collapse pathological TOC dot/underscore leaders before sending to an LLM.
-
-    Long dot-leader sequences (e.g. ``A.1 Setup . . . . . . . . . 21``) frequently
-    trigger infinite repetition loops on small/local LLMs. Collapsing them only on
-    the outbound prompt preserves the original IR ``source_text`` intact.
-    """
-    if "." not in text and "·" not in text and "…" not in text and "_" not in text:
-        return text
-    return _DOT_LEADER_RE.sub(" ... ", text)
+    """Collapse pathological TOC dot/underscore leaders and restore ``\\n`` between merged TOC entries."""
+    return format_toc_multiline(text)
 
 
 class BlockTranslationItem(BaseModel):
@@ -167,6 +160,7 @@ def build_cacheable_system_prefix(
         "4. Translate ONLY items in `blocks` 1-to-1 by exact `block_id` — NEVER translate `preceding_context` (read-only reference) and NEVER shift or copy another block's text into a different `block_id`.",
         "5. Escape backslashes properly inside JSON strings (e.g. `\\\\text{...}`, `\\\\omega`, `\\\\beta`).",
         "6. If a source block contains opaque layout placeholders like `<b1>`, `<b2>`, or `{v0}`, preserve every placeholder token verbatim in its grammatically natural position in the translation.",
+        "7. Preserve explicit line breaks (`\\n`) in multi-line Table of Contents blocks 1-to-1 (one entry per line; never merge entries onto a single line).",
     ]
     if book_memory is not None:
         if book_memory.book_summary.strip():
@@ -601,10 +595,12 @@ class OpenAICompatibleClient:
             "3. `error_spans`: exact verbatim substrings from `translated_text` that contain defects "
             "(omission, mistranslation, hallucination, terminology, untranslate, fluency) with severity & brief note.\n"
             "4. `revised_translation`: improved publication-grade translation preserving all math (`$...$`), "
-            "inline code, numbers, citations, and mandatory glossary terms verbatim."
+            "opaque layout placeholders (`<b1>`, `<b2>`, `{v0}`), explicit `\\n` line breaks in TOC blocks, "
+            "inline code, numbers, citations, and domain terminology verbatim (e.g. keep ML terms like `Token` as `Token`/词元, never 令牌; keep method names like `Switch` accurate)."
         )
+        sanitized_src = _sanitize_source_for_llm(source_text)
         payload: dict[str, Any] = {
-            "source_text": source_text,
+            "source_text": sanitized_src,
             "translated_text": translated_text,
         }
         if book_summary.strip():
@@ -616,12 +612,16 @@ class OpenAICompatibleClient:
         if known_issues:
             payload["detected_issues"] = list(known_issues)[:10]
 
+        # Generous 4096-token floor so reasoning/thinking strong models (e.g. bonsai25-27b,
+        # deepseek-reasoner) have ample room for internal CoT + structured JSON output.
+        max_tok = min(8192, max(4096, int(len(sanitized_src) * 2.5) + 2048))
         content = await self._post_structured_json(
             system_content=system_prompt,
             user_payload=payload,
             schema_name="ubt_qe_critique",
             schema=_QE_CRITIQUE_JSON_SCHEMA,
             temperature=0.1,
+            max_tokens=max_tok,
         )
         parsed = json.loads(content)
         if not isinstance(parsed, dict):

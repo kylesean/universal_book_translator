@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 from ubt.core.exceptions import DocumentParseError
+from ubt.core.toc import is_toc_block, is_toc_heading
 from ubt.ir import (
     BlobStore,
     CodePayload,
@@ -279,11 +280,36 @@ def build_typst_source(
             if all_candidates:
                 math_probe.check_many(all_candidates)
 
+    # When reflowing a multi-section document that originally contained a static text TOC
+    # (whose page numbers become stale after reflow), replace those raw TOC blocks with
+    # Typst's native `#outline(...)` carrying exact reflowed page numbers & dot leaders.
+    sec_title_by_id = {s.section_id: s.title for s in document.sections}
+    replace_toc_with_outline = (
+        not bilingual
+        and len(document.sections) >= 4
+        and any(
+            is_toc_block(b.source_text, section_title=sec_title_by_id.get(b.section_id, ""))
+            for b in document.blocks[:40]
+        )
+    )
+    outline_emitted = False
+    outline_title = "目录" if options.target_lang.strip().lower().startswith("zh") else "Contents"
+
     for blk in document.blocks:
         if blk.block_id == title_block_consumed:
             continue
         p = blk.payload
         tr = translations.get(blk.block_id)
+        if replace_toc_with_outline and (
+            is_toc_heading(blk.source_text)
+            or is_toc_block(blk.source_text, section_title=sec_title_by_id.get(blk.section_id, ""))
+        ):
+            if not outline_emitted:
+                body.append(
+                    f"#outline(title: [{escape_typst(outline_title)}], indent: auto, depth: 2)\n#v(1em)"
+                )
+                outline_emitted = True
+            continue
         if isinstance(p, HeadingPayload):
             eqs = "=" * max(1, min(6, p.level))
             rendered = render_typst_prose(

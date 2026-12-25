@@ -26,6 +26,7 @@ from ubt.engine.book_memory import (
     build_heuristic_book_memory,
     prescan_book_memory_with_llm,
 )
+from ubt.engine.cascade import CascadeReport, run_cascade_escalation, select_cascade_candidates
 from ubt.engine.config import Settings
 from ubt.engine.llm import (
     LlmClient,
@@ -33,6 +34,7 @@ from ubt.engine.llm import (
     OpenAICompatibleClient,
     build_cacheable_system_prefix,
 )
+from ubt.engine.planner import plan_work_units
 from ubt.engine.qe import (
     DEFAULT_COMETKIWI_MODEL,
     DEFAULT_METRICX_MODEL,
@@ -76,7 +78,6 @@ from ubt.store import (
     QeScoreRecord,
     QeSummary,
     SqliteJobStore,
-    WorkUnitRecord,
     WorkUnitState,
 )
 
@@ -253,6 +254,59 @@ class TranslationEngine:
             None,
         )
 
+    def resolve_strong_llm_client(
+        self,
+        *,
+        target_lang: str,
+        dry_run: bool = False,
+        strong_provider_name: str | None = None,
+        strong_model: str | None = None,
+    ) -> tuple[LlmClient, int, str] | None:
+        """Resolve optional Stage-B strong model client for 3-tier cascade escalation."""
+        if dry_run:
+            return None
+        if strong_provider_name:
+            prov = self._store.get_provider(strong_provider_name)
+            if prov is None:
+                raise KeyError(f"Strong provider not found: {strong_provider_name}")
+            return (
+                OpenAICompatibleClient(
+                    model=prov.model,
+                    api_base=prov.api_base,
+                    api_key=prov.api_key,
+                    timeout_s=max(prov.timeout_s, 180.0),
+                ),
+                min(prov.max_concurrency, self._settings.strong_max_concurrency),
+                prov.model,
+            )
+
+        eff_model = (strong_model or self._settings.strong_model or "").strip()
+        if not eff_model:
+            return None
+        default_prov = self._store.get_default_provider()
+        api_base = self._settings.strong_api_base or (
+            default_prov.api_base if default_prov is not None else self._settings.api_base
+        )
+        api_key = (
+            self._settings.strong_api_key.get_secret_value()
+            if self._settings.strong_api_key
+            else (
+                default_prov.api_key
+                if default_prov is not None
+                else (self._settings.api_key.get_secret_value() if self._settings.api_key else "")
+            )
+        )
+        return (
+            OpenAICompatibleClient(
+                model=eff_model,
+                api_base=api_base,
+                api_key=api_key,
+                timeout_s=max(self._settings.request_timeout_s, 180.0),
+            ),
+            self._settings.strong_max_concurrency,
+            eff_model,
+        )
+
     def delete_job(self, job_id: str) -> bool:
         """Delete job metadata from SQLite and purge its on-disk directory."""
         deleted = self._store.delete_job(job_id)
@@ -366,7 +420,8 @@ class TranslationEngine:
 
         pending_blocks = [b for b in translatable if b.block_id not in prefill_map]
         max_chars = work_unit_max_chars or self._settings.work_unit_max_chars
-        units = _plan_work_units(jid, pending_blocks, max_chars=max_chars)
+        sec_titles = {s.section_id: s.title for s in doc.sections}
+        units = plan_work_units(jid, pending_blocks, max_chars=max_chars, section_titles=sec_titles)
         self._store.save_work_units(jid, units)
 
         # Tier 1 deterministic Book Memory pre-scan (0 tokens, immediately shared by LLM & MCP)
@@ -805,6 +860,10 @@ class TranslationEngine:
         max_repair_rounds: int | None = None,
         repair_flagged: bool = False,
         prescan_memory: bool | None = None,
+        strong_client: LlmClient | None = None,
+        strong_concurrency: int | None = None,
+        strong_model_name: str = "",
+        enable_cascade: bool | None = None,
     ) -> JobSummary:
         """Consume pending WorkUnits via structured LLM calls + targeted single-block repair."""
         workers = max(1, concurrency or self._settings.max_concurrency)
@@ -1116,10 +1175,159 @@ class TranslationEngine:
                 )
 
         await self._store.run(self._sync_job_readiness, job_id)
-        await self._store.run(self.score_job_qe_heuristic, job_id, emit_event=True)
+        qe_before = await self._store.run(self.score_job_qe_heuristic, job_id, emit_event=True)
+
+        # Stage B: Optional Strong-Model Cascade Escalation (single grouped pass = 1 GPU swap)
+        should_cascade = (
+            self._settings.cascade_enabled if enable_cascade is None else enable_cascade
+        )
+        job_after_a = await self._store.run(self._store.get_job, job_id)
+        if should_cascade and job_after_a is not None and job_after_a.status != "cancelled":
+            resolved_strong = strong_client
+            eff_strong_conc = strong_concurrency or self._settings.strong_max_concurrency
+            eff_strong_name = strong_model_name or (self._settings.strong_model or "")
+            owns_strong = False
+            if resolved_strong is None and self._settings.strong_model:
+                auto_strong = self.resolve_strong_llm_client(target_lang=job_after_a.target_lang)
+                if auto_strong is not None:
+                    resolved_strong, eff_strong_conc, eff_strong_name = auto_strong
+                    owns_strong = True
+
+            if resolved_strong is not None:
+                try:
+                    await self.run_cascade_polish(
+                        job_id,
+                        strong_client=resolved_strong,
+                        strong_model_name=eff_strong_name or "strong",
+                        concurrency=eff_strong_conc,
+                        avg_qe_before=qe_before.avg_score,
+                    )
+                finally:
+                    if owns_strong and isinstance(resolved_strong, OpenAICompatibleClient):
+                        await resolved_strong.aclose()
+
         summary = await self._store.run(self._store.get_job_summary, job_id)
         assert summary is not None
         return summary
+
+    async def run_cascade_polish(
+        self,
+        job_id: str,
+        *,
+        strong_client: LlmClient,
+        strong_model_name: str = "strong",
+        concurrency: int | None = None,
+        qe_threshold: float | None = None,
+        max_fraction: float | None = None,
+        min_blocks: int | None = None,
+        avg_qe_before: float | None = None,
+    ) -> CascadeReport:
+        """Run Stage-B strong-model MQM polish over gate-failed, TOC/heading, and riskiest QE blocks."""
+        job = await self._store.run(self._store.get_job, job_id)
+        if job is None:
+            raise KeyError(f"Job not found: {job_id}")
+        doc = await self._store.run(self._store.get_document, job_id)
+        if doc is None:
+            raise KeyError(f"Document not found for job: {job_id}")
+        block_by_id = {b.block_id: b for b in doc.blocks}
+
+        blocks = await self._store.run(self._store.list_blocks, job_id)
+        qe_rows = await self._store.run(self._store.list_qe_scores, job_id)
+        if not qe_rows:
+            qe_sum = await self._store.run(self.score_job_qe_heuristic, job_id, emit_event=False)
+            qe_rows = await self._store.run(self._store.list_qe_scores, job_id)
+            before_avg = qe_sum.avg_score if avg_qe_before is None else avg_qe_before
+        else:
+            before_avg = (
+                avg_qe_before
+                if avg_qe_before is not None
+                else sum(r.score for r in qe_rows) / max(1, len(qe_rows))
+            )
+        qe_by_block = {r.block_id: r for r in qe_rows}
+
+        candidates = select_cascade_candidates(
+            blocks,
+            qe_by_block,
+            qe_threshold=(
+                self._settings.cascade_qe_threshold if qe_threshold is None else qe_threshold
+            ),
+            max_fraction=(
+                self._settings.cascade_max_fraction if max_fraction is None else max_fraction
+            ),
+            min_blocks=self._settings.cascade_min_blocks if min_blocks is None else min_blocks,
+        )
+        if not candidates:
+            return CascadeReport(
+                enabled=True,
+                strong_model=strong_model_name,
+                avg_qe_before=round(before_avg, 4),
+                avg_qe_after=round(before_avg, 4),
+            )
+
+        await self._store.run(
+            self._store.set_job_status,
+            job_id,
+            "running",
+            detail=f"Escalating {len(candidates)} high-impact block(s) to {strong_model_name}",
+        )
+        glossary = await self._store.run(self._store.list_glossary_terms, scope=job_id)
+        book_memory = await self._store.run(self.get_book_memory, job_id)
+
+        async def _apply_if_valid(
+            bid: str, candidate_text: str, expected_rev: int
+        ) -> tuple[bool, int]:
+            ir_blk = block_by_id.get(bid)
+            cur = await self._store.run(self._store.get_block, job_id, bid)
+            if ir_blk is None or cur is None:
+                return False, expected_rev
+            gate_rep = verify_block(
+                ir_blk, candidate_text, target_lang=job.target_lang, glossary=glossary
+            )
+            # Never regress an already-verified block into needs_review
+            if not gate_rep.passed and cur.status == "verified":
+                return False, cur.revision
+            res = await self._store.run(
+                self.edit_block,
+                job_id,
+                bid,
+                candidate_text,
+                sync_readiness=False,
+                expected_revision=expected_rev,
+            )
+            return res.gate_report.passed, res.block.revision
+
+        report = await run_cascade_escalation(
+            job_id=job_id,
+            target_lang=job.target_lang,
+            profile=job.profile,
+            strong_client=strong_client,
+            strong_model_name=strong_model_name,
+            candidates=candidates,
+            qe_by_block=qe_by_block,
+            book_memory=book_memory,
+            glossary=glossary,
+            apply_edit_fn=_apply_if_valid,
+            concurrency=concurrency or self._settings.strong_max_concurrency,
+            avg_qe_before=round(before_avg, 4),
+        )
+        await self._store.run(self._sync_job_readiness, job_id)
+        qe_after = await self._store.run(self.score_job_qe_heuristic, job_id, emit_event=True)
+        final_report = report.model_copy(update={"avg_qe_after": round(qe_after.avg_score, 4)})
+        await self._store.run(
+            self._store.append_event,
+            job_id,
+            "cascade_escalated",
+            {
+                "strong_model": final_report.strong_model,
+                "candidates": final_report.candidates_selected,
+                "revised": final_report.revised_count,
+                "accepted": final_report.accepted_count,
+                "failed": final_report.failed_count,
+                "avg_qe_before": final_report.avg_qe_before,
+                "avg_qe_after": final_report.avg_qe_after,
+            },
+        )
+        return final_report
 
     # --- 3b. Tiered Quality Estimation (QE) & AI Refine --------------------
 
@@ -1550,46 +1758,6 @@ class TranslationEngine:
             job_gate=job_gate,
             artifact_findings=tuple(art_findings),
         )
-
-
-def _plan_work_units(
-    job_id: str,
-    blocks: Sequence[Block],
-    *,
-    max_chars: int = 3500,
-) -> list[WorkUnitRecord]:
-    """Partition translatable blocks along section boundaries into bounded WorkUnits."""
-    units: list[WorkUnitRecord] = []
-    cur_sec: str | None = None
-    cur_ids: list[str] = []
-    cur_chars = 0
-
-    def _flush() -> None:
-        nonlocal cur_ids, cur_chars
-        if not cur_ids or cur_sec is None:
-            return
-        seq = len(units)
-        units.append(
-            WorkUnitRecord(
-                work_unit_id=f"{job_id}_wu_{seq:04d}",
-                job_id=job_id,
-                seq=seq,
-                section_id=cur_sec,
-                block_ids=tuple(cur_ids),
-            )
-        )
-        cur_ids = []
-        cur_chars = 0
-
-    for blk in blocks:
-        blen = len(blk.source_text)
-        if cur_ids and (blk.section_id != cur_sec or cur_chars + blen > max_chars):
-            _flush()
-        cur_sec = blk.section_id
-        cur_ids.append(blk.block_id)
-        cur_chars += blen
-    _flush()
-    return units
 
 
 _GLOSSARY_STOPWORDS = frozenset(

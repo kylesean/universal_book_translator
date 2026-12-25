@@ -87,6 +87,24 @@ def translate_command(
         str | None,
         typer.Option("--provider", help="Named provider from SQLite store (defaults to default)."),
     ] = None,
+    strong_model: Annotated[
+        str | None,
+        typer.Option(
+            "--strong-model",
+            help="Optional strong model for Stage-B cascade polish (e.g. bonsai25-27b).",
+        ),
+    ] = None,
+    strong_provider: Annotated[
+        str | None,
+        typer.Option(
+            "--strong-provider",
+            help="Optional named strong provider from SQLite store for Stage-B cascade polish.",
+        ),
+    ] = None,
+    no_cascade: Annotated[
+        bool,
+        typer.Option("--no-cascade", help="Disable Stage-B strong-model cascade escalation."),
+    ] = False,
 ) -> None:
     """Parse, translate, verify hard invariants, and export a book."""
     settings = Settings()
@@ -109,13 +127,33 @@ def translate_command(
         client, max_conc = engine.resolve_llm_client(
             target_lang=to, dry_run=dry_run, provider_name=provider
         )
+        strong_resolved = (
+            None
+            if no_cascade
+            else engine.resolve_strong_llm_client(
+                target_lang=to,
+                dry_run=dry_run,
+                strong_provider_name=strong_provider,
+                strong_model=strong_model,
+            )
+        )
 
         async def _run() -> JobSummary:
             try:
-                return await engine.run_llm_worker(job_id, llm_client=client, concurrency=max_conc)
+                return await engine.run_llm_worker(
+                    job_id,
+                    llm_client=client,
+                    concurrency=max_conc,
+                    strong_client=strong_resolved[0] if strong_resolved else None,
+                    strong_concurrency=strong_resolved[1] if strong_resolved else None,
+                    strong_model_name=strong_resolved[2] if strong_resolved else "",
+                    enable_cascade=not no_cascade,
+                )
             finally:
                 if isinstance(client, OpenAICompatibleClient):
                     await client.aclose()
+                if strong_resolved and isinstance(strong_resolved[0], OpenAICompatibleClient):
+                    await strong_resolved[0].aclose()
 
         done = asyncio.run(_run())
         console.print(

@@ -276,7 +276,14 @@ class UbtTranslationIndex:
         raw_hit = self._raw_exact_map.get(text)
         if raw_hit is not None:
             self.stats.canonical_exact_hits += 1
-            return reconcile_babeldoc_placeholders(text, raw_hit)
+            # BabelDOC's single-paragraph typesetter strips bare `\n` without adding spacing
+            # (which would glue `5\n2.2` into `52.2`); convert `\n` to visible separator.
+            safe_hit = (
+                "  ·  ".join(ln.strip() for ln in raw_hit.splitlines() if ln.strip())
+                if "\n" in raw_hit
+                else raw_hit
+            )
+            return reconcile_babeldoc_placeholders(text, safe_hit)
 
         norm = normalize_for_match(text)
         if not norm:

@@ -47,6 +47,15 @@ export function describeEvent(ev: JobEventFrame, isZh: boolean): string {
       ? `全书记忆已更新（${src} · v${rev}）：${chapters} 个章节，${entities} 个实体`
       : `Book memory updated (${src}, v${rev}): ${chapters} chapter(s), ${entities} entity(ies)`
   }
+  if (ev.kind === 'cascade_escalated') {
+    const model = typeof p.strong_model === 'string' && p.strong_model.trim() ? p.strong_model.trim() : 'strong'
+    const accepted = safeNonNegCount(p.accepted)
+    const candidates = safeNonNegCount(p.candidates)
+    const afterNum = typeof p.avg_qe_after === 'number' && Number.isFinite(p.avg_qe_after) ? p.avg_qe_after : 0
+    return isZh
+      ? `强模型精修完成（${model}）：采纳 ${accepted}/${candidates} 块，QE 均分 ${(afterNum * 100).toFixed(1)}%`
+      : `Cascade polish (${model}): accepted ${accepted}/${candidates} block(s), avg QE ${(afterNum * 100).toFixed(1)}%`
+  }
   if (ev.kind === 'qe_scored') {
     const rawBackend = typeof p.backend === 'string' ? p.backend.trim() : ''
     const backend = rawBackend || 'heuristic'
