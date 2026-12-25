@@ -840,6 +840,62 @@
         }
       }
     },
+    "/api/jobs/{job_id}/expand-scope": {
+      "post": {
+        "summary": "Expand Job Scope",
+        "operationId": "expand_job_scope_api_jobs__job_id__expand_scope_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/ExpandScopeRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Req"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExpandScopeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}/stale": {
       "get": {
         "summary": "Inspect Stale Job Blocks",
@@ -2600,6 +2656,13 @@
             "type": "boolean",
             "title": "Facsimile Available",
             "default": false
+          },
+          "sections": {
+            "items": {
+              "$ref": "#/components/schemas/AssessSectionItem"
+            },
+            "type": "array",
+            "title": "Sections"
           }
         },
         "type": "object",
@@ -2611,6 +2674,34 @@
           "estimated_tokens"
         ],
         "title": "AssessResponse"
+      },
+      "AssessSectionItem": {
+        "properties": {
+          "section_id": {
+            "type": "string",
+            "title": "Section Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "estimated_blocks": {
+            "type": "integer",
+            "title": "Estimated Blocks"
+          },
+          "estimated_chars": {
+            "type": "integer",
+            "title": "Estimated Chars"
+          }
+        },
+        "type": "object",
+        "required": [
+          "section_id",
+          "title",
+          "estimated_blocks",
+          "estimated_chars"
+        ],
+        "title": "AssessSectionItem"
       },
       "AuthSessionRequest": {
         "properties": {
@@ -3011,6 +3102,28 @@
               }
             ],
             "title": "Pdf Password"
+          },
+          "trial_sections": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Sections"
+          },
+          "section_ids": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Ids"
           },
           "provider": {
             "anyOf": [
@@ -3570,6 +3683,33 @@
             ],
             "title": "Pdf Password"
           },
+          "trial_sections": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 200.0,
+                "minimum": 1.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trial Sections"
+          },
+          "section_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Ids"
+          },
           "provider": {
             "anyOf": [
               {
@@ -3739,6 +3879,120 @@
         ],
         "title": "EntityEntry",
         "description": "Shared dynamic entity / terminology ledger entry across LLM and MCP."
+      },
+      "ExpandScopeRequest": {
+        "properties": {
+          "section_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Ids"
+          },
+          "execute": {
+            "type": "boolean",
+            "title": "Execute",
+            "default": true
+          },
+          "provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider"
+          },
+          "strong_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Model"
+          },
+          "strong_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Strong Provider"
+          },
+          "enable_cascade": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enable Cascade"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "title": "Dry Run",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "ExpandScopeRequest"
+      },
+      "ExpandScopeResponse": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "title": "Job Id"
+          },
+          "added_sections": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Added Sections"
+          },
+          "scheduled_blocks": {
+            "type": "integer",
+            "title": "Scheduled Blocks",
+            "default": 0
+          },
+          "scheduled_work_units": {
+            "type": "integer",
+            "title": "Scheduled Work Units",
+            "default": 0
+          },
+          "remaining_section_count": {
+            "type": "integer",
+            "title": "Remaining Section Count",
+            "default": 0
+          },
+          "started": {
+            "type": "boolean",
+            "title": "Started",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id"
+        ],
+        "title": "ExpandScopeResponse"
       },
       "ExportJobRequest": {
         "properties": {

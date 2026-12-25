@@ -270,6 +270,14 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
             self._append_event_unlocked(job_id, "job_status", {"status": status, "detail": detail})
         self._notify_event_listeners(job_id)
 
+    def update_job_config(self, job_id: str, config: Mapping[str, Any]) -> None:
+        now = _utc_now()
+        with self._lock, self._tx():
+            self._conn.execute(
+                "UPDATE jobs SET config_json = ?, updated_at = ? WHERE job_id = ?",
+                (json.dumps(dict(config), ensure_ascii=False), now, job_id),
+            )
+
     def pause_job(self, job_id: str, *, detail: str = "Paused by user") -> bool:
         """Atomically pause a job and release any active work-unit leases back to pending."""
         now = _utc_now()
@@ -722,6 +730,63 @@ class SqliteJobStore(TmRepositoryMixin, MemoryQeRepositoryMixin):
             )
             self._append_event_unlocked(job_id, "work_planned", {"work_units": len(units)})
         self._notify_event_listeners(job_id)
+
+    def append_work_units(
+        self,
+        job_id: str,
+        units: Sequence[WorkUnitRecord],
+        *,
+        updated_config: Mapping[str, Any] | None = None,
+        added_sections: Sequence[str] = (),
+    ) -> int:
+        """Append additional WorkUnits (e.g. expanding trial scope) without disturbing completed units."""
+        if not units:
+            return 0
+        now = _utc_now()
+        with self._lock, self._tx():
+            for wu in units:
+                self._conn.execute(
+                    """
+                    INSERT INTO work_units(
+                        work_unit_id, job_id, seq, section_id, block_ids_json,
+                        status, worker_id, claim_token_hash, lease_expires_at, attempt
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        wu.work_unit_id,
+                        job_id,
+                        wu.seq,
+                        wu.section_id,
+                        json.dumps(list(wu.block_ids)),
+                        wu.status,
+                        wu.worker_id,
+                        wu.claim_token_hash,
+                        wu.lease_expires_at,
+                        wu.attempt,
+                    ),
+                )
+            if updated_config is not None:
+                self._conn.execute(
+                    "UPDATE jobs SET config_json = ?, updated_at = ? WHERE job_id = ?",
+                    (json.dumps(dict(updated_config), ensure_ascii=False), now, job_id),
+                )
+            self._conn.execute(
+                """
+                UPDATE jobs SET status = 'planned', updated_at = ?
+                WHERE job_id = ? AND status IN ('created', 'verifying', 'completed', 'paused')
+                """,
+                (now, job_id),
+            )
+            self._append_event_unlocked(
+                job_id,
+                "scope_expanded",
+                {
+                    "added_sections": list(added_sections),
+                    "work_units": len(units),
+                },
+            )
+        self._notify_event_listeners(job_id)
+        return len(units)
 
     def list_work_units(self, job_id: str) -> list[WorkUnitRecord]:
         with self._lock:

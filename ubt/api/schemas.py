@@ -19,12 +19,33 @@ class CreateJobRequest(BaseModel):
     pdf_render_mode: PdfRenderMode | None = None
     pages: str | None = None
     pdf_password: str | None = None
+    trial_sections: int | None = Field(default=None, ge=1, le=200)
+    section_ids: list[str] | None = None
     provider: str | None = None
     strong_model: str | None = None
     strong_provider: str | None = None
     enable_cascade: bool | None = None
     run_llm: bool = False
     dry_run: bool = False
+
+
+class ExpandScopeRequest(BaseModel):
+    section_ids: list[str] | None = None
+    execute: bool = True
+    provider: str | None = None
+    strong_model: str | None = None
+    strong_provider: str | None = None
+    enable_cascade: bool | None = None
+    dry_run: bool = False
+
+
+class ExpandScopeResponse(BaseModel):
+    job_id: str
+    added_sections: list[str] = Field(default_factory=list)
+    scheduled_blocks: int = 0
+    scheduled_work_units: int = 0
+    remaining_section_count: int = 0
+    started: bool = False
 
 
 class UpsertProviderRequest(BaseModel):
@@ -45,6 +66,13 @@ class ProviderProbeResult(BaseModel):
     detail: str
 
 
+class AssessSectionItem(BaseModel):
+    section_id: str
+    title: str
+    estimated_blocks: int
+    estimated_chars: int
+
+
 class AssessResponse(BaseModel):
     filename: str
     format: str
@@ -58,6 +86,7 @@ class AssessResponse(BaseModel):
     recommended_layout: LayoutVariant = "single"
     recommended_pdf_mode_reason: str = "long_form_book"
     facsimile_available: bool = False
+    sections: list[AssessSectionItem] = Field(default_factory=list)
 
 
 class BulkEvictTmRequest(BaseModel):
@@ -182,6 +211,7 @@ class ClaimWorkResponse(BaseModel):
 
 __all__ = [
     "AssessResponse",
+    "AssessSectionItem",
     "AuthSessionRequest",
     "BulkEvictTmRequest",
     "CascadePolishRequest",
@@ -189,6 +219,8 @@ __all__ = [
     "ClaimWorkResponse",
     "CreateJobRequest",
     "EditBlockRequest",
+    "ExpandScopeRequest",
+    "ExpandScopeResponse",
     "ExportJobRequest",
     "PrescanBookMemoryRequest",
     "ProviderProbeResult",

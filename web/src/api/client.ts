@@ -9,6 +9,7 @@ type Schemas = components['schemas']
 
 export type ArtifactRecord = Schemas['ArtifactRecord']
 export type AssessResponse = Schemas['AssessResponse']
+export type AssessSectionItem = Schemas['AssessSectionItem']
 export type BlockEditResult = Schemas['BlockEditResult']
 export type BlockRecord = Schemas['BlockRecord']
 export type BlockRefineResult = Schemas['BlockRefineResult']
@@ -21,6 +22,8 @@ export type CreateJobRequest = Pick<Schemas['CreateJobRequest'], 'source_path'> 
 export type DoctorCheckItem = Schemas['DoctorCheckItem']
 export type DoctorReport = Schemas['DoctorReport']
 export type EntityEntry = Schemas['EntityEntry']
+export type ExpandScopeRequest = Partial<Schemas['ExpandScopeRequest']>
+export type ExpandScopeResponse = Schemas['ExpandScopeResponse']
 export type ExportJobRequest = Partial<Schemas['ExportJobRequest']>
 export type ExportResult = Schemas['ExportResult']
 export type GateResultRecord = Schemas['GateResultRecord']
@@ -226,6 +229,7 @@ export function subscribeJobEvents(
     'repair_finished',
     'cascade_escalated',
     'incremental_recompile_planned',
+    'scope_expanded',
     'artifact_exported',
   ]
   es.onmessage = handle
@@ -256,6 +260,8 @@ export const api = {
     pdfRenderMode?: PdfRenderMode
     pages?: string
     pdfPassword?: string
+    trialSections?: number
+    sectionIds?: string[]
     provider?: string
     strongModel?: string
     strongProvider?: string
@@ -272,6 +278,12 @@ export const api = {
     if (params.pdfRenderMode) fd.append('pdf_render_mode', params.pdfRenderMode)
     if (params.pages?.trim()) fd.append('pages', params.pages.trim())
     if (params.pdfPassword) fd.append('pdf_password', params.pdfPassword)
+    if (params.trialSections && params.trialSections > 0) {
+      fd.append('trial_sections', String(params.trialSections))
+    }
+    if (params.sectionIds && params.sectionIds.length > 0) {
+      fd.append('section_ids', params.sectionIds.join(','))
+    }
     if (params.provider?.trim()) fd.append('provider', params.provider.trim())
     if (params.strongModel?.trim()) fd.append('strong_model', params.strongModel.trim())
     if (params.strongProvider?.trim()) fd.append('strong_provider', params.strongProvider.trim())
@@ -328,6 +340,13 @@ export const api = {
 
   recompileJob: (jobId: string, payload: RecompileRequest = {}) =>
     requestJson<IncrementalRecompilePlan>(`/api/jobs/${encodeURIComponent(jobId)}/recompile`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  expandJobScope: (jobId: string, payload: ExpandScopeRequest = {}) =>
+    requestJson<ExpandScopeResponse>(`/api/jobs/${encodeURIComponent(jobId)}/expand-scope`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

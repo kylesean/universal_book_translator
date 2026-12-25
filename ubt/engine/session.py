@@ -370,6 +370,8 @@ class TranslationEngine:
         pdf_render_mode: PdfRenderMode | None = None,
         pages: set[int] | None = None,
         pdf_password: str | None = None,
+        trial_sections: int | None = None,
+        section_ids: Sequence[str] | None = None,
         job_id: str | None = None,
         work_unit_max_chars: int | None = None,
     ) -> JobSummary:
@@ -425,12 +427,34 @@ class TranslationEngine:
         render_mode: PdfRenderMode = (
             pdf_render_mode if (doc.source_format == "pdf" and pdf_render_mode) else "reflow"
         )
+        translatable = doc.translatable_blocks
+        trans_sec_set = {b.section_id for b in translatable}
+        all_section_ids = [s.section_id for s in doc.sections if s.section_id in trans_sec_set]
+
+        selected_section_ids: list[str] | None = None
+        if section_ids:
+            req_set = {sid.strip() for sid in section_ids if sid and sid.strip()}
+            matched = [sid for sid in all_section_ids if sid in req_set]
+            if matched and len(matched) < len(all_section_ids):
+                selected_section_ids = matched
+        elif (
+            trial_sections is not None
+            and trial_sections > 0
+            and len(all_section_ids) > trial_sections
+        ):
+            selected_section_ids = all_section_ids[:trial_sections]
+
         job_config: dict[str, Any] = {
             "pdf_parser": parser_mode,
             "pdf_render_mode": render_mode,
         }
         if pages:
             job_config["pages"] = ",".join(str(p) for p in sorted(pages))
+        if selected_section_ids is not None:
+            job_config["trial_scope"] = True
+            job_config["selected_section_ids"] = selected_section_ids
+            job_config["total_section_count"] = len(all_section_ids)
+            job_config["remaining_section_count"] = len(all_section_ids) - len(selected_section_ids)
         self._store.create_job(
             job_id=jid,
             document=doc,
@@ -447,7 +471,6 @@ class TranslationEngine:
 
         # Prefill exact TM matches in bulk + single atomic transaction (0 tokens).
         source_lang = doc.source_lang or "auto"
-        translatable = doc.translatable_blocks
         tm_by_hash = self._store.lookup_tm_exact_many(
             source_lang=source_lang,
             target_lang=target_lang,
@@ -474,7 +497,13 @@ class TranslationEngine:
                 content_hashes={bid: fp_hashes.get(bid, "") for bid in prefill_map},
             )
 
-        pending_blocks = [b for b in translatable if b.block_id not in prefill_map]
+        selected_sec_set = set(selected_section_ids) if selected_section_ids is not None else None
+        pending_blocks = [
+            b
+            for b in translatable
+            if b.block_id not in prefill_map
+            and (selected_sec_set is None or b.section_id in selected_sec_set)
+        ]
         max_chars = work_unit_max_chars or self._settings.work_unit_max_chars
         sec_titles = {s.section_id: s.title for s in doc.sections}
         units = plan_work_units(jid, pending_blocks, max_chars=max_chars, section_titles=sec_titles)
@@ -483,6 +512,108 @@ class TranslationEngine:
         summary = self._store.get_job_summary(jid)
         assert summary is not None
         return summary
+
+    def expand_job_scope(
+        self,
+        job_id: str,
+        *,
+        section_ids: Sequence[str] | None = None,
+        work_unit_max_chars: int | None = None,
+    ) -> dict[str, Any]:
+        """Expand a chapter-scoped trial job to additional or all remaining sections (0 rework on trial)."""
+        job = self._store.get_job(job_id)
+        doc = self._store.get_document(job_id)
+        if job is None or doc is None:
+            raise KeyError(f"Job not found: {job_id}")
+
+        translatable = doc.translatable_blocks
+        trans_sec_set = {b.section_id for b in translatable}
+        all_section_ids = [s.section_id for s in doc.sections if s.section_id in trans_sec_set]
+        prev_selected_raw = job.config.get("selected_section_ids")
+        already_selected = (
+            [str(s) for s in prev_selected_raw]
+            if isinstance(prev_selected_raw, list)
+            else list(all_section_ids)
+        )
+        already_set = set(already_selected)
+        remaining_all = [sid for sid in all_section_ids if sid not in already_set]
+
+        if section_ids is not None:
+            req_set = {sid.strip() for sid in section_ids if sid and sid.strip()}
+            added_sections = [sid for sid in remaining_all if sid in req_set]
+        else:
+            added_sections = remaining_all
+
+        if not added_sections:
+            return {
+                "job_id": job_id,
+                "added_sections": [],
+                "scheduled_blocks": 0,
+                "scheduled_work_units": 0,
+                "remaining_section_count": len(remaining_all),
+            }
+
+        added_set = set(added_sections)
+        pending_ids = {
+            b.block_id
+            for b in self._store.list_blocks(job_id, status="pending")
+            if b.translatable and b.section_id in added_set
+        }
+        existing_units = self._store.list_work_units(job_id)
+        already_scheduled_blocks = {
+            bid
+            for wu in existing_units
+            if wu.status in {"pending", "claimed"}
+            for bid in wu.block_ids
+        }
+        target_blocks = [
+            b
+            for b in translatable
+            if b.block_id in pending_ids and b.block_id not in already_scheduled_blocks
+        ]
+
+        next_seq = (max((wu.seq for wu in existing_units), default=-1) + 1) if existing_units else 0
+        max_chars = work_unit_max_chars or self._settings.work_unit_max_chars
+        sec_titles = {s.section_id: s.title for s in doc.sections}
+        raw_units = plan_work_units(
+            job_id, target_blocks, max_chars=max_chars, section_titles=sec_titles
+        )
+        offset_units = [
+            wu.model_copy(
+                update={
+                    "work_unit_id": f"{job_id}_wu_{next_seq + idx:04d}",
+                    "seq": next_seq + idx,
+                }
+            )
+            for idx, wu in enumerate(raw_units)
+        ]
+
+        new_selected = [*already_selected, *added_sections]
+        new_remaining = max(0, len(all_section_ids) - len(set(new_selected)))
+        new_config = dict(job.config)
+        new_config["selected_section_ids"] = new_selected
+        new_config["total_section_count"] = len(all_section_ids)
+        new_config["remaining_section_count"] = new_remaining
+        if new_remaining == 0:
+            new_config["trial_scope"] = False
+
+        if offset_units:
+            self._store.append_work_units(
+                job_id,
+                offset_units,
+                updated_config=new_config,
+                added_sections=added_sections,
+            )
+        else:
+            self._store.update_job_config(job_id, new_config)
+
+        return {
+            "job_id": job_id,
+            "added_sections": added_sections,
+            "scheduled_blocks": len(target_blocks),
+            "scheduled_work_units": len(offset_units),
+            "remaining_section_count": new_remaining,
+        }
 
     # --- 1b. Shared Book Memory (LLM + MCP) --------------------------------
 
@@ -1181,10 +1312,16 @@ class TranslationEngine:
         # batch ID-shift or dropped-token defects are cleanly fixed without cross-block drift.
         job = await self._store.run(self._store.get_job, job_id)
         if job is not None and job.status not in {"cancelled", "paused"}:
+            selected_sec_cfg = job.config.get("selected_section_ids")
+            allowed_secs = (
+                {str(s) for s in selected_sec_cfg}
+                if isinstance(selected_sec_cfg, list) and bool(job.config.get("trial_scope"))
+                else None
+            )
             pending_blocks = [
                 b
                 for b in await self._store.run(self._store.list_blocks, job_id, status="pending")
-                if b.translatable
+                if b.translatable and (allowed_secs is None or b.section_id in allowed_secs)
             ]
             flagged_blocks = (
                 [
@@ -1496,13 +1633,22 @@ class TranslationEngine:
     ) -> IncrementalRecompilePlan:
         """Invalidate ONLY stale blocks and schedule minimal incremental WorkUnits."""
         plan = self.inspect_stale_blocks(job_id)
+        job = self._store.get_job(job_id)
         doc = self._store.get_document(job_id)
-        if doc is None:
+        if job is None or doc is None:
             raise KeyError(f"Job not found: {job_id}")
 
+        selected_sec_cfg = job.config.get("selected_section_ids")
+        allowed_secs = (
+            {str(s) for s in selected_sec_cfg}
+            if isinstance(selected_sec_cfg, list) and bool(job.config.get("trial_scope"))
+            else None
+        )
         target_set = set(block_ids) if block_ids is not None else set(plan.stale_block_ids)
         pending_ids = {
-            b.block_id for b in self._store.list_blocks(job_id, status="pending") if b.translatable
+            b.block_id
+            for b in self._store.list_blocks(job_id, status="pending")
+            if b.translatable and (allowed_secs is None or b.section_id in allowed_secs)
         }
         invalidate_ids = [b.block_id for b in doc.translatable_blocks if b.block_id in target_set]
         all_to_schedule = [

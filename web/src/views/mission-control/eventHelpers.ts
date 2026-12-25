@@ -83,6 +83,13 @@ export function describeEvent(ev: JobEventFrame, isZh: boolean): string {
       ? `增量重编已规划：仅失效 ${stale} 个受影响块（${units} 个工作单元）`
       : `Incremental recompile planned: invalidated ${stale} stale block(s) across ${units} work unit(s)`
   }
+  if (ev.kind === 'scope_expanded') {
+    const added = Array.isArray(p.added_sections) ? p.added_sections.length : 0
+    const units = safeNonNegCount(p.work_units)
+    return isZh
+      ? `翻译范围已展开：新增 ${added} 个章节（${units} 个工作单元）`
+      : `Translation scope expanded: added ${added} section(s) (${units} work unit(s))`
+  }
   if (ev.kind === 'cascade_escalated') {
     const model = typeof p.strong_model === 'string' && p.strong_model.trim() ? p.strong_model.trim() : 'strong'
     const accepted = safeNonNegCount(p.accepted)

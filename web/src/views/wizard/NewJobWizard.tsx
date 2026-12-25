@@ -77,6 +77,8 @@ export function NewJobWizard() {
   const [strongModelInput, setStrongModelInput] = useState('')
   const [pages, setPages] = useState('')
   const [pdfPassword, setPdfPassword] = useState('')
+  const [scopeMode, setScopeMode] = useState<'full' | 'trial2' | 'custom'>('full')
+  const [customSectionIds, setCustomSectionIds] = useState<string[]>([])
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [runLlm, setRunLlm] = useState(true)
   const [dryRun, setDryRun] = useState(false)
@@ -98,6 +100,8 @@ export function NewJobWizard() {
         onSuccess: (res) => {
           if (assessReqIdRef.current === reqId) {
             setAssessment(res)
+            setScopeMode('full')
+            setCustomSectionIds((res.sections ?? []).slice(0, 2).map((s) => s.section_id))
             if (!userTouchedPdfModeRef.current && res.recommended_pdf_mode) {
               setPdfRenderMode(res.recommended_pdf_mode)
             }
@@ -149,6 +153,17 @@ export function NewJobWizard() {
     e.preventDefault()
     const effectiveRenderMode: PdfRenderMode = isPdfSelected ? pdfRenderMode : 'reflow'
     const cascadeActive = runLlm && !dryRun && effectiveEnableCascade
+    const assessedSections = assessment?.sections ?? []
+    const trialSectionsVal =
+      !isPdfSelected && assessedSections.length >= 3 && scopeMode === 'trial2' ? 2 : undefined
+    const sectionIdsVal =
+      !isPdfSelected &&
+      assessedSections.length >= 3 &&
+      scopeMode === 'custom' &&
+      customSectionIds.length > 0 &&
+      customSectionIds.length < assessedSections.length
+        ? customSectionIds
+        : undefined
     if (showServerPath) {
       if (!serverPath.trim()) return
       pathMutation.mutate(
@@ -190,6 +205,8 @@ export function NewJobWizard() {
         pdfRenderMode: effectiveRenderMode,
         pages,
         pdfPassword,
+        trialSections: trialSectionsVal,
+        sectionIds: sectionIdsVal,
         provider: resolvedProvider,
         strongProvider: cascadeActive ? resolvedStrongProvider : undefined,
         strongModel: cascadeActive ? resolvedStrongModel : undefined,
@@ -475,6 +492,78 @@ export function NewJobWizard() {
                                   ? '推荐：出版重排 (Typst)'
                                   : 'Recommended: Reflow (Typst)'}
                             </Badge>
+                          </div>
+                        ) : null}
+                        {assessment.format !== 'pdf' && (assessment.sections?.length ?? 0) >= 3 ? (
+                          <div className="space-y-2 border-t border-border/60 pt-2.5 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="font-medium text-foreground">
+                                {isZh
+                                  ? `章节试译范围（共 ${assessment.sections!.length} 章）`
+                                  : `Chapter Scope (${assessment.sections!.length} sections)`}
+                              </span>
+                              <div className="inline-flex rounded-md border border-border bg-background p-0.5 text-[11px]">
+                                {(
+                                  [
+                                    ['full', isZh ? '全书' : 'Full Book'],
+                                    ['trial2', isZh ? '仅试译前 2 章' : 'Trial First 2'],
+                                    ['custom', isZh ? '自定义章节' : 'Custom'],
+                                  ] as const
+                                ).map(([val, lbl]) => (
+                                  <button
+                                    key={val}
+                                    type="button"
+                                    onClick={() => setScopeMode(val)}
+                                    className={cn(
+                                      'rounded px-2 py-0.5 font-medium transition-colors',
+                                      scopeMode === val
+                                        ? 'bg-primary text-primary-foreground'
+                                        : 'text-muted-foreground hover:text-foreground'
+                                    )}
+                                  >
+                                    {lbl}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                            {scopeMode === 'trial2' ? (
+                              <p className="text-[11px] text-muted-foreground">
+                                {isZh
+                                  ? '先翻译前 2 章校准全书记忆与文风术语，满意后在任务总控一键无缝展开剩余章节（零重复扣费）。'
+                                  : 'Translate only the first 2 sections first to verify style & Book Memory, then expand to the rest in 1 click with zero rework.'}
+                              </p>
+                            ) : null}
+                            {scopeMode === 'custom' ? (
+                              <div className="max-h-36 space-y-1 overflow-y-auto rounded-md border border-border/70 bg-background p-2">
+                                {assessment.sections!.map((sec) => {
+                                  const checked = customSectionIds.includes(sec.section_id)
+                                  return (
+                                    <label
+                                      key={sec.section_id}
+                                      className="flex cursor-pointer items-center justify-between gap-2 rounded px-1.5 py-1 text-[11px] hover:bg-muted/40"
+                                    >
+                                      <span className="flex min-w-0 items-center gap-2">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={(ev) =>
+                                            setCustomSectionIds((prev) =>
+                                              ev.target.checked
+                                                ? [...prev, sec.section_id]
+                                                : prev.filter((id) => id !== sec.section_id)
+                                            )
+                                          }
+                                        />
+                                        <span className="truncate font-medium">{sec.title}</span>
+                                      </span>
+                                      <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                                        {sec.estimated_blocks} blk
+                                      </span>
+                                    </label>
+                                  )
+                                })}
+                              </div>
+                            ) : null}
                           </div>
                         ) : null}
                       </div>

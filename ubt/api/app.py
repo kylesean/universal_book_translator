@@ -32,7 +32,7 @@ from fastapi import (
     UploadFile,
     status,
 )
-from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -56,6 +56,8 @@ from ubt.api.schemas import (
     ClaimWorkResponse,
     CreateJobRequest,
     EditBlockRequest,
+    ExpandScopeRequest,
+    ExpandScopeResponse,
     ExportJobRequest,
     PrescanBookMemoryRequest,
     ProviderProbeResult,
@@ -574,6 +576,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 pdf_render_mode=req.pdf_render_mode,
                 pages=page_set,
                 pdf_password=req.pdf_password,
+                trial_sections=req.trial_sections,
+                section_ids=req.section_ids,
             )
         except Exception as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -651,6 +655,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         pdf_render_mode: Annotated[PdfRenderMode | None, Form()] = None,
         pages: Annotated[str | None, Form()] = None,
         pdf_password: Annotated[str | None, Form()] = None,
+        trial_sections: Annotated[int | None, Form()] = None,
+        section_ids: Annotated[str | None, Form()] = None,
         provider: Annotated[str | None, Form()] = None,
         strong_model: Annotated[str | None, Form()] = None,
         strong_provider: Annotated[str | None, Form()] = None,
@@ -697,6 +703,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(status_code=400, detail="Uploaded file is empty")
 
             page_set = parse_pages_spec(pages)
+            parsed_sec_ids = (
+                [s.strip() for s in section_ids.split(",") if s.strip()] if section_ids else None
+            )
             summary = await asyncio.to_thread(
                 engine.create_job,
                 dest,
@@ -706,6 +715,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 pdf_render_mode=pdf_render_mode,
                 pages=page_set,
                 pdf_password=pdf_password or None,
+                trial_sections=trial_sections,
+                section_ids=parsed_sec_ids,
             )
             created_ok = True
             if parsed_glossary:
@@ -871,6 +882,40 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if isinstance(strong_client, OpenAICompatibleClient):
                 await strong_client.aclose()
+
+    @router.post("/jobs/{job_id}/expand-scope", response_model=ExpandScopeResponse)
+    async def expand_job_scope(
+        job_id: str, req: ExpandScopeRequest | None = None
+    ) -> ExpandScopeResponse:
+        _validate_job_id(job_id)
+        body = req or ExpandScopeRequest()
+        try:
+            res = await engine.store.run(
+                engine.expand_job_scope,
+                job_id,
+                section_ids=body.section_ids,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        started = False
+        if body.execute and res["scheduled_work_units"] > 0:
+            existing = active_tasks.get(job_id)
+            if existing is None or existing.done():
+                await engine.store.run(
+                    engine.store.set_job_status,
+                    job_id,
+                    "running",
+                    detail=f"Expanded scope (+{len(res['added_sections'])} section(s))",
+                )
+                started = _schedule_job_background(
+                    job_id,
+                    dry_run=body.dry_run,
+                    provider_name=body.provider,
+                    strong_model=body.strong_model,
+                    strong_provider=body.strong_provider,
+                    enable_cascade=body.enable_cascade,
+                )
+        return ExpandScopeResponse(**res, started=started)
 
     @router.get("/jobs/{job_id}/stale", response_model=IncrementalRecompilePlan)
     async def inspect_stale_job_blocks(job_id: str) -> IncrementalRecompilePlan:
@@ -1489,13 +1534,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app.include_router(router)
 
-    # Serve prebuilt Web Console bundle when present (built at package/Docker build time)
-    static_dir = Path(__file__).parent / "static"
-    index_html = static_dir / "index.html"
-    if static_dir.is_dir() and index_html.is_file():
+    # Serve prebuilt Web Console bundle (packaged wheel `ubt/api/static` first,
+    # then automatic fallback to local source checkout `web/dist`, else onboarding HTML).
+    static_dir = _resolve_console_static_dir()
+    if static_dir is not None:
+        index_html = static_dir / "index.html"
         assets_dir = static_dir / "assets"
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="console-assets")
+
+        _spa_roots = frozenset({"", "wizard", "jobs", "assets", "system"})
 
         @app.get("/{full_path:path}", include_in_schema=False)
         async def spa_fallback(full_path: str) -> FileResponse:
@@ -1508,9 +1556,46 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             candidate = (static_dir / full_path).resolve()
             if full_path and candidate.is_relative_to(static_dir.resolve()) and candidate.is_file():
                 return FileResponse(str(candidate), headers=sec_headers)
+            top_segment = full_path.strip("/").split("/", 1)[0]
+            if top_segment not in _spa_roots:
+                raise HTTPException(status_code=404, detail="Not found")
             return FileResponse(str(index_html), headers=sec_headers)
+    else:
+
+        @app.get("/", include_in_schema=False)
+        async def console_not_built() -> HTMLResponse:
+            html = (
+                "<!doctype html><html lang='en'><head><meta charset='utf-8'/>"
+                "<title>Universal Book Translator — Console Not Built</title>"
+                "<style>body{font-family:system-ui,-apple-system,sans-serif;max-width:640px;"
+                "margin:4rem auto;padding:0 1.5rem;line-height:1.6;color:#111;background:#fafafa}"
+                "code,pre{font-family:ui-monospace,monospace;background:#eee;padding:.15rem .35rem;"
+                "border-radius:4px}pre{padding:.85rem 1rem;overflow:auto}</style></head><body>"
+                "<h1>Universal Book Translator API is running</h1>"
+                "<p>The Web Console assets (<code>web/dist</code>) have not been built yet.</p>"
+                "<pre>cd web &amp;&amp; bun install &amp;&amp; bun run build</pre>"
+                "<p>Then reload this page, or explore the REST API directly at "
+                "<a href='/docs'>/docs</a> and <a href='/api/system/doctor'>/api/system/doctor</a>.</p>"
+                "</body></html>"
+            )
+            return HTMLResponse(
+                content=html,
+                status_code=200,
+                headers={"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY"},
+            )
 
     return app
+
+
+def _resolve_console_static_dir() -> Path | None:
+    """Resolve compiled SPA directory (packaged ``ubt/api/static`` first, else ``web/dist``)."""
+    pkg_static = Path(__file__).parent / "static"
+    if pkg_static.is_dir() and (pkg_static / "index.html").is_file():
+        return pkg_static
+    dev_dist = Path(__file__).resolve().parents[2] / "web" / "dist"
+    if dev_dist.is_dir() and (dev_dist / "index.html").is_file():
+        return dev_dist
+    return None
 
 
 def run_server(

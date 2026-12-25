@@ -4,6 +4,7 @@ import {
   type BlockSortMode,
   type CascadePolishRequest,
   type CreateJobRequest,
+  type ExpandScopeRequest,
   type ExportJobRequest,
   type JobSummary,
   type PdfParserMode,
@@ -160,6 +161,25 @@ export function useRecompileJob(jobId: string) {
   })
 }
 
+export function useExpandJobScope(jobId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: ExpandScopeRequest = { execute: true }) =>
+      api.expandJobScope(jobId, payload),
+    onSuccess: (res) => {
+      if (res.started) {
+        qc.setQueryData<JobSummary | undefined>(queryKeys.job(jobId), (prev) =>
+          prev ? { ...prev, job: { ...prev.job, status: 'running' } } : prev
+        )
+      }
+      void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.jobs })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
+      void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
+    },
+  })
+}
+
 export function useCascadePolishJob(jobId: string) {
   const qc = useQueryClient()
   return useMutation({
@@ -306,6 +326,8 @@ export function useUploadJob() {
       pdfRenderMode?: PdfRenderMode
       pages?: string
       pdfPassword?: string
+      trialSections?: number
+      sectionIds?: string[]
       provider?: string
       strongModel?: string
       strongProvider?: string

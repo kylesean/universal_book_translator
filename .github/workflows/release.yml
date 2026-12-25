@@ -135,6 +135,9 @@ jobs:
           bun install --frozen-lockfile
           bun run build
 
+      - name: Fetch Offline Fonts into fonts/ (auto-packaged by hatch_build.py)
+        run: uv run python scripts/fetch_fonts.py
+
       - name: Build Python Distribution (sdist & wheel)
         run: uv build --out-dir dist
 
@@ -145,7 +148,7 @@ jobs:
           uv pip install dist/*.whl
           ubt --help
           ubt doctor --json
-          python -c "import ubt, pathlib; p = pathlib.Path(ubt.__file__).resolve(); assert '/tmp/test-venv' in str(p); assert (p.parent / 'api' / 'static' / 'index.html').is_file()"
+          python -c "import ubt, pathlib; p = pathlib.Path(ubt.__file__).resolve(); assert '/tmp/test-venv' in str(p); assert (p.parent / 'api' / 'static' / 'index.html').is_file(); assert (p.parent / 'fonts').is_dir() and any((p.parent / 'fonts').iterdir())"
 
       - name: Generate Checksums
         run: |

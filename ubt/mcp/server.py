@@ -95,6 +95,8 @@ def ubt_create_job(
     pdf_render_mode: PdfRenderMode | None = None,
     pages: str | None = None,
     pdf_password: str | None = None,
+    trial_sections: int | None = None,
+    section_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Parse a book (PDF/EPUB/DOCX/HTML/Markdown) into AST + BlobStore and plan WorkUnits."""
     eng, cfg = _engine()
@@ -109,6 +111,8 @@ def ubt_create_job(
             pdf_render_mode=pdf_render_mode,
             pages=page_set,
             pdf_password=pdf_password,
+            trial_sections=trial_sections,
+            section_ids=section_ids,
         )
         return summary.model_dump(mode="json")
     except ToolError:

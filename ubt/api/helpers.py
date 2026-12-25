@@ -338,6 +338,20 @@ def assess_document_file(
     est_chars = sum(len(b.source_text) for b in translatable)
     # Conservative token estimate (~1 token per 3.5 chars, x2.3 for prompt + output)
     est_tokens = max(0, int((est_chars / 3.5) * 2.3))
+    sec_stats: dict[str, tuple[int, int]] = {}
+    for blk in translatable:
+        cnt, chars = sec_stats.get(blk.section_id, (0, 0))
+        sec_stats[blk.section_id] = (cnt + 1, chars + len(blk.source_text))
+    sections_payload = [
+        {
+            "section_id": sec.section_id,
+            "title": sec.title,
+            "estimated_blocks": sec_stats[sec.section_id][0],
+            "estimated_chars": sec_stats[sec.section_id][1],
+        }
+        for sec in doc.sections
+        if sec.section_id in sec_stats
+    ]
     return {
         "filename": filename,
         "format": doc.source_format,
@@ -351,6 +365,7 @@ def assess_document_file(
         "recommended_layout": "single",
         "recommended_pdf_mode_reason": "non_pdf_source",
         "facsimile_available": has_facsimile,
+        "sections": sections_payload,
     }
 
 

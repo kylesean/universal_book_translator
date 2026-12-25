@@ -280,6 +280,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/jobs/{job_id}/expand-scope": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Expand Job Scope */
+        post: operations["expand_job_scope_api_jobs__job_id__expand_scope_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/jobs/{job_id}/stale": {
         parameters: {
             query?: never;
@@ -862,6 +879,19 @@ export interface components {
              * @default false
              */
             facsimile_available: boolean;
+            /** Sections */
+            sections?: components["schemas"]["AssessSectionItem"][];
+        };
+        /** AssessSectionItem */
+        AssessSectionItem: {
+            /** Section Id */
+            section_id: string;
+            /** Title */
+            title: string;
+            /** Estimated Blocks */
+            estimated_blocks: number;
+            /** Estimated Chars */
+            estimated_chars: number;
         };
         /** AuthSessionRequest */
         AuthSessionRequest: {
@@ -1024,6 +1054,10 @@ export interface components {
             pages?: string | null;
             /** Pdf Password */
             pdf_password?: string | null;
+            /** Trial Sections */
+            trial_sections?: number | null;
+            /** Section Ids */
+            section_ids?: string | null;
             /** Provider */
             provider?: string | null;
             /** Strong Model */
@@ -1315,6 +1349,10 @@ export interface components {
             pages?: string | null;
             /** Pdf Password */
             pdf_password?: string | null;
+            /** Trial Sections */
+            trial_sections?: number | null;
+            /** Section Ids */
+            section_ids?: string[] | null;
             /** Provider */
             provider?: string | null;
             /** Strong Model */
@@ -1390,6 +1428,56 @@ export interface components {
              * @default 1
              */
             occurrences: number;
+        };
+        /** ExpandScopeRequest */
+        ExpandScopeRequest: {
+            /** Section Ids */
+            section_ids?: string[] | null;
+            /**
+             * Execute
+             * @default true
+             */
+            execute: boolean;
+            /** Provider */
+            provider?: string | null;
+            /** Strong Model */
+            strong_model?: string | null;
+            /** Strong Provider */
+            strong_provider?: string | null;
+            /** Enable Cascade */
+            enable_cascade?: boolean | null;
+            /**
+             * Dry Run
+             * @default false
+             */
+            dry_run: boolean;
+        };
+        /** ExpandScopeResponse */
+        ExpandScopeResponse: {
+            /** Job Id */
+            job_id: string;
+            /** Added Sections */
+            added_sections?: string[];
+            /**
+             * Scheduled Blocks
+             * @default 0
+             */
+            scheduled_blocks: number;
+            /**
+             * Scheduled Work Units
+             * @default 0
+             */
+            scheduled_work_units: number;
+            /**
+             * Remaining Section Count
+             * @default 0
+             */
+            remaining_section_count: number;
+            /**
+             * Started
+             * @default false
+             */
+            started: boolean;
         };
         /** ExportJobRequest */
         ExportJobRequest: {
@@ -2805,6 +2893,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CascadeReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    expand_job_scope_api_jobs__job_id__expand_scope_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ExpandScopeRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExpandScopeResponse"];
                 };
             };
             /** @description Validation Error */

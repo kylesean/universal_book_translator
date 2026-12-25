@@ -56,6 +56,7 @@ import {
   useCancelJob,
   useCascadePolishJob,
   useDeleteJob,
+  useExpandJobScope,
   useExportJob,
   useJobIssues,
   useJobStale,
@@ -110,6 +111,7 @@ export function MissionControl() {
   const deleteMutation = useDeleteJob()
   const exportMutation = useExportJob(activeJobId)
   const cascadeMutation = useCascadePolishJob(activeJobId)
+  const expandScopeMutation = useExpandJobScope(activeJobId)
 
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('ALL')
   const [search, setSearch] = useState('')
@@ -276,6 +278,7 @@ export function MissionControl() {
           frame.kind === 'block_updated' ||
           frame.kind === 'cascade_escalated' ||
           frame.kind === 'incremental_recompile_planned' ||
+          frame.kind === 'scope_expanded' ||
           frame.kind === 'book_memory_updated' ||
           frame.kind === 'qe_scored' ||
           frame.kind === 'artifact_exported'
@@ -849,6 +852,56 @@ export function MissionControl() {
                   isZh={isZh}
                   className="mt-4"
                 />
+
+                {summary.job.config?.trial_scope &&
+                Number(summary.job.config?.remaining_section_count ?? 0) > 0 ? (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-3.5 py-2.5 text-xs text-indigo-950 dark:text-indigo-200">
+                    <div>
+                      <p className="font-semibold">
+                        {isZh
+                          ? `章节试译模式：还有 ${String(summary.job.config.remaining_section_count)} 章尚未翻译`
+                          : `Chapter Trial Scope: ${String(summary.job.config.remaining_section_count)} section(s) remaining`}
+                      </p>
+                      <p className="mt-0.5 opacity-85">
+                        {isZh
+                          ? '确认已译章节的文风、全书记忆与术语锁定无误后，可一键展开翻译剩余全部章节（已完成章节零重复扣费）。'
+                          : 'Once satisfied with style, Book Memory, and glossary terms, expand to translate all remaining sections with zero rework.'}
+                      </p>
+                    </div>
+                    <Button
+                      size="sm"
+                      className="h-7 shrink-0 text-xs"
+                      disabled={expandScopeMutation.isPending || isRunning}
+                      onClick={() =>
+                        expandScopeMutation.mutate(
+                          { execute: true },
+                          {
+                            onSuccess: (res) => {
+                              const addedCount = res.added_sections?.length ?? 0
+                              const unitCount = res.scheduled_work_units ?? 0
+                              toast.push(
+                                isZh
+                                  ? `已展开剩余 ${addedCount} 章（${unitCount} 个单元）并启动翻译`
+                                  : `Expanded ${addedCount} remaining section(s) (${unitCount} unit(s))`,
+                                'success'
+                              )
+                            },
+                            onError: (err) => toast.push(err.message, 'error'),
+                          }
+                        )
+                      }
+                    >
+                      {expandScopeMutation.isPending ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <Play className="size-3.5" />
+                      )}
+                      {isZh
+                        ? `一键翻译剩余 ${String(summary.job.config.remaining_section_count)} 章`
+                        : `Translate Remaining ${String(summary.job.config.remaining_section_count)}`}
+                    </Button>
+                  </div>
+                ) : null}
 
                 <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/70 pt-4">
                   <Button variant="secondary" size="sm" asChild>
