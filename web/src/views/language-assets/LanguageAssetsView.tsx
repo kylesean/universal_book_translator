@@ -197,8 +197,8 @@ export function LanguageAssetsView() {
           </h1>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {isZh
-              ? '管理全局术语锁（支持编辑与 JSON/CSV 导入导出）与 SQLite 翻译记忆库（支持 TMX/JSON 导入导出与批量清理）'
-              : 'Manage strict glossary locks (edit, JSON/CSV import & export) and SQLite Translation Memory (JSON/TMX import, export & bulk evict)'}
+              ? '全局术语锁与翻译记忆库（支持 CSV / JSON / TMX 导入导出）'
+              : 'Global glossary locks & Translation Memory (CSV / JSON / TMX import & export)'}
           </p>
         </div>
         <Button size="sm" onClick={openAddDialog}>

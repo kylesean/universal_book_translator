@@ -54,7 +54,7 @@ import {
   useScoreJobQe,
   useSystemInfo,
 } from '@/queries/useUbtQueries'
-import { type BlockFilter, useUiStore } from '@/store/uiStore'
+import { useUiStore } from '@/store/uiStore'
 import { useI18n } from '@/i18n/useI18n'
 import {
   artifactFilename,
@@ -88,6 +88,63 @@ function readDrafts(jobId: string): Record<string, string> {
   } catch {
     return {}
   }
+}
+
+function SourcePageImage({
+  src,
+  pageNum,
+  isZh,
+  onSwitchToLivePdf,
+}: {
+  src: string
+  pageNum: number
+  isZh: boolean
+  onSwitchToLivePdf: () => void
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null)
+  const [retryCount, setRetryCount] = useState(0)
+  const effectiveSrc = retryCount > 0 ? `${src}${src.includes('?') ? '&' : '?'}r=${retryCount}` : src
+  const hasError = failedSrc === effectiveSrc
+
+  if (hasError) {
+    return (
+      <div className="flex w-full flex-col items-center justify-center gap-2.5 rounded-lg border border-dashed border-border bg-muted/20 px-4 py-10 text-center text-xs text-muted-foreground">
+        <AlertTriangle className="size-5 text-amber-500" />
+        <p className="max-w-xs font-medium text-foreground">
+          {isZh ? `无法加载原稿第 ${pageNum} 页预览` : `Source PDF page ${pageNum} preview unavailable`}
+        </p>
+        <p className="max-w-xs leading-relaxed">
+          {isZh
+            ? '源 PDF 可能已移动，或位于服务允许目录（UBT_ALLOWED_DIRS）之外。可直接切换「本页译文 PDF」实时预览。'
+            : 'The source PDF may have moved or sit outside UBT_ALLOWED_DIRS. Switch to Live Page PDF preview instead.'}
+        </p>
+        <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+          <Button variant="outline" size="sm" className="h-7 text-xs" onClick={onSwitchToLivePdf}>
+            <FileText className="size-3.5" />
+            {isZh ? '查看本页译文 PDF' : 'Open Live Page PDF'}
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="h-7 text-xs"
+            onClick={() => setRetryCount((n) => n + 1)}
+          >
+            <RefreshCw className="size-3.5" />
+            {isZh ? '重试' : 'Retry'}
+          </Button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <img
+      src={effectiveSrc}
+      alt={`Source PDF page ${pageNum}`}
+      onError={() => setFailedSrc(effectiveSrc)}
+      className="w-full rounded-lg border border-border bg-white shadow-sm"
+    />
+  )
 }
 
 export function ReviewWorkbench() {
@@ -307,29 +364,31 @@ export function ReviewWorkbench() {
               {blocks.length}
             </Badge>
           </div>
-          <div className="hidden items-center gap-1 text-[11px] text-muted-foreground lg:flex">
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-6"
-              disabled={activeIndex <= 0}
-              onClick={() => stepBlock(-1)}
-              title="Alt+↑ / K"
-            >
-              <ChevronUp className="size-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-6"
-              disabled={activeIndex < 0 || activeIndex >= blocks.length - 1}
-              onClick={() => stepBlock(1)}
-              title="Alt+↓ / J"
-            >
-              <ChevronDown className="size-3.5" />
-            </Button>
-            <span className="font-mono">Ctrl+S</span>
-          </div>
+          {viewMode === 'segments' ? (
+            <div className="hidden items-center gap-1 text-[11px] text-muted-foreground lg:flex">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                disabled={activeIndex <= 0}
+                onClick={() => stepBlock(-1)}
+                title="Alt+↑ / K"
+              >
+                <ChevronUp className="size-3.5" />
+              </Button>
+              <Button
+                variant="ghost"
+                size="icon"
+                className="size-6"
+                disabled={activeIndex < 0 || activeIndex >= blocks.length - 1}
+                onClick={() => stepBlock(1)}
+                title="Alt+↓ / J"
+              >
+                <ChevronDown className="size-3.5" />
+              </Button>
+              <span className="font-mono">Ctrl+S</span>
+            </div>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -393,34 +452,21 @@ export function ReviewWorkbench() {
             </button>
           </div>
 
-          {/* QE Summary Pill + One-Click QE Scan */}
-          {qeSummary && qeSummary.scored_blocks > 0 ? (
-            <button
-              type="button"
-              onClick={() => setSortBy('risk')}
-              className="inline-flex items-center gap-1.5 rounded-md border border-border/80 bg-muted/40 px-2 py-1 text-[11px] font-mono hover:bg-muted"
-              title={
-                isZh
-                  ? `QE 均分 ${Math.round(qeSummary.avg_score * 100)} (${qeSummary.backend}) · 点击按风险置顶`
-                  : `QE avg ${Math.round(qeSummary.avg_score * 100)} (${qeSummary.backend}) · click to sort by risk`
-              }
-            >
-              <ShieldAlert className="size-3 text-amber-600" />
-              <span>QE {Math.round(qeSummary.avg_score * 100)}</span>
-              {qeSummary.critical_risk_blocks + qeSummary.high_risk_blocks > 0 ? (
-                <span className="font-semibold text-destructive">
-                  · {qeSummary.critical_risk_blocks + qeSummary.high_risk_blocks}{' '}
-                  {isZh ? '高风险' : 'high-risk'}
-                </span>
-              ) : null}
-            </button>
-          ) : null}
-
+          {/* Unified QE Summary & Scan Trigger */}
           <Button
             variant="outline"
             size="sm"
-            className="h-8 text-xs"
+            className="h-8 gap-1.5 text-xs"
             disabled={scoreQeMutation.isPending}
+            title={
+              qeSummary && qeSummary.scored_blocks > 0
+                ? isZh
+                  ? `当前 QE 均分 ${Math.round(qeSummary.avg_score * 100)} (${qeSummary.backend}) · 点击重新体检并按风险排序`
+                  : `Avg QE ${Math.round(qeSummary.avg_score * 100)} (${qeSummary.backend}) · click to rescan & sort by risk`
+                : isZh
+                  ? '运行语义质量体检并按风险置顶'
+                  : 'Run semantic QE scan and sort by risk'
+            }
             onClick={() =>
               scoreQeMutation.mutate(
                 { backend: 'auto' },
@@ -442,9 +488,18 @@ export function ReviewWorkbench() {
             {scoreQeMutation.isPending ? (
               <Loader2 className="animate-spin" />
             ) : (
-              <ShieldAlert />
+              <ShieldAlert className="text-amber-600" />
             )}
-            {isZh ? 'QE 体检' : 'Run QE'}
+            {qeSummary && qeSummary.scored_blocks > 0 ? (
+              <span className="font-mono">
+                QE {Math.round(qeSummary.avg_score * 100)}
+                {qeSummary.critical_risk_blocks + qeSummary.high_risk_blocks > 0
+                  ? ` · ${qeSummary.critical_risk_blocks + qeSummary.high_risk_blocks}!`
+                  : ''}
+              </span>
+            ) : (
+              <span>{isZh ? 'QE 体检' : 'Run QE'}</span>
+            )}
           </Button>
 
           {stalePlan && stalePlan.stale_blocks > 0 ? (
@@ -465,7 +520,14 @@ export function ReviewWorkbench() {
 
           {/* Filter Pills */}
           <div className="flex items-center gap-1 rounded-lg border border-border/70 bg-background p-0.5">
-            {(['all', 'needs_review', 'pending', 'verified'] as BlockFilter[]).map((f) => (
+            {(
+              [
+                ['all', isZh ? '全部' : 'All'],
+                ['needs_review', isZh ? '待审校' : 'Review'],
+                ['pending', isZh ? '待译' : 'Pending'],
+                ['verified', isZh ? '已通过' : 'Verified'],
+              ] as const
+            ).map(([f, label]) => (
               <button
                 key={f}
                 type="button"
@@ -477,12 +539,12 @@ export function ReviewWorkbench() {
                     : 'text-muted-foreground hover:text-foreground'
                 )}
               >
-                {f}
+                {label}
               </button>
             ))}
           </div>
 
-          {isPdfJob ? (
+          {viewMode === 'segments' && isPdfJob ? (
             <Button
               variant={showSourcePage ? 'secondary' : 'outline'}
               size="sm"
@@ -494,15 +556,17 @@ export function ReviewWorkbench() {
             </Button>
           ) : null}
 
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8 text-xs"
-            onClick={() => setShowRichPreview((v) => !v)}
-          >
-            <Eye />
-            {showRichPreview ? (isZh ? '隐藏预览' : 'Hide Preview') : isZh ? '排版预览' : 'Preview'}
-          </Button>
+          {viewMode === 'segments' ? (
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 text-xs"
+              onClick={() => setShowRichPreview((v) => !v)}
+            >
+              <Eye />
+              {showRichPreview ? (isZh ? '隐藏预览' : 'Hide Preview') : isZh ? '排版预览' : 'Preview'}
+            </Button>
+          ) : null}
 
           <Button
             variant="secondary"
@@ -1056,11 +1120,12 @@ export function ReviewWorkbench() {
                   <div className="flex flex-1 items-start justify-center overflow-y-auto p-3">
                     {activePage ? (
                       rightPaneMode === 'source' ? (
-                        <img
+                        <SourcePageImage
                           key={`${jobId}-${activePage}`}
                           src={sourcePageImageUrl(jobId, activePage)}
-                          alt={`Source PDF page ${activePage}`}
-                          className="w-full rounded-lg border border-border bg-white shadow-sm"
+                          pageNum={activePage}
+                          isZh={isZh}
+                          onSwitchToLivePdf={() => setRightPaneMode('live_pdf')}
                         />
                       ) : (
                         <PdfBlobFrame

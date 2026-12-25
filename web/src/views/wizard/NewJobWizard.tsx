@@ -237,27 +237,19 @@ export function NewJobWizard() {
   const parserOptions = [
     {
       value: 'auto',
-      label: isZh
-        ? '自动路由（auto：原版保真走 BabelDOC 单源 IL，扫描页走 Vision，其余走 Fast）'
-        : 'Auto routing (single-source BabelDOC for facsimile, Vision for scans, else Fast)',
+      label: isZh ? '自动路由（推荐）' : 'Auto (Recommended)',
     },
     {
       value: 'facsimile',
-      label: isZh
-        ? 'Facsimile 单源保真引擎（BabelDOC 原生段落抽取 · 100% 精准回填无错位）'
-        : 'Facsimile canonical IL parser (BabelDOC single-source · 100% exact hit rate)',
+      label: isZh ? 'Facsimile · BabelDOC 单源抽取' : 'Facsimile · BabelDOC IL',
     },
     {
       value: 'vision',
-      label: isZh
-        ? 'Vision 文档视觉引擎（推荐：扫描 PDF / 复杂公式表格 · 200 DPI 原图裁剪）'
-        : 'Vision Document VLM + 200 DPI figure crops (best for scans & dense formulas)',
+      label: isZh ? 'Vision · VLM 视觉 OCR（扫描件）' : 'Vision · VLM OCR (Scans)',
     },
     {
       value: 'fast',
-      label: isZh
-        ? 'Fast 轻量快速引擎（无 VLM 依赖 · 纯文本数字 PDF 极速提取）'
-        : 'Fast digital PDF parser (zero-VLM lightweight extractor)',
+      label: isZh ? 'Fast · PyMuPDF 快速文本提取' : 'Fast · PyMuPDF Text',
     },
   ]
 
@@ -581,7 +573,7 @@ export function NewJobWizard() {
 
         {/* Step 02: Translation & Compiler Configuration */}
         <WizardSection step={2} title={t.wizard.stepDelivery}>
-          <div className="grid gap-4 sm:grid-cols-2">
+          <div className="grid gap-4 sm:grid-cols-3">
             <div className="space-y-2">
               <FieldLabel htmlFor="ubt-target-lang">{t.wizard.targetLang}</FieldLabel>
               <ChoiceSelect
@@ -594,7 +586,7 @@ export function NewJobWizard() {
 
             <div className="space-y-2">
               <FieldLabel htmlFor="ubt-profile">
-                {isZh ? '译文风格领域（Profile）' : 'Style Profile'}
+                {isZh ? '译文风格' : 'Style Profile'}
               </FieldLabel>
               <ChoiceSelect
                 id="ubt-profile"
@@ -606,7 +598,7 @@ export function NewJobWizard() {
 
             <div className="space-y-2">
               <FieldLabel htmlFor="ubt-provider">
-                {isZh ? '翻译模型供应商' : 'LLM Provider'}
+                {isZh ? '翻译模型' : 'LLM Provider'}
               </FieldLabel>
               <ChoiceSelect
                 id="ubt-provider"
@@ -615,20 +607,6 @@ export function NewJobWizard() {
                 options={providerOptions}
               />
             </div>
-
-            {isPdfSelected ? (
-              <div className="space-y-2">
-                <FieldLabel htmlFor="ubt-pdf-parser">
-                  {isZh ? 'PDF 语义解析引擎' : 'PDF Semantic Parser'}
-                </FieldLabel>
-                <ChoiceSelect
-                  id="ubt-pdf-parser"
-                  value={pdfParser}
-                  onValueChange={(v) => setPdfParser(v as PdfParserMode)}
-                  options={parserOptions}
-                />
-              </div>
-            ) : null}
           </div>
 
           {/* Dual-Engine PDF Delivery Mode Switcher (auto-recommended by preflight, 1-click switch) */}
@@ -667,8 +645,8 @@ export function NewJobWizard() {
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {isZh
-                      ? '1:1 保留原版排版、双栏、矢量图表与公式，支持单语覆写和原页双语对照（零重复扣费复用 UBT 译文）。'
-                      : '1:1 original layout, columns, vector charts & formulas — mono overlay or side-by-side bilingual reusing UBT translations.'}
+                      ? '1:1 保留原版栏位、图表与公式，支持单语覆写或原页双语对照。'
+                      : '1:1 original layout, figures & formulas — mono overlay or side-by-side bilingual.'}
                   </p>
                 </button>
 
@@ -694,8 +672,8 @@ export function NewJobWizard() {
                   </div>
                   <p className="text-xs text-muted-foreground">
                     {isZh
-                      ? '流式出版重排与离线 MiTeX 公式编译，适合长篇书籍、扫描件及 EPUB/HTML/DOCX 多格式输出。'
-                      : 'Clean editorial reflow with offline MiTeX math — ideal for long books, scans, and multi-format EPUB/HTML/DOCX export.'}
+                      ? '流式出版排版 + 离线 MiTeX 公式编译，适合长书、扫描件与多格式导出。'
+                      : 'Clean editorial reflow + offline MiTeX math for long books, scans, and multi-format export.'}
                   </p>
                 </button>
               </div>
@@ -721,11 +699,24 @@ export function NewJobWizard() {
                 <ChevronDown
                   className={cn('size-3.5 transition-transform', advancedOpen && 'rotate-180')}
                 />
-                {isZh ? '高级选项（页码范围 / PDF 密码 / 单书术语表）' : 'Advanced Options (Page Range / PDF Password / Per-Book Glossary)'}
+                {isZh ? '高级选项（解析引擎 / 页码 / 密码 / 术语表）' : 'Advanced Options (Parser / Pages / Password / Glossary)'}
               </Button>
             </CollapsibleTrigger>
             <CollapsibleContent className="mt-3">
               <div className="grid gap-4 rounded-xl border border-border/70 bg-background/50 p-4 sm:grid-cols-2">
+              {isPdfSelected ? (
+                <div className="space-y-1.5 sm:col-span-2">
+                  <FieldLabel htmlFor="ubt-pdf-parser">
+                    {isZh ? 'PDF 语义解析引擎' : 'PDF Semantic Parser'}
+                  </FieldLabel>
+                  <ChoiceSelect
+                    id="ubt-pdf-parser"
+                    value={pdfParser}
+                    onValueChange={(v) => setPdfParser(v as PdfParserMode)}
+                    options={parserOptions}
+                  />
+                </div>
+              ) : null}
               <div className="space-y-1.5">
                 <FieldLabel htmlFor="ubt-pages">
                   {isZh ? '页码范围（可选，试翻前几页）' : 'Page Range (optional)'}
@@ -806,7 +797,14 @@ export function NewJobWizard() {
           meta={
             sysInfo ? (
               <span className="font-mono text-xs">
-                {sysInfo.model} · {sysInfo.api_key_configured ? 'API Key OK' : 'Dry-run / MCP'}
+                {sysInfo.model}
+                {sysInfo.api_key_configured
+                  ? ' · API Key OK'
+                  : providers.length > 0
+                    ? isZh
+                      ? ' · 本地模型已就绪'
+                      : ' · Local provider ready'
+                    : ' · Dry-run / MCP'}
               </span>
             ) : null
           }
@@ -852,8 +850,8 @@ export function NewJobWizard() {
                   </div>
                   <div className="text-xs text-muted-foreground">
                     {isZh
-                      ? '快模型高并发初译后，由强模型成组精修目录、标题与低 QE 高风险块（零回退保护）'
-                      : 'After fast-model bulk translation, escalate headings, TOC, and low-QE blocks to a strong model in one grouped pass'}
+                      ? '初译后由强模型成组精修标题、目录与低 QE 块（零回退保护）'
+                      : 'Polish headings, TOC, and low-QE blocks with a strong model (zero-regression)'}
                   </div>
                 </div>
                 <Switch

@@ -412,8 +412,8 @@ export function MissionControl() {
           </h1>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {isZh
-              ? '管理全部书籍编译任务、查看实时进度事件流、一键编译预览与下载成品'
-              : 'Monitor translation jobs, live SSE events, hard-invariant gates, and deliverables'}
+              ? '任务队列、实时进度与成品导出'
+              : 'Job queue, live progress, and deliverables'}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -448,7 +448,14 @@ export function MissionControl() {
               />
             </div>
             <div className="flex flex-wrap gap-1">
-              {(['ALL', 'ACTIVE', 'COMPLETED', 'FAILED'] as QueueFilter[]).map((f) => (
+              {(
+                [
+                  ['ALL', isZh ? '全部' : 'All'],
+                  ['ACTIVE', isZh ? '进行中' : 'Active'],
+                  ['COMPLETED', isZh ? '已完成' : 'Completed'],
+                  ['FAILED', isZh ? '失败' : 'Failed'],
+                ] as const
+              ).map(([f, label]) => (
                 <button
                   key={f}
                   type="button"
@@ -460,7 +467,7 @@ export function MissionControl() {
                       : 'bg-muted/50 text-muted-foreground hover:bg-muted hover:text-foreground'
                   )}
                 >
-                  {f}
+                  {label}
                 </button>
               ))}
             </div>
@@ -546,28 +553,52 @@ export function MissionControl() {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <Button
-                      size="sm"
-                      onClick={() => runMutation.mutate(false)}
-                      disabled={runMutation.isPending || isRunning}
-                    >
-                      <Play />
-                      {isPaused
-                        ? isZh
-                          ? '继续翻译'
-                          : 'Resume'
-                        : isZh
-                          ? '运行翻译'
-                          : 'Run LLM'}
-                    </Button>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => runMutation.mutate(true)}
-                      disabled={runMutation.isPending || isRunning}
-                    >
-                      Dry-run
-                    </Button>
+                    {summary.job.status === 'completed' ||
+                    (summary.job.status === 'verifying' &&
+                      summary.completed_work_units >= summary.total_work_units) ? (
+                      <>
+                        <Button size="sm" asChild>
+                          <Link to={`/jobs/${encodeURIComponent(summary.job.job_id)}/review`}>
+                            <SplitSquareVertical />
+                            {t.nav.reviewWorkbench}
+                          </Link>
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => runMutation.mutate(false)}
+                          disabled={runMutation.isPending || isRunning}
+                        >
+                          <Play />
+                          {isZh ? '重新运行' : 'Re-run'}
+                        </Button>
+                      </>
+                    ) : (
+                      <>
+                        <Button
+                          size="sm"
+                          onClick={() => runMutation.mutate(false)}
+                          disabled={runMutation.isPending || isRunning}
+                        >
+                          <Play />
+                          {isPaused
+                            ? isZh
+                              ? '继续翻译'
+                              : 'Resume'
+                            : isZh
+                              ? '运行翻译'
+                              : 'Run LLM'}
+                        </Button>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => runMutation.mutate(true)}
+                          disabled={runMutation.isPending || isRunning}
+                        >
+                          Dry-run
+                        </Button>
+                      </>
+                    )}
                     {isRunning ? (
                       <>
                         <Button
@@ -807,8 +838,8 @@ export function MissionControl() {
                                   } else {
                                     toast.push(
                                       isZh
-                                        ? `已启动单块重译（共 ${summary.needs_review_blocks + summary.pending_blocks} 块），请等待进度完成…`
-                                        : `Started single-block repair (${summary.needs_review_blocks + summary.pending_blocks} blocks)…`,
+                                        ? `已启动单块重译（共 ${repairableBlockCount} 块），请等待进度完成…`
+                                        : `Started single-block repair (${repairableBlockCount} blocks)…`,
                                       'success'
                                     )
                                   }
@@ -829,11 +860,11 @@ export function MissionControl() {
                               : 'Repairing…'
                             : activeRepairResult
                               ? isZh
-                                ? `再次重译 (${summary.needs_review_blocks + summary.pending_blocks})`
-                                : `Retry (${summary.needs_review_blocks + summary.pending_blocks})`
+                                ? `再次重译 (${repairableBlockCount})`
+                                : `Retry (${repairableBlockCount})`
                               : isZh
-                                ? `一键重译告警块 (${summary.needs_review_blocks + summary.pending_blocks})`
-                                : `Auto-repair (${summary.needs_review_blocks + summary.pending_blocks})`}
+                                ? `一键重译告警块 (${repairableBlockCount})`
+                                : `Auto-repair (${repairableBlockCount})`}
                         </Button>
                       </div>
                     ) : null}
@@ -842,8 +873,8 @@ export function MissionControl() {
 
                 <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <MiniMetric
-                    label={isZh ? '工作单元' : 'Work Units'}
-                    value={`${summary.completed_work_units}/${summary.total_work_units}`}
+                    label={isZh ? '门禁通过' : 'Verified'}
+                    value={`${summary.verified_blocks}/${summary.translatable_blocks} (${verifiedPct}%)`}
                   />
                   <MiniMetric
                     label={isZh ? '待审校块' : 'Needs Review'}
@@ -878,8 +909,8 @@ export function MissionControl() {
                       </p>
                       <p className="mt-0.5 opacity-85">
                         {isZh
-                          ? '确认已译章节的文风、全书记忆与术语锁定无误后，可一键展开翻译剩余全部章节（已完成章节零重复扣费）。'
-                          : 'Once satisfied with style, Book Memory, and glossary terms, expand to translate all remaining sections with zero rework.'}
+                          ? '确认文风与术语无误后，展开剩余章节（已译章节零重复扣费）。'
+                          : 'Expand remaining sections with zero rework on completed trial chapters.'}
                       </p>
                     </div>
                     <Button
@@ -918,13 +949,19 @@ export function MissionControl() {
                 ) : null}
 
                 <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/70 pt-4">
-                  <Button variant="secondary" size="sm" asChild>
-                    <Link to={`/jobs/${encodeURIComponent(summary.job.job_id)}/review`}>
-                      <SplitSquareVertical />
-                      {t.nav.reviewWorkbench}
-                      <ArrowUpRight />
-                    </Link>
-                  </Button>
+                  {!(
+                    summary.job.status === 'completed' ||
+                    (summary.job.status === 'verifying' &&
+                      summary.completed_work_units >= summary.total_work_units)
+                  ) ? (
+                    <Button variant="secondary" size="sm" asChild>
+                      <Link to={`/jobs/${encodeURIComponent(summary.job.job_id)}/review`}>
+                        <SplitSquareVertical />
+                        {t.nav.reviewWorkbench}
+                        <ArrowUpRight />
+                      </Link>
+                    </Button>
+                  ) : null}
                   <Button variant="secondary" size="sm" asChild>
                     <Link to={`/jobs/${encodeURIComponent(summary.job.job_id)}/quality`}>
                       <ShieldCheck />

@@ -244,6 +244,13 @@ export function QualityGateView() {
     issuesByGate.set(iss.gate, arr)
   }
 
+  const isTrialScope =
+    Boolean(summary.job.config?.trial_scope) &&
+    Number(summary.job.config?.remaining_section_count ?? 0) > 0
+  const repairableBlockCount = isTrialScope
+    ? summary.needs_review_blocks
+    : summary.needs_review_blocks + summary.pending_blocks
+
   const allPassed =
     summary.open_critical_issues === 0 &&
     summary.open_major_issues === 0 &&
@@ -289,10 +296,7 @@ export function QualityGateView() {
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          {(Boolean(summary.job.config?.trial_scope) &&
-          Number(summary.job.config?.remaining_section_count ?? 0) > 0
-            ? summary.needs_review_blocks > 0
-            : summary.needs_review_blocks > 0 || summary.pending_blocks > 0) ? (
+          {repairableBlockCount > 0 ? (
             <Button
               variant="outline"
               size="sm"
@@ -328,8 +332,8 @@ export function QualityGateView() {
                   ? '正在单块重译修复中…'
                   : 'Repairing blocks…'
                 : isZh
-                  ? `一键重译告警块 (${summary.needs_review_blocks + summary.pending_blocks})`
-                  : `Auto-repair (${summary.needs_review_blocks + summary.pending_blocks})`}
+                  ? `一键重译告警块 (${repairableBlockCount})`
+                  : `Auto-repair (${repairableBlockCount})`}
             </Button>
           ) : null}
           <Button variant="outline" size="sm" onClick={() => void refetch()}>
@@ -500,13 +504,13 @@ export function QualityGateView() {
               {isZh ? '导出格式' : 'Format'}
             </label>
             <Select value={exportFormat} onValueChange={(v) => setExportFormat(v as ExportFormat)}>
-              <SelectTrigger className="w-44">
+              <SelectTrigger className="w-32">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="pdf">PDF (Typst / BabelDOC)</SelectItem>
+                <SelectItem value="pdf">PDF</SelectItem>
                 <SelectItem value="epub">EPUB 3</SelectItem>
-                <SelectItem value="html">HTML5 Reader</SelectItem>
+                <SelectItem value="html">HTML</SelectItem>
                 <SelectItem value="markdown">Markdown</SelectItem>
                 <SelectItem value="docx">DOCX</SelectItem>
               </SelectContent>

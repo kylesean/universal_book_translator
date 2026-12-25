@@ -217,8 +217,8 @@ export function SystemDoctorView() {
           </h1>
           <p className="mt-0.5 text-xs text-muted-foreground">
             {isZh
-              ? '管理多模型供应商配置、检查 Typst/PyMuPDF 运行环境与 API 安全边界状态'
-              : 'Configure LLM providers, inspect Typst/PyMuPDF runtime prerequisites, and manage API security'}
+              ? '运行环境诊断、三角色模型中心与 API 访问控制'
+              : 'Runtime diagnostics, 3-role model hub, and API security'}
           </p>
         </div>
         <Button
@@ -293,8 +293,8 @@ export function SystemDoctorView() {
             title={isZh ? '核心运行时依赖检查' : 'Runtime Prerequisite Checks'}
             description={
               isZh
-                ? 'UBT 依赖 PyMuPDF 解析文档、Typst + 内置 MiTeX 排版出版级 PDF，可选安装 [facsimile]（BabelDOC 原版保真）与 [qe]（本地神经网络 QE）扩展。'
-                : 'UBT relies on PyMuPDF for semantic parsing, Typst + bundled MiTeX for publication PDFs, and optional [facsimile] (BabelDOC) and [qe] (neural QE) extras.'
+                ? 'PyMuPDF 解析、Typst + 内置 MiTeX 排版，以及可选 BabelDOC / 神经网络 QE 扩展状态。'
+                : 'PyMuPDF parser, Typst + bundled MiTeX typesetting, and optional BabelDOC / neural QE status.'
             }
           >
             {isLoading ? (
@@ -332,8 +332,8 @@ export function SystemDoctorView() {
             title={isZh ? '模型供应商管理（持久化配置）' : 'LLM Providers (Persistent Config)'}
             description={
               isZh
-                ? '在此直接添加、测试并切换多个 OpenAI 兼容模型（OpenAI / DeepSeek / OpenRouter / 本地 Ollama 等），优先级高于环境变量默认配置。'
-                : 'Add, probe, and switch between OpenAI-compatible providers directly in the console. Saved providers take precedence over env defaults.'
+                ? '按快译 / 强模型 / 视觉 OCR 三角色管理任意 OpenAI 兼容端点，优先级高于环境变量。'
+                : 'Manage OpenAI-compatible endpoints across Fast, Strong, and Vision roles (overrides env defaults).'
             }
             action={
               <Button size="sm" onClick={openNewProvider}>

@@ -88,9 +88,15 @@ def collect_doctor_report(
         + (f" [provider={strong_provider.name}]" if strong_provider is not None else "")
         if settings.cascade_enabled and eff_strong_model
         else (
-            "enabled (configure a Strong provider in Models & Providers or set UBT_STRONG_MODEL)"
-            if settings.cascade_enabled
-            else "disabled (UBT_CASCADE_ENABLED=false)"
+            f"manual only ({eff_strong_model}"
+            + (f" [provider={strong_provider.name}]" if strong_provider is not None else "")
+            + "; auto-cascade off)"
+            if eff_strong_model
+            else (
+                "enabled (configure a Strong provider in Models & Providers or set UBT_STRONG_MODEL)"
+                if settings.cascade_enabled
+                else "disabled (UBT_CASCADE_ENABLED=false)"
+            )
         )
     )
 

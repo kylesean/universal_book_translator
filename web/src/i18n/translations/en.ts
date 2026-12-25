@@ -5,7 +5,7 @@ export const en: TranslationKeys = {
     cancel: "Cancel",
     close: "Close",
     compilerConsole: "UBT Console",
-    consoleSubtitle: "Document translation & typesetting",
+    consoleSubtitle: "Translation studio",
     dismiss: "Dismiss",
     doesNotMatch: "That does not match.",
     interfaceLanguage: "Interface language",
