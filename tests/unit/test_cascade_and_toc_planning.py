@@ -1,4 +1,4 @@
-"""Milestone A tests: TOC multiline restoration, type-aware WorkUnit packing, 3-tier LLM cascade, and Typst #outline."""
+"""TOC multiline restoration, type-aware WorkUnit packing, 3-tier LLM cascade, and Typst #outline tests."""
 
 from __future__ import annotations
 

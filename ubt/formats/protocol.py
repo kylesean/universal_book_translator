@@ -1,4 +1,4 @@
-"""Unified FormatCodec protocol and shared export options for UBT v2."""
+"""Unified FormatCodec protocol and shared export options."""
 
 from __future__ import annotations
 

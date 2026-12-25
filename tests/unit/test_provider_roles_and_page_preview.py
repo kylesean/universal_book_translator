@@ -1,4 +1,4 @@
-"""Unit tests for Phase 2 UX Excellence: 3-role Model Hub, facsimile page attribution & live page PDF preview."""
+"""Three-role Fast/Strong/Vision provider hub, facsimile page attribution, and live page PDF preview tests."""
 
 from __future__ import annotations
 

@@ -260,7 +260,7 @@ def _parse_qe_error_spans(raw_json: Any) -> tuple[QeErrorSpan, ...]:
         if isinstance(item, dict):
             try:
                 out.append(QeErrorSpan.model_validate(item))
-            except Exception:  # noqa: BLE001 - tolerate legacy malformed span rows
+            except Exception:  # noqa: BLE001 - tolerate malformed persisted span rows
                 continue
     return tuple(out)
 

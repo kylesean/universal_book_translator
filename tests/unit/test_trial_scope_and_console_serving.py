@@ -1,4 +1,4 @@
-"""Unit tests for Phase 3 UX Excellence: chapter-scoped trial translation & zero-friction SPA serving."""
+"""Chapter-scoped trial translation, scope expansion, and zero-friction SPA serving tests."""
 
 from __future__ import annotations
 

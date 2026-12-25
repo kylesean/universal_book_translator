@@ -1,4 +1,4 @@
-"""Phase 2 tests: BabelDOC dual-engine PDF facsimile adapter, AST matcher, and preflight routing."""
+"""BabelDOC dual-engine PDF facsimile adapter, AST matcher, and preflight routing tests."""
 
 from __future__ import annotations
 

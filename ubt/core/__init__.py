@@ -1,4 +1,4 @@
-"""Pure leaf utility modules for UBT v2 (zero domain or framework dependencies)."""
+"""Pure leaf utility modules for UBT (zero domain or framework dependencies)."""
 
 from ubt.core.exceptions import (
     DocumentParseError,

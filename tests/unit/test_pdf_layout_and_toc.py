@@ -1,4 +1,4 @@
-"""Regression tests for production issues uncovered during 13-PDF gemma4-e4b live validation."""
+"""PDF layout classification, TOC formatting, and typographic edge-case tests."""
 
 from __future__ import annotations
 

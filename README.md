@@ -29,7 +29,7 @@
   - **Layer 0 (Built-in, zero extra dependencies)**: Millisecond semantic-signal scorer catching untranslated source leakage, Book Memory/glossary drift, missing numbers/citations, length anomalies, and repetition loops with character-level error spans.
   - **Layer 1 (Optional local neural QE, `uv sync --extra qe`)**: Commercial-safe **MetricX-24-Hybrid** (Apache-2.0) plus BYO-Weights **COMETKiwi** / **XCOMET-XL** (word-level error spans).
   - **Layer 2 (Cloud Top-K LLM MQM Critique & Refine)**: Structured MQM critique over the riskiest Top-K blocks + one-click **AI Refine** right inside `ReviewWorkbench`, alongside risk-descending sorting and inline error-span highlighting.
-- **Editorial Web Operator Console**: Full-featured React 19 + shadcn/ui console with Chinese/English localization, multi-provider management, live SSE telemetry, side-by-side PDF page review, risk-ranked QE workbench, and one-click artifact preview.
+- **Editorial Web Operator Console**: Full-featured React 19 + shadcn/ui console with Chinese/English localization, **3-Role Model Hub (`Fast` / `Strong` / `Vision` VLM)**, crash self-healing & graceful **Pause/Resume**, real LLM **token / Prompt Cache hit-rate / throughput & ETA telemetry**, live bilingual preview, **chapter-scoped trial translation & 1-click expansion**, side-by-side source PDF page & **single-page live translated PDF preview**, BabelDOC `{vN}`/`<bN>` anchor assist, risk-ranked QE workbench, and one-click artifact preview. `ubt serve` automatically resolves `ubt/api/static` (installed wheel/Docker) or local `web/dist` (source checkout).
 - **Security-by-Default**: Loopback-only binding unless `UBT_API_TOKEN` is configured, revocable `HttpOnly` session cookies with login rate limiting, `Origin` CSRF & TrustedHost guards, CSP-sandboxed inline previews, XML/ZIP bomb defenses, and `UBT_ALLOWED_DIRS` local-path sandboxing.
 
 ---
@@ -113,13 +113,13 @@ The Web Console provides six integrated views backed by `/api` REST + SSE endpoi
 
 | Route | View | Key Workflows |
 | :--- | :--- | :--- |
-| `/wizard` | **New Job Wizard** | Drag-and-drop upload or sandboxed local path, preflight page/block/word assessment, target language, format (`pdf`/`epub`/`html`/`md`/`docx`), layout (`single`/`two-col`/`bilingual`), PDF parser mode, and saved Provider selection. |
-| `/jobs` | **Jobs Dashboard** | Search, status filtering, quick jump to live progress / review / quality gate, and job deletion. |
-| `/jobs/:id` | **Mission Control** | Real-time SSE progress streaming, leveled event log search/filtering (`INFO`/`WARN`/`ERROR`), cancel/retry controls, and work-unit telemetry. |
-| `/jobs/:id/review` | **Review Workbench** | Virtualized block editor with side-by-side **source PDF page PNG preview**, inline KaTeX math rendering, Reading Flow mode, keyboard shortcuts (`j`/`k`, `Cmd/Ctrl+Enter`), and manual TM-protected post-edits. |
-| `/jobs/:id/quality` | **Quality Gate & Export** | Hard-invariant gate scorecards and advisory breakdown, filterable issue list with **inline quick post-edit drawer**, one-click re-export across formats/layouts, and CSP-sandboxed HTML/PDF preview drawer. |
+| `/wizard` | **New Job Wizard** | Drag-and-drop upload or sandboxed local path, instant preflight assessment (with chapter breakdown for EPUB/DOCX/MD/HTML), **chapter-scoped trial translation** (`Full` / `First 2 Chapters` / `Custom`), PDF parser & delivery mode (`reflow` / `facsimile`), and role-filtered Fast/Strong provider selection. |
+| `/jobs` | **Jobs Dashboard** | Search, status filtering (including `paused`), quick jump to live progress / review / quality gate, and job deletion. |
+| `/jobs/:id` | **Mission Control** | Crash self-healing & **Pause / Resume** controls, real-time SSE progress streaming, **live LLM token / Prompt Cache % / throughput & ETA telemetry strip**, **live bilingual preview card**, Book Memory & Entity Ledger editor, Stage-B cascade polish, content-addressed incremental recompile banner, and **1-click chapter trial expansion**. |
+| `/jobs/:id/review` | **Review Workbench** | Virtualized block editor with side-by-side **source PDF page PNG** ↔ **single-page live translated PDF preview** toggle (auto-synced even on single-source `facsimile` jobs), BabelDOC `{vN}`/`<bN>` & native `<fN/>` anchor pills with 1-click re-insertion, KaTeX math preview, QE risk sorting + AI Refine, and Reading Flow mode. |
+| `/jobs/:id/quality` | **Quality Gate & Export** | Hard-invariant gate scorecards and advisory breakdown, filterable issue list with **inline quick post-edit drawer**, stale-block recompile banner, one-click re-export across formats/layouts/fonts, and CSP-sandboxed HTML/PDF preview drawer. |
 | `/assets` | **Language Assets** | Strict/preferred Glossary CRUD with **CSV/JSON import & export**, plus Translation Memory search, bulk eviction, and inspection. |
-| `/system` | **System Settings** | **Multi-Provider CRUD** (OpenAI-compatible cloud or local endpoints like `llama-swap`/Ollama/vLLM, default selection, live `/v1/models` connectivity test), `ubt doctor` diagnostics, and runtime settings. |
+| `/system` | **System Settings** | **3-Role Model Hub** (`Fast` bulk / `Strong` Stage-B cascade / `Vision` VLM OCR with protocol presets, independent per-role defaults, and live `/v1/models` connectivity probe), `ubt doctor` diagnostics, and API security status. |
 
 ---
 
@@ -261,4 +261,8 @@ cd web && bun run lint && bun run build
 
 ## License
 
-GNU Affero General Public License v3.0 or later ([`AGPL-3.0-or-later`](LICENSE)), matching the copyleft obligations of bundled [PyMuPDF](https://pymupdf.readthedocs.io/). The offline vendored [MiTeX](https://github.com/mitex-rs/mitex) WASM package (`ubt/render/typst/packages/local/mitex/0.2.8`) is distributed under its upstream Apache-2.0 license.
+Copyright (C) 2026 Universal Book Translator Contributors.
+
+Universal Book Translator is free software licensed under the **GNU Affero General Public License v3.0 or later** ([`AGPL-3.0-or-later`](LICENSE)), aligning with the copyleft obligations of bundled [PyMuPDF](https://pymupdf.readthedocs.io/) and optional [BabelDOC](https://github.com/funstory-ai/BabelDOC).
+
+See [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) for the complete license inventory of bundled and optional third-party components (including Apache-2.0 vendored [MiTeX](https://github.com/mitex-rs/mitex), Typst, MetricX-24-Hybrid, and SIL OFL 1.1 Noto fonts).

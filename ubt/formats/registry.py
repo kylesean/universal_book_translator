@@ -1,4 +1,4 @@
-"""Single canonical FormatCodec registry for UBT v2."""
+"""Single canonical FormatCodec registry."""
 
 from __future__ import annotations
 

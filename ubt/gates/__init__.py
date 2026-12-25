@@ -1,4 +1,4 @@
-"""UBT v2 deterministic Hard-Invariant Gates."""
+"""Deterministic Hard-Invariant Gates."""
 
 from ubt.gates.invariants import (
     check_artifact_integrity,

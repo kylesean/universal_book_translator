@@ -1,4 +1,4 @@
-"""UBT v2 verification runner for blocks and whole jobs."""
+"""Verification runner for blocks and whole jobs."""
 
 from __future__ import annotations
 

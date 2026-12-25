@@ -1,4 +1,4 @@
-"""Milestone B tests: single-source BabelDOC canonical IL, subprocess sandbox, and graceful reflow fallback."""
+"""Single-source BabelDOC canonical IL, subprocess sandbox, and graceful reflow fallback tests."""
 
 from __future__ import annotations
 

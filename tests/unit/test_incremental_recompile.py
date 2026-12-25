@@ -1,4 +1,4 @@
-"""Unit tests for Milestone C: modular store/engine + content-addressed incremental recompile."""
+"""Modular store/engine composition and content-addressed incremental recompile tests."""
 
 from __future__ import annotations
 

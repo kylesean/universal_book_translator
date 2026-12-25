@@ -1,4 +1,4 @@
-"""Markdown / plain-text FormatCodec for UBT v2."""
+"""Markdown / plain-text FormatCodec."""
 
 from __future__ import annotations
 

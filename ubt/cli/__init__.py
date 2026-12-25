@@ -1,4 +1,4 @@
-"""UBT v2 CLI package."""
+"""Typer CLI package."""
 
 from ubt.cli.main import app
 

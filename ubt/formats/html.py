@@ -1,4 +1,4 @@
-"""HTML FormatCodec for UBT v2 (sanitized ingest + responsive reader export)."""
+"""HTML FormatCodec (sanitized ingest + responsive reader export)."""
 
 from __future__ import annotations
 

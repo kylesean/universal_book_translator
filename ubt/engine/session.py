@@ -1,4 +1,4 @@
-"""Unified WorkUnit TranslationEngine for UBT v2.
+"""Unified WorkUnit TranslationEngine for UBT.
 
 Single state machine serving CLI, HTTP ``/api``, Built-in ``LlmWorker``,
 and external MCP Agents identically:
@@ -618,7 +618,7 @@ class TranslationEngine:
     # --- 1b. Shared Book Memory (LLM + MCP) --------------------------------
 
     def get_book_memory(self, job_id: str) -> BookMemoryRecord:
-        """Return ``job_id``'s Book Memory, lazily seeding heuristic memory for legacy jobs."""
+        """Return ``job_id``'s Book Memory, lazily seeding heuristic memory if absent."""
         existing = self._store.get_book_memory(job_id)
         if existing is not None:
             return existing

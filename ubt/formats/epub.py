@@ -1,4 +1,4 @@
-"""EPUB 3 FormatCodec for UBT v2 (ZIP-safe ingest + EPUB 3 publication export)."""
+"""EPUB 3 FormatCodec (ZIP-safe ingest + EPUB 3 publication export)."""
 
 from __future__ import annotations
 

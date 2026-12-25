@@ -1,4 +1,4 @@
-"""DOCX FormatCodec for UBT v2."""
+"""DOCX FormatCodec."""
 
 from __future__ import annotations
 

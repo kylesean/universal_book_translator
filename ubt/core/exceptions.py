@@ -1,4 +1,4 @@
-"""UBT v2 minimal domain exception hierarchy."""
+"""Minimal domain exception hierarchy for UBT."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Batch 2 regression tests covering B6–B15 and C-tier hardening."""
+"""Security, validation, lease concurrency, and format edge-case tests."""
 
 from __future__ import annotations
 

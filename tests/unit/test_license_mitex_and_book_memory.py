@@ -1,8 +1,4 @@
-"""Tests for Phase 1 deliverables:
-1. AGPL-3.0-or-later license compliance across LICENSE, pyproject.toml, Dockerfile, README.md.
-2. Offline vendored MiTeX (@local/mitex:0.2.8) Typst LaTeX compilation, batch probing, and fallback.
-3. Book Memory pre-translation scanner (Tier 1 heuristic + Tier 2 LLM + dynamic ledger shared by LLM & MCP).
-"""
+"""License compliance, offline MiTeX math compilation, and Book Memory tests."""
 
 from __future__ import annotations
 
@@ -72,14 +68,23 @@ def test_license_compliance_agpl_v3_across_manifests() -> None:
     assert "Version 3, 19 November 2007" in license_text
     assert "MIT License" not in license_text
 
+    notices_text = (REPO_ROOT / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    for dep_name in ("PyMuPDF", "BabelDOC", "MiTeX", "Typst", "Noto", "MetricX"):
+        assert dep_name in notices_text
+
     pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert 'license = { text = "AGPL-3.0-or-later" }' in pyproject_text
+    assert 'license = "AGPL-3.0-or-later"' in pyproject_text
+    assert "THIRD_PARTY_NOTICES.md" in pyproject_text
+
+    web_pkg_text = (REPO_ROOT / "web" / "package.json").read_text(encoding="utf-8")
+    assert '"license": "AGPL-3.0-or-later"' in web_pkg_text
 
     dockerfile_text = (REPO_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert 'org.opencontainers.image.licenses="AGPL-3.0-or-later"' in dockerfile_text
 
     readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
     assert "AGPL-3.0-or-later" in readme_text
+    assert "THIRD_PARTY_NOTICES.md" in readme_text
 
     pkg_root = bundled_package_path()
     assert pkg_root is not None

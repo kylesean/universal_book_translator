@@ -1,4 +1,4 @@
-"""UBT v2 rendering backends (Typst publication reflow + BabelDOC facsimile overlay)."""
+"""Rendering backends (Typst publication reflow + BabelDOC facsimile overlay)."""
 
 from ubt.render.facsimile import (
     FACSIMILE_INSTALL_HINT,

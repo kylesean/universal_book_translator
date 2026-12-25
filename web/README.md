@@ -8,12 +8,12 @@ Frontend for **Universal Book Translator (UBT)**: a local-first React 19 Single 
 
 Built with **React 19**, **TypeScript**, **Vite**, **Tailwind CSS**, **TanStack Query**, **Zustand**, and **shadcn/ui** primitives (Radix UI + CVA). API contracts are generated directly from FastAPI OpenAPI (`web/openapi.json` → `web/src/api/generated-types.ts`).
 
-- **New Job Wizard (`src/views/wizard`)**: Drag-and-drop upload or sandboxed local path, instant preflight inspection, PDF parser routing (`auto` / `facsimile` / `vision` / `fast`), and provider selection.
-- **Mission Control (`src/views/mission-control`)**: Live SSE progress telemetry (including `cascade_escalated` and `incremental_recompile_planned`), **content-addressed incremental recompile banner**, **Book Memory & Term Candidates panel**, Stage-B strong-model cascade polish trigger, and unified deliverable export/preview.
-- **Review Workbench (`src/views/review`)**: Virtualized CAT-style editor with side-by-side source PDF page preview, KaTeX math rendering, tiered QE risk sorting with inline error-span highlights, one-click AI Refine, and reading-flow mode.
-- **Quality Gate (`src/views/quality-gate`)**: Hard-invariant gate verdicts, inline quick post-edit, multi-format/layout export (Typst reflow + BabelDOC facsimile with graceful fallback notice), and CSP-sandboxed deliverable preview drawer.
+- **New Job Wizard (`src/views/wizard`)**: Drag-and-drop upload or sandboxed local path, instant preflight inspection (with chapter breakdown for EPUB/DOCX/MD/HTML), **chapter-scoped trial translation** (`Full` / `First 2` / `Custom`), PDF parser routing (`auto` / `facsimile` / `vision` / `fast`), and role-filtered Fast/Strong provider selection.
+- **Mission Control (`src/views/mission-control`)**: Crash self-healing & **Pause / Resume** controls, real LLM **token / Prompt Cache % / throughput & ETA telemetry strip**, **live bilingual preview card**, live SSE progress telemetry, **content-addressed incremental recompile banner**, **Book Memory & Entity Ledger panel**, Stage-B strong-model cascade polish trigger, **1-click chapter trial expansion**, and unified deliverable export/preview.
+- **Review Workbench (`src/views/review`)**: Virtualized CAT-style editor with side-by-side **source PDF page PNG** ↔ **single-page live translated PDF preview** toggle, BabelDOC `{vN}`/`<bN>` & native `<fN/>` anchor pills with 1-click re-insertion, KaTeX math rendering, tiered QE risk sorting with inline error-span highlights, one-click AI Refine, and reading-flow mode.
+- **Quality Gate (`src/views/quality-gate`)**: Hard-invariant gate verdicts, stale-block recompile banner, inline quick post-edit, multi-format/layout/font export (Typst reflow + BabelDOC facsimile with graceful fallback notice), and CSP-sandboxed deliverable preview drawer.
 - **Language Assets (`src/views/language-assets`)**: Global and job-scoped glossary CRUD (CSV/JSON import/export) and Translation Memory search/eviction, automatically flagging stale blocks for incremental recompile.
-- **System Doctor (`src/views/doctor`)**: Runtime prerequisite diagnostics (Python, PyMuPDF, Typst, bundled MiTeX, BabelDOC sandbox, QE engine, VLM parser, strong-model cascade), multi-provider CRUD + live `/v1/models` probe, and `UBT_API_TOKEN` security status.
+- **System Doctor (`src/views/doctor`)**: Runtime prerequisite diagnostics (Python, PyMuPDF, Typst, bundled MiTeX, BabelDOC sandbox, QE engine, VLM parser, strong-model cascade), **3-Role Model Hub** (`Fast` / `Strong` / `Vision` VLM presets + per-role defaults + live `/v1/models` probe), and `UBT_API_TOKEN` security status.
 
 ---
 
@@ -49,7 +49,7 @@ bun test        # unit tests
 bun run build   # tsc -b + vite production bundle -> web/dist
 ```
 
-During Python wheel packaging, `hatch_build.py` bundles `web/dist` directly into the `ubt` package, and `ubt serve` serves it automatically at `/`.
+During Python wheel packaging, `hatch_build.py` bundles `web/dist` directly into the `ubt` package. In a local source checkout, `ubt serve` automatically resolves `web/dist` directly without extra copy steps (and displays a setup page at `/` if `web/dist` has not been built yet).
 
 To sync TypeScript API types after backend schema changes:
 

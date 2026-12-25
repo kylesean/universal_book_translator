@@ -1,4 +1,4 @@
-"""UBT v2 unified document FormatCodecs (PDF, EPUB, DOCX, HTML, Markdown)."""
+"""Unified document FormatCodecs (PDF, EPUB, DOCX, HTML, Markdown)."""
 
 from ubt.formats.docx import DocxCodec
 from ubt.formats.epub import EpubCodec

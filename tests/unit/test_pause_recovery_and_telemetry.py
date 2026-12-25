@@ -1,4 +1,4 @@
-"""Unit tests for Phase 1 UX Excellence: crash self-healing, pause/resume, and real LLM telemetry."""
+"""Crash self-healing, pause/resume checkpointing, and real LLM token/cache telemetry tests."""
 
 from __future__ import annotations
 

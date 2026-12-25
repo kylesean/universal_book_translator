@@ -1,4 +1,4 @@
-"""Regression tests for all calibrated audit fixes across Store, Formats, Render, Gates, Engine, API, and MCP."""
+"""Parser, export, gate, store, engine, API, and MCP invariant tests."""
 
 from __future__ import annotations
 

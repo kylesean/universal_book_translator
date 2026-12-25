@@ -1,4 +1,4 @@
-"""UBT v2 deterministic hard-invariant gate models."""
+"""Deterministic hard-invariant gate models."""
 
 from __future__ import annotations
 

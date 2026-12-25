@@ -1,4 +1,4 @@
-"""UBT v2 PDF FormatCodec package."""
+"""PDF FormatCodec package."""
 
 from ubt.formats.pdf.codec import PdfCodec
 from ubt.formats.pdf.stitcher import stitch_cross_page_blocks

@@ -1,4 +1,4 @@
-"""UBT v2 unified WorkUnit translation engine."""
+"""Unified WorkUnit translation engine."""
 
 from ubt.engine.book_memory import (
     build_heuristic_book_memory,

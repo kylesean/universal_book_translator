@@ -1,4 +1,4 @@
-"""UBT v2 JobStore package."""
+"""SQLite JobStore package."""
 
 from ubt.store.models import (
     ArtifactRecord,

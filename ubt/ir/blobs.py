@@ -1,4 +1,4 @@
-"""Content-addressed binary asset store for UBT v2.
+"""Content-addressed binary asset store for UBT.
 
 Every external binary asset (PDF figure crops, EPUB/DOCX/HTML images, SVGs) is
 ingested once into ``<root>/<sha256[:2]>/<sha256>.<ext>`` and referenced in the

@@ -1,4 +1,4 @@
-"""Phase 3 tests: Tiered QE Decision Engine, SQLite risk sorting, LLM Critique/Refine, API & MCP."""
+"""Tiered QE Decision Engine, SQLite risk sorting, LLM Critique/Refine, API, and MCP tests."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Phase 4 tests: MinerU 2.5 / PaddleOCR-VL presets, HTML table conversion, fallback, and cross-page stitcher."""
+"""VLM protocol presets (MinerU 2.5 / PaddleOCR-VL / GLM-OCR / DeepSeek-OCR), HTML tables, and stitcher tests."""
 
 from __future__ import annotations
 

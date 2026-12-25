@@ -1,7 +1,7 @@
-"""UBT v2 canonical immutable Document AST.
+"""Canonical immutable Document AST for Universal Book Translator.
 
-Replaces the dual-track v1 ``IRBlock`` (with untyped ``metadata: dict``) +
-``ubt.model.ast`` split with a single frozen, discriminated-union Document AST.
+Defines the single frozen, discriminated-union Document AST shared across all
+format codecs, verification gates, and rendering backends.
 """
 
 from __future__ import annotations
@@ -195,7 +195,7 @@ class PageGeometry(BaseModel):
 
 
 class Document(BaseModel):
-    """Immutable top-level UBT v2 Document AST."""
+    """Immutable top-level Document AST."""
 
     model_config = ConfigDict(frozen=True)
 
@@ -214,7 +214,7 @@ class Document(BaseModel):
 
 
 class ExportOptions(BaseModel):
-    """Rendering options shared across all UBT v2 export formats."""
+    """Rendering options shared across all export formats."""
 
     model_config = ConfigDict(frozen=True)
 

@@ -48,7 +48,15 @@ version = "0.1.0"
 description = "Book & long-form document translation compiler — immutable AST, unified WorkUnit protocol (LLM + MCP), hard-invariant gates, Typst publication typesetting."
 readme = "README.md"
 requires-python = ">=3.12"
-license = { text = "AGPL-3.0-or-later" }
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
+classifiers = [
+    "License :: OSI Approved :: GNU Affero General Public License v3 or later (AGPLv3+)",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Text Processing :: Linguistic",
+    "Topic :: Text Processing :: Markup",
+]
 dependencies = [
     "pydantic>=2.7.0",
     "pydantic-settings>=2.2.0",

@@ -1,8 +1,7 @@
-"""Structured-Outputs LLM client with Prefix Prompt Caching for UBT v2.
+"""Structured-Outputs LLM client with Prefix Prompt Caching for UBT.
 
-Eliminates legacy regex chunk-delimiter encoding/decoding. Every translation
-batch uses strict JSON Schema mapping ``block_id -> translated_text`` with a
-stable cacheable system prompt prefix (book brief + style profile + glossary).
+Every translation batch uses strict JSON Schema mapping ``block_id -> translated_text``
+with a stable cacheable system prompt prefix (book brief + style profile + glossary).
 """
 
 from __future__ import annotations
