@@ -92,10 +92,38 @@ describe('MissionControl eventHelpers', () => {
       seq: 4,
       job_id: 'job_0123456789ab',
       kind: 'work_released',
-      payload: { work_unit_id: 'wu_0002', status: 'pending' },
+      payload: { work_unit_id: 'wu_0002', status: 'pending', error: '' },
       created_at: '2026-12-21T00:00:00Z',
     }
     expect(classifyEventLevel(releasedNoErr)).toBe('WARN')
+
+    const created: JobEventFrame = {
+      seq: 1,
+      job_id: 'job_0123456789ab',
+      kind: 'job_created',
+      payload: { title: 'Switch Transformers', blocks: 42 },
+      created_at: '2026-12-25T00:00:00Z',
+    }
+    expect(classifyEventLevel(created)).toBe('INFO')
+    expect(describeEvent(created, true)).toContain('42')
+    expect(describeEvent(created, false)).toContain('Switch Transformers')
+
+    const cascadeOk: JobEventFrame = {
+      seq: 26,
+      job_id: 'job_0123456789ab',
+      kind: 'cascade_escalated',
+      payload: { strong_model: 'bonsai25-27b', candidates: 5, accepted: 4, failed: 0, avg_qe_after: 0.96 },
+      created_at: '2026-12-25T00:00:00Z',
+    }
+    expect(classifyEventLevel(cascadeOk)).toBe('INFO')
+    expect(describeEvent(cascadeOk, true)).toContain('bonsai25-27b')
+
+    const cascadePartial: JobEventFrame = {
+      ...cascadeOk,
+      seq: 27,
+      payload: { ...cascadeOk.payload, failed: 1 },
+    }
+    expect(classifyEventLevel(cascadePartial)).toBe('WARN')
   })
 
   it('describes book_memory_updated events in both languages and handles empty payloads', () => {

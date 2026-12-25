@@ -295,10 +295,14 @@ def assess_document_file(
             elif multi_col_pages >= 1 and page_count <= 80:
                 recommended_pdf_mode = "facsimile"
                 recommended_layout = "facsimile"
+                if babeldoc_available():
+                    recommended_parser = "facsimile"
                 mode_reason = "academic_multi_column"
             elif visual_rich_pages >= 1 and page_count <= 80:
                 recommended_pdf_mode = "facsimile"
                 recommended_layout = "facsimile"
+                if babeldoc_available():
+                    recommended_parser = "facsimile"
                 mode_reason = "visual_rich_pdf"
             else:
                 recommended_pdf_mode = "reflow"

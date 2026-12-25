@@ -1,16 +1,18 @@
 import { useState } from 'react'
-import { BookOpen, Loader2, Plus, Sparkles, Save } from 'lucide-react'
+import { BookOpen, ChevronDown, ChevronUp, Loader2, Lock, Plus, Save, Sparkles, Unlock } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { useToast } from '@/components/ui/useToast'
+import type { EntityEntry } from '@/api/client'
 import {
   useBookMemory,
   useGlossaryCandidates,
   usePrescanBookMemory,
   useUpdateBookMemory,
+  useUpsertBookMemoryEntities,
   useUpsertGlossary,
 } from '@/queries/useUbtQueries'
 
@@ -24,12 +26,18 @@ export function BookMemoryPanel({ jobId, isZh }: BookMemoryPanelProps) {
   const { data: memory, isLoading } = useBookMemory(jobId)
   const { data: candidates = [] } = useGlossaryCandidates(jobId)
   const updateMemory = useUpdateBookMemory(jobId)
+  const upsertEntities = useUpsertBookMemoryEntities(jobId)
   const prescanMemory = usePrescanBookMemory(jobId)
   const upsertGlossary = useUpsertGlossary()
 
   const [summaryDraft, setSummaryDraft] = useState<string | null>(null)
   const [styleDraft, setStyleDraft] = useState<string | null>(null)
   const [candidateTargets, setCandidateTargets] = useState<Record<string, string>>({})
+  const [showAllEntities, setShowAllEntities] = useState(false)
+  const [newEntSource, setNewEntSource] = useState('')
+  const [newEntTarget, setNewEntTarget] = useState('')
+  const [editingEntity, setEditingEntity] = useState<EntityEntry | null>(null)
+  const [editEntTarget, setEditEntTarget] = useState('')
 
   const effectiveSummary = summaryDraft ?? memory?.book_summary ?? ''
   const effectiveStyle = styleDraft ?? memory?.style_guide ?? ''
@@ -47,6 +55,97 @@ export function BookMemoryPanel({ jobId, isZh }: BookMemoryPanelProps) {
     )
   }
 
+  const entities = memory?.entities ?? []
+  const visibleEntities = showAllEntities ? entities : entities.slice(0, 16)
+
+  const handleAddEntity = () => {
+    const src = newEntSource.trim()
+    const trg = newEntTarget.trim()
+    if (!src || !trg) return
+    upsertEntities.mutate(
+      {
+        entities: [
+          { source: src, target: trg, category: 'term', locked: true, notes: '', occurrences: 1 },
+        ],
+        override_locked: true,
+      },
+      {
+        onSuccess: () => {
+          setNewEntSource('')
+          setNewEntTarget('')
+          toast.push(
+            isZh
+              ? `已锁定实体「${src} → ${trg}」，受影响块已标为过期`
+              : `Locked entity "${src} -> ${trg}"; affected blocks marked stale`,
+            'success'
+          )
+        },
+        onError: (err) => toast.push(err.message, 'error'),
+      }
+    )
+  }
+
+  const handleSaveEditedEntity = () => {
+    if (!editingEntity) return
+    const trg = editEntTarget.trim()
+    upsertEntities.mutate(
+      {
+        entities: [
+          {
+            source: editingEntity.source,
+            target: trg,
+            category: editingEntity.category ?? 'term',
+            locked: true,
+            notes: editingEntity.notes ?? '',
+            occurrences: editingEntity.occurrences ?? 1,
+          },
+        ],
+        override_locked: true,
+      },
+      {
+        onSuccess: () => {
+          setEditingEntity(null)
+          toast.push(
+            isZh
+              ? `已更新并锁定实体「${editingEntity.source} → ${trg}」`
+              : `Updated & locked entity "${editingEntity.source} -> ${trg}"`,
+            'success'
+          )
+        },
+        onError: (err) => toast.push(err.message, 'error'),
+      }
+    )
+  }
+
+  const handleToggleLock = (ent: EntityEntry) => {
+    upsertEntities.mutate(
+      {
+        entities: [
+          {
+            source: ent.source,
+            target: ent.target,
+            category: ent.category ?? 'term',
+            locked: !ent.locked,
+            notes: ent.notes ?? '',
+            occurrences: ent.occurrences ?? 1,
+          },
+        ],
+        override_locked: true,
+      },
+      {
+        onSuccess: () => {
+          toast.push(
+            isZh
+              ? `已${ent.locked ? '解锁' : '锁定'}实体「${ent.source}」`
+              : `${ent.locked ? 'Unlocked' : 'Locked'} entity "${ent.source}"`,
+            'info'
+          )
+        },
+        onError: (err) => toast.push(err.message, 'error'),
+      }
+    )
+  }
+
   return (
     <Card className="shadow-card">
       <CardContent className="space-y-4 p-4">
@@ -58,7 +157,7 @@ export function BookMemoryPanel({ jobId, isZh }: BookMemoryPanelProps) {
             </span>
             {memory ? (
               <Badge variant="outline" className="font-mono text-[10px]">
-                {memory.source} · v{memory.revision} · {memory.entities.length}{' '}
+                {memory.source} · v{memory.revision} · {entities.length}{' '}
                 {isZh ? '实体' : 'entities'}
               </Badge>
             ) : null}
@@ -146,21 +245,130 @@ export function BookMemoryPanel({ jobId, isZh }: BookMemoryPanelProps) {
           </div>
         </div>
 
-        {memory && memory.entities.length > 0 ? (
-          <div className="space-y-1.5">
-            <div className="text-xs font-medium text-muted-foreground">
-              {isZh ? '全书实体账本（前 16 项）' : 'Shared Entity Ledger (top 16)'}
+        {/* Editable Entity Ledger */}
+        <div className="space-y-2 border-t border-border/70 pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-muted-foreground">
+              {isZh
+                ? `全书实体账本（共 ${entities.length} 项 · 点击可修改译名或锁定）`
+                : `Shared Entity Ledger (${entities.length} · click to edit target or toggle lock)`}
+            </span>
+            {entities.length > 16 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                className="h-6 px-2 text-[11px]"
+                onClick={() => setShowAllEntities((v) => !v)}
+              >
+                {showAllEntities ? (
+                  <ChevronUp className="size-3" />
+                ) : (
+                  <ChevronDown className="size-3" />
+                )}
+                {showAllEntities
+                  ? isZh
+                    ? '收起'
+                    : 'Collapse'
+                  : isZh
+                    ? `展开全部 (${entities.length})`
+                    : `Show all (${entities.length})`}
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Input
+              className="h-7 w-40 font-mono text-xs"
+              value={newEntSource}
+              onChange={(e) => setNewEntSource(e.target.value)}
+              placeholder={isZh ? '原文实体（如 MoE）' : 'Source entity'}
+            />
+            <Input
+              className="h-7 w-40 text-xs"
+              value={newEntTarget}
+              onChange={(e) => setNewEntTarget(e.target.value)}
+              placeholder={isZh ? '锁定译名（如 混合专家）' : 'Locked target'}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleAddEntity()
+              }}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              disabled={!newEntSource.trim() || !newEntTarget.trim() || upsertEntities.isPending}
+              onClick={handleAddEntity}
+            >
+              <Plus className="size-3.5" />
+              {isZh ? '添加锁定实体' : 'Add Entity'}
+            </Button>
+          </div>
+
+          {editingEntity ? (
+            <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-primary/30 bg-primary/5 px-2.5 py-1.5 text-xs">
+              <span className="font-mono font-medium">{editingEntity.source} →</span>
+              <Input
+                className="h-7 w-44 text-xs"
+                value={editEntTarget}
+                onChange={(e) => setEditEntTarget(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSaveEditedEntity()
+                }}
+              />
+              <Button
+                type="button"
+                size="sm"
+                className="h-7 text-xs"
+                disabled={upsertEntities.isPending}
+                onClick={handleSaveEditedEntity}
+              >
+                {isZh ? '保存锁定' : 'Save'}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                className="h-7 text-xs"
+                onClick={() => setEditingEntity(null)}
+              >
+                {isZh ? '取消' : 'Cancel'}
+              </Button>
             </div>
+          ) : null}
+
+          {visibleEntities.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
-              {memory.entities.slice(0, 16).map((ent) => (
-                <Badge key={`${ent.source}:${ent.target}`} variant="secondary" className="text-[11px]">
-                  <span className="font-mono">{ent.source}</span>
-                  {ent.target ? <span className="ml-1 text-primary">→ {ent.target}</span> : null}
-                </Badge>
+              {visibleEntities.map((ent) => (
+                <div
+                  key={`${ent.source}:${ent.target}`}
+                  className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-secondary/50 px-2 py-0.5 text-[11px]"
+                >
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 hover:text-primary"
+                    onClick={() => {
+                      setEditingEntity(ent)
+                      setEditEntTarget(ent.target)
+                    }}
+                  >
+                    <span className="font-mono">{ent.source}</span>
+                    {ent.target ? <span className="text-primary">→ {ent.target}</span> : null}
+                  </button>
+                  <button
+                    type="button"
+                    className="ml-0.5 text-muted-foreground hover:text-foreground"
+                    title={ent.locked ? (isZh ? '点击解锁' : 'Unlock') : isZh ? '点击锁定' : 'Lock'}
+                    onClick={() => handleToggleLock(ent)}
+                  >
+                    {ent.locked ? <Lock className="size-2.5 text-primary" /> : <Unlock className="size-2.5" />}
+                  </button>
+                </div>
               ))}
             </div>
-          </div>
-        ) : null}
+          ) : null}
+        </div>
 
         {candidates.length > 0 ? (
           <div className="space-y-2 border-t border-border/70 pt-3">

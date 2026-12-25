@@ -38,7 +38,9 @@ import {
   useGlossaries,
   useJobBlocks,
   useJobIssues,
+  useJobStale,
   useJobSummary,
+  useProviders,
   useQeSummary,
   useRefineBlock,
   useScoreJobQe,
@@ -91,7 +93,9 @@ export function ReviewWorkbench() {
 
   const [sortBy, setSortBy] = useState<BlockSortMode>('seq')
   const { data: sysInfo } = useSystemInfo()
+  const { data: providers = [] } = useProviders()
   const { data: summary } = useJobSummary(jobId)
+  const { data: stalePlan } = useJobStale(jobId)
   const { data: blocks = [], isLoading } = useJobBlocks(jobId, blockFilter, sortBy)
   const { data: qeSummary } = useQeSummary(jobId)
   const { data: issues = [] } = useJobIssues(jobId)
@@ -105,12 +109,26 @@ export function ReviewWorkbench() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [showRichPreview, setShowRichPreview] = useState(true)
   const [showSourcePage, setShowSourcePage] = useState(true)
+  const [refineProvider, setRefineProvider] = useState<string>('')
   const [undoBeforeRefine, setUndoBeforeRefine] = useState<Record<string, string>>({})
   const [refineCritiqueNote, setRefineCritiqueNote] = useState<Record<string, string>>({})
   const [draftsByJob, setDraftsByJob] = useState<Record<string, Record<string, string>>>(() => ({
     [jobId]: readDrafts(jobId),
   }))
   const drafts = draftsByJob[jobId] ?? readDrafts(jobId)
+
+  const staleIdSet = useMemo(
+    () => new Set(stalePlan?.stale_block_ids ?? []),
+    [stalePlan?.stale_block_ids]
+  )
+
+  useEffect(() => {
+    // Reset per-job transient selection and undo state when switching jobs
+    // oxlint-disable-next-line react/set-state-in-effect
+    setSelectedId(null)
+    setUndoBeforeRefine({})
+    setRefineCritiqueNote({})
+  }, [jobId])
 
   const updateDrafts = useCallback(
     (updater: (prev: Record<string, string>) => Record<string, string>) => {
@@ -418,6 +436,22 @@ export function ReviewWorkbench() {
             {isZh ? 'QE 体检' : 'Run QE'}
           </Button>
 
+          {stalePlan && stalePlan.stale_blocks > 0 ? (
+            <Link
+              to={`/jobs/${encodeURIComponent(jobId)}`}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-2.5 text-xs font-medium text-indigo-900 hover:bg-indigo-500/15 dark:text-indigo-200"
+              title={
+                isZh
+                  ? '术语或全书记忆已更新，点击返回任务总控一键增量重编译'
+                  : 'Glossary or Book Memory changed; click to run incremental recompile in Mission Control'
+              }
+            >
+              <span>
+                {isZh ? `过期 ${stalePlan.stale_blocks} 块` : `${stalePlan.stale_blocks} stale`}
+              </span>
+            </Link>
+          ) : null}
+
           {/* Filter Pills */}
           <div className="flex items-center gap-1 rounded-lg border border-border/70 bg-background p-0.5">
             {(['all', 'needs_review', 'pending', 'verified'] as BlockFilter[]).map((f) => (
@@ -661,9 +695,19 @@ export function ReviewWorkbench() {
             {activeBlock ? (
               <div className="flex h-full flex-col overflow-y-auto p-5">
                 <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <div className="font-mono text-xs text-muted-foreground">
-                    {activeBlock.block_id} · {activeBlock.block_type} · {activeBlock.section_id}
-                    {activePage ? ` · p.${activePage}` : ''} · rev {activeBlock.revision}
+                  <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs text-muted-foreground">
+                    <span>
+                      {activeBlock.block_id} · {activeBlock.block_type} · {activeBlock.section_id}
+                      {activePage ? ` · p.${activePage}` : ''} · rev {activeBlock.revision}
+                    </span>
+                    {staleIdSet.has(activeBlock.block_id) ? (
+                      <Badge
+                        variant="outline"
+                        className="h-4 border-indigo-500/40 bg-indigo-500/10 px-1.5 text-[10px] text-indigo-800 dark:text-indigo-200"
+                      >
+                        {isZh ? '已过期 · 待增量重译' : 'Stale'}
+                      </Badge>
+                    ) : null}
                   </div>
                   <div className="flex items-center gap-2">
                     {activeBlock.status === 'verified' ? (
@@ -692,6 +736,21 @@ export function ReviewWorkbench() {
                             {isZh ? '撤销 AI 改写' : 'Undo AI'}
                           </Button>
                         ) : null}
+                        {providers.length > 1 ? (
+                          <select
+                            aria-label={isZh ? '选择精修模型' : 'Refine provider'}
+                            className="h-8 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                            value={refineProvider}
+                            onChange={(e) => setRefineProvider(e.target.value)}
+                          >
+                            <option value="">{isZh ? '默认模型' : 'Default model'}</option>
+                            {providers.map((p) => (
+                              <option key={p.name} value={p.name}>
+                                {p.name} ({p.model})
+                              </option>
+                            ))}
+                          </select>
+                        ) : null}
                         <Button
                           variant="outline"
                           size="sm"
@@ -699,7 +758,11 @@ export function ReviewWorkbench() {
                           onClick={() => {
                             const previous = activeDraft
                             refineMutation.mutate(
-                              { blockId: activeBlock.block_id, apply: false },
+                              {
+                                blockId: activeBlock.block_id,
+                                apply: false,
+                                provider: refineProvider || undefined,
+                              },
                               {
                                 onSuccess: (res) => {
                                   setUndoBeforeRefine((prev) => ({

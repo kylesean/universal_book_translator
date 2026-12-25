@@ -23,6 +23,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
 import {
   Select,
   SelectContent,
@@ -53,11 +54,13 @@ import {
   useExportJob,
   useJobBlocks,
   useJobIssues,
+  useJobStale,
   useJobSummary,
   useRunJob,
   useSystemInfo,
 } from '@/queries/useUbtQueries'
 import { useI18n } from '@/i18n/useI18n'
+import { StaleRecompileBanner } from '@/components/content/StaleRecompileBanner'
 import { AnchorIntegrityNotice } from '@/views/review/AnchorIntegrityNotice'
 import {
   artifactFilename,
@@ -101,6 +104,7 @@ export function QualityGateView() {
 
   const { data: summary, isLoading, error, refetch } = useJobSummary(jobId)
   const { data: sysInfo } = useSystemInfo()
+  const { data: stalePlan } = useJobStale(jobId)
   const { data: issues = [] } = useJobIssues(jobId)
   const { data: blocks = [] } = useJobBlocks(jobId, 'all')
   const editBlockMutation = useEditBlock(jobId)
@@ -113,6 +117,9 @@ export function QualityGateView() {
   const [quickEditBlockId, setQuickEditBlockId] = useState<string | null>(null)
   const [quickEditDraft, setQuickEditDraft] = useState('')
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
+  const [fontFamily, setFontFamily] = useState('')
+  const [fallbackToReflow, setFallbackToReflow] = useState(true)
+  const [lastFallbackNotice, setLastFallbackNotice] = useState<string | null>(null)
   const [layoutByJob, setLayoutByJob] = useState<Record<string, LayoutVariant>>({})
   const [allowIssuesByJob, setAllowIssuesByJob] = useState<Record<string, boolean>>({})
   const facsimileAvailable = Boolean(sysInfo?.facsimile_available)
@@ -174,10 +181,24 @@ export function QualityGateView() {
   }
 
   const handleExport = () => {
+    setLastFallbackNotice(null)
     exportMutation.mutate(
-      { export_format: exportFormat, layout, allow_issues: allowIssues },
+      {
+        export_format: exportFormat,
+        layout,
+        allow_issues: allowIssues,
+        font_family: fontFamily.trim() || null,
+        fallback_to_reflow: fallbackToReflow,
+      },
       {
         onSuccess: (res) => {
+          if (res.fallback_used) {
+            setLastFallbackNotice(
+              isZh
+                ? `原版保真导出遇到异常，已自动降级为 Typst 重排成品（${artifactFilename(res.artifact)}）：${res.fallback_reason}`
+                : `Facsimile export failed and gracefully fell back to Typst reflow (${artifactFilename(res.artifact)}): ${res.fallback_reason}`
+            )
+          }
           toast.push(
             res.fallback_used
               ? isZh
@@ -318,6 +339,13 @@ export function QualityGateView() {
           </Button>
         </div>
       </div>
+
+      <StaleRecompileBanner
+        jobId={jobId}
+        stalePlan={stalePlan}
+        isRunning={summary.job.status === 'running'}
+        isZh={isZh}
+      />
 
       {/* Verdict Summary Banner */}
       <Card className="p-5 shadow-card">
@@ -518,6 +546,30 @@ export function QualityGateView() {
             </Select>
           </div>
 
+          {exportFormat === 'pdf' ? (
+            <div className="space-y-1">
+              <label className="text-xs text-muted-foreground">
+                {isZh ? '主字体覆盖（可选）' : 'Font Family (optional)'}
+              </label>
+              <Input
+                className="h-9 w-44 font-mono text-xs"
+                value={fontFamily}
+                onChange={(e) => setFontFamily(e.target.value)}
+                placeholder="Noto Serif CJK SC"
+              />
+            </div>
+          ) : null}
+
+          {exportFormat === 'pdf' && isFacsimileLayout(layout) ? (
+            <label className="flex items-center gap-2 pb-2 text-xs text-muted-foreground">
+              <Checkbox
+                checked={fallbackToReflow}
+                onCheckedChange={(checked) => setFallbackToReflow(Boolean(checked))}
+              />
+              {isZh ? '保真异常自动降级 Typst' : 'Fallback to Typst on failure'}
+            </label>
+          ) : null}
+
           <label className="flex items-center gap-2 pb-2 text-xs text-muted-foreground">
             <Checkbox
               checked={allowIssues}
@@ -542,6 +594,13 @@ export function QualityGateView() {
                 : 'Export'}
           </Button>
         </div>
+
+        {lastFallbackNotice ? (
+          <p className="mt-2.5 flex items-center gap-1.5 rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+            <AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+            {lastFallbackNotice}
+          </p>
+        ) : null}
 
         {exportFormat === 'pdf' && isFacsimileLayout(layout) ? (
           facsimileAvailable ? (

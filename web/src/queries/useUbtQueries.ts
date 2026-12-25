@@ -11,6 +11,7 @@ import {
   type RecompileRequest,
   type ScoreQeRequest,
   type UpdateBookMemoryRequest,
+  type UpsertEntitiesRequest,
   type UpsertProviderRequest,
 } from '@/api/client'
 
@@ -165,6 +166,7 @@ export function useCascadePolishJob(jobId: string) {
     mutationFn: (payload: CascadePolishRequest = {}) => api.cascadePolishJob(jobId, payload),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
       void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
       void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
       void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
@@ -184,6 +186,17 @@ export function useUpdateBookMemory(jobId: string) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (payload: UpdateBookMemoryRequest) => api.updateBookMemory(jobId, payload),
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: queryKeys.bookMemory(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
+    },
+  })
+}
+
+export function useUpsertBookMemoryEntities(jobId: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (payload: UpsertEntitiesRequest) => api.upsertBookMemoryEntities(jobId, payload),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.bookMemory(jobId) })
       void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
@@ -238,6 +251,7 @@ export function useRefineBlock(jobId: string) {
     }) => api.refineBlock(jobId, blockId, { apply, dry_run: dryRun, provider }),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
       void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })
       void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
       void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
@@ -378,6 +392,7 @@ export function useEditBlock(jobId: string) {
       api.editBlock(jobId, blockId, translatedText),
     onSuccess: () => {
       void qc.invalidateQueries({ queryKey: queryKeys.job(jobId) })
+      void qc.invalidateQueries({ queryKey: queryKeys.stale(jobId) })
       void qc.invalidateQueries({ queryKey: queryKeys.issues(jobId) })
       void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(jobId) })
       void qc.invalidateQueries({ queryKey: ['jobs', jobId, 'blocks'] })

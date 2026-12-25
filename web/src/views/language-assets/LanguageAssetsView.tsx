@@ -176,8 +176,8 @@ export function LanguageAssetsView() {
         onSuccess: () => {
           toast.push(
             isZh
-              ? `已保存术语：${sourceTerm.trim()} → ${targetTerm.trim()}`
-              : `Saved term ${sourceTerm.trim()}`,
+              ? `已保存术语「${sourceTerm.trim()} → ${targetTerm.trim()}」：含该术语的已译任务已标为过期，可在任务总控一键增量重编译`
+              : `Saved term "${sourceTerm.trim()} -> ${targetTerm.trim()}": matching translated jobs are now flagged for 1-click incremental recompile`,
             'success'
           )
           setDialogOpen(false)

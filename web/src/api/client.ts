@@ -40,8 +40,8 @@ export type ScoreQeRequest = Partial<Schemas['ScoreQeRequest']>
 export type StaleBlockInfo = Schemas['StaleBlockInfo']
 export type SystemInfo = Schemas['SystemInfoResponse']
 export type TmEntry = Schemas['TmEntry']
-export type TmHint = Schemas['TmHint']
 export type UpdateBookMemoryRequest = Partial<Schemas['UpdateBookMemoryRequest']>
+export type UpsertEntitiesRequest = Schemas['UpsertEntitiesRequest']
 export type UpsertGlossaryRequest = Pick<
   Schemas['UpsertGlossaryRequest'],
   'source_term' | 'target_term'
@@ -332,6 +332,13 @@ export const api = {
   updateBookMemory: (jobId: string, payload: UpdateBookMemoryRequest) =>
     requestJson<BookMemoryRecord>(`/api/jobs/${encodeURIComponent(jobId)}/memory`, {
       method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  upsertBookMemoryEntities: (jobId: string, payload: UpsertEntitiesRequest) =>
+    requestJson<BookMemoryRecord>(`/api/jobs/${encodeURIComponent(jobId)}/memory/entities`, {
+      method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),

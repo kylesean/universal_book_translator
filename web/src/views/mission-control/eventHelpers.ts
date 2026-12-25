@@ -3,16 +3,38 @@ import type { JobEventFrame, JobStatus } from '@/api/client'
 export type LogLevel = 'ALL' | 'INFO' | 'WARN' | 'ERROR'
 
 export function classifyEventLevel(ev: JobEventFrame): Exclude<LogLevel, 'ALL'> {
-  const txt = `${ev.kind} ${JSON.stringify(ev.payload)}`.toLowerCase()
-  if (txt.includes('failed') || txt.includes('error') || txt.includes('critical')) return 'ERROR'
-  if (
-    txt.includes('needs_review') ||
-    txt.includes('warn') ||
-    txt.includes('cancelled') ||
-    ev.kind === 'work_released'
-  ) {
-    return 'WARN'
+  const p = ev.payload
+  if (ev.kind === 'cascade_escalated') {
+    return safeNonNegCount(p.failed) > 0 ? 'WARN' : 'INFO'
   }
+  if (ev.kind === 'work_released') {
+    const err = typeof p.error === 'string' ? p.error.trim() : ''
+    return err || String(p.status ?? '') === 'failed' ? 'ERROR' : 'WARN'
+  }
+  if (ev.kind === 'job_status') {
+    const st = String(p.status ?? '')
+    if (st === 'failed') return 'ERROR'
+    if (st === 'cancelled') return 'WARN'
+    return 'INFO'
+  }
+  if (ev.kind === 'work_completed') {
+    const st = String(p.status ?? '')
+    if (st === 'failed') return 'ERROR'
+    if (st === 'needs_review') return 'WARN'
+    return 'INFO'
+  }
+  if (ev.kind === 'block_updated') {
+    return String(p.status ?? '') === 'needs_review' ? 'WARN' : 'INFO'
+  }
+  if (ev.kind === 'repair_finished') {
+    return safeNonNegCount(p.remaining) > 0 ? 'WARN' : 'INFO'
+  }
+  if (ev.kind === 'qe_scored') {
+    return safeNonNegCount(p.high_risk_blocks) > 0 ? 'WARN' : 'INFO'
+  }
+  const txt = `${ev.kind} ${JSON.stringify(p)}`.toLowerCase()
+  if (txt.includes('critical')) return 'ERROR'
+  if (txt.includes('needs_review') || txt.includes('warn')) return 'WARN'
   return 'INFO'
 }
 
@@ -27,6 +49,13 @@ function safeNonNegCount(value: unknown): number {
 
 export function describeEvent(ev: JobEventFrame, isZh: boolean): string {
   const p = ev.payload
+  if (ev.kind === 'job_created') {
+    const title = typeof p.title === 'string' && p.title.trim() ? p.title.trim() : ev.job_id
+    const blocks = safeNonNegCount(p.blocks)
+    return isZh
+      ? `任务已创建「${title}」：解析得到 ${blocks} 个文档块`
+      : `Job created "${title}": parsed ${blocks} block(s)`
+  }
   if (ev.kind === 'job_status') {
     const st = String(p.status ?? '')
     const detail = p.detail ? ` — ${String(p.detail)}` : ''

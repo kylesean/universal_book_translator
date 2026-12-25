@@ -72,11 +72,19 @@ export function NewJobWizard() {
   const [pdfRenderMode, setPdfRenderMode] = useState<PdfRenderMode>('reflow')
   const userTouchedPdfModeRef = useRef(false)
   const [selectedProvider, setSelectedProvider] = useState('__default__')
+  const [enableCascadeOverride, setEnableCascadeOverride] = useState<boolean | null>(null)
+  const [strongProvider, setStrongProvider] = useState('__env__')
+  const [strongModelInput, setStrongModelInput] = useState('')
   const [pages, setPages] = useState('')
   const [pdfPassword, setPdfPassword] = useState('')
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [runLlm, setRunLlm] = useState(true)
   const [dryRun, setDryRun] = useState(false)
+
+  const defaultCascadeOn = Boolean(sysInfo?.cascade_enabled && sysInfo?.strong_model)
+  const effectiveEnableCascade = enableCascadeOverride ?? defaultCascadeOn
+  const resolvedStrongProvider = strongProvider === '__env__' ? undefined : strongProvider
+  const resolvedStrongModel = strongModelInput.trim() || undefined
 
   const apiKeyMissing = sysInfo?.api_key_configured === false && providers.length === 0
   const isSubmitting = uploadMutation.isPending || pathMutation.isPending
@@ -132,11 +140,15 @@ export function NewJobWizard() {
   const handleSelectPdfMode = (mode: PdfRenderMode) => {
     userTouchedPdfModeRef.current = true
     setPdfRenderMode(mode)
+    if (mode === 'facsimile' && facsimileAvailable && pdfParser !== 'auto' && pdfParser !== 'facsimile') {
+      setPdfParser('auto')
+    }
   }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     const effectiveRenderMode: PdfRenderMode = isPdfSelected ? pdfRenderMode : 'reflow'
+    const cascadeActive = runLlm && !dryRun && effectiveEnableCascade
     if (showServerPath) {
       if (!serverPath.trim()) return
       pathMutation.mutate(
@@ -149,6 +161,9 @@ export function NewJobWizard() {
           pages: pages.trim() || null,
           pdf_password: pdfPassword || null,
           provider: resolvedProvider ?? null,
+          strong_provider: cascadeActive ? (resolvedStrongProvider ?? null) : null,
+          strong_model: cascadeActive ? (resolvedStrongModel ?? null) : null,
+          enable_cascade: runLlm && !dryRun ? effectiveEnableCascade : false,
           run_llm: runLlm,
           dry_run: dryRun,
         },
@@ -176,6 +191,9 @@ export function NewJobWizard() {
         pages,
         pdfPassword,
         provider: resolvedProvider,
+        strongProvider: cascadeActive ? resolvedStrongProvider : undefined,
+        strongModel: cascadeActive ? resolvedStrongModel : undefined,
+        enableCascade: runLlm && !dryRun ? effectiveEnableCascade : false,
         glossaryFile,
         runLlm,
         dryRun,
@@ -723,6 +741,79 @@ export function NewJobWizard() {
               <Switch checked={dryRun} onCheckedChange={setDryRun} disabled={!runLlm} />
             </label>
           </div>
+
+          {runLlm && !dryRun ? (
+            <div className="mt-3 rounded-xl border border-border/80 bg-background/40 p-3.5">
+              <label className="flex items-center justify-between gap-3">
+                <div className="space-y-0.5">
+                  <div className="text-sm font-medium">
+                    {isZh
+                      ? 'Stage-B 强模型级联润色（快慢双模型路由）'
+                      : 'Stage-B Strong-Model Cascade Polish'}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    {isZh
+                      ? '快模型高并发初译后，由强模型成组精修目录、标题与低 QE 高风险块（零回退保护）'
+                      : 'After fast-model bulk translation, escalate headings, TOC, and low-QE blocks to a strong model in one grouped pass'}
+                  </div>
+                </div>
+                <Switch
+                  checked={effectiveEnableCascade}
+                  onCheckedChange={(v) => setEnableCascadeOverride(v)}
+                />
+              </label>
+
+              {effectiveEnableCascade ? (
+                <div className="mt-3 grid gap-3 border-t border-border/60 pt-3 sm:grid-cols-2">
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="wizard-strong-provider"
+                      className="text-xs font-medium text-muted-foreground"
+                    >
+                      {isZh ? '强模型供应商' : 'Strong Model Provider'}
+                    </label>
+                    <ChoiceSelect
+                      id="wizard-strong-provider"
+                      value={strongProvider}
+                      onValueChange={setStrongProvider}
+                      options={[
+                        {
+                          value: '__env__',
+                          label: sysInfo?.strong_model
+                            ? isZh
+                              ? `环境变量默认 (${sysInfo.strong_model})`
+                              : `Env default (${sysInfo.strong_model})`
+                            : isZh
+                              ? '自定义模型名（复用主端点）'
+                              : 'Custom model name (same endpoint)',
+                        },
+                        ...providers.map((p) => ({
+                          value: p.name,
+                          label: `${p.name} · ${p.model}`,
+                        })),
+                      ]}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="wizard-strong-model"
+                      className="text-xs font-medium text-muted-foreground"
+                    >
+                      {isZh ? '或指定强模型名（可选）' : 'Strong Model Override (optional)'}
+                    </label>
+                    <Input
+                      id="wizard-strong-model"
+                      className="h-9 font-mono text-xs"
+                      value={strongModelInput}
+                      onChange={(e) => setStrongModelInput(e.target.value)}
+                      disabled={strongProvider !== '__env__'}
+                      placeholder={sysInfo?.strong_model || 'e.g. bonsai25-27b / gpt-4.1'}
+                    />
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </WizardSection>
 
         {submitError ? (

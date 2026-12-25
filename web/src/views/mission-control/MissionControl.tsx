@@ -58,11 +58,12 @@ import {
   useJobStale,
   useJobs,
   useJobSummary,
-  useRecompileJob,
+  useProviders,
   useRunJob,
   useSystemInfo,
 } from '@/queries/useUbtQueries'
 import { useI18n } from '@/i18n/useI18n'
+import { StaleRecompileBanner } from '@/components/content/StaleRecompileBanner'
 import {
   artifactFilename,
   formatArtifactSize,
@@ -95,12 +96,12 @@ export function MissionControl() {
   const { data: issues = [] } = useJobIssues(activeJobId || undefined)
   const { data: stalePlan } = useJobStale(activeJobId || undefined)
   const { data: sysInfo } = useSystemInfo()
+  const { data: providers = [] } = useProviders()
 
   const runMutation = useRunJob(activeJobId)
   const cancelMutation = useCancelJob(activeJobId)
   const deleteMutation = useDeleteJob()
   const exportMutation = useExportJob(activeJobId)
-  const recompileMutation = useRecompileJob(activeJobId)
   const cascadeMutation = useCascadePolishJob(activeJobId)
 
   const [queueFilter, setQueueFilter] = useState<QueueFilter>('ALL')
@@ -130,12 +131,34 @@ export function MissionControl() {
   const seenRepairFinishSeqByJobRef = useRef<Record<string, number>>({})
   const lastEventSeqByJobRef = useRef<Record<string, number>>({})
   const [exportFormat, setExportFormat] = useState<ExportFormat>('pdf')
-  const [layout, setLayout] = useState<LayoutVariant>('single')
+  const [layoutByJob, setLayoutByJob] = useState<Record<string, LayoutVariant>>({})
+  const [cascadeTarget, setCascadeTarget] = useState<string>('__auto__')
   const [allowIssuesByJob, setAllowIssuesByJob] = useState<Record<string, boolean>>({})
   const allowIssues = Boolean(activeJobId && allowIssuesByJob[activeJobId])
   const setAllowIssues = (checked: boolean) => {
     if (!activeJobId) return
     setAllowIssuesByJob((prev) => ({ ...prev, [activeJobId]: checked }))
+  }
+
+  const isPdfSource = (summary?.job.source_format ?? '').toLowerCase() === 'pdf'
+  const defaultLayout: LayoutVariant = summary
+    ? resolveDefaultExportLayout(
+        summary.job.source_format,
+        summary.job.config,
+        Boolean(sysInfo?.facsimile_available)
+      )
+    : 'single'
+  const rawLayout: LayoutVariant =
+    (activeJobId && layoutByJob[activeJobId]) || defaultLayout
+  const effectiveLayout: LayoutVariant =
+    exportFormat !== 'pdf' || !isPdfSource
+      ? rawLayout.startsWith('facsimile')
+        ? 'single'
+        : rawLayout
+      : rawLayout
+  const setJobLayout = (next: LayoutVariant) => {
+    if (!activeJobId) return
+    setLayoutByJob((prev) => ({ ...prev, [activeJobId]: next }))
   }
 
   const jobStatus = summary?.job.status
@@ -152,18 +175,27 @@ export function MissionControl() {
     const openedAt = Date.now()
     let invalidateTimer: number | null = null
     let needsJobsInvalidation = false
+    let needsDetailInvalidation = false
     let errorNotified = false
 
-    const scheduleInvalidate = (includeJobs: boolean) => {
+    const scheduleInvalidate = (includeJobs: boolean, includeDetails = false) => {
       if (includeJobs) needsJobsInvalidation = true
+      if (includeDetails) needsDetailInvalidation = true
       if (invalidateTimer !== null) return
       invalidateTimer = window.setTimeout(() => {
         invalidateTimer = null
-        void qc.invalidateQueries({ queryKey: queryKeys.job(activeJobId) })
-        void qc.invalidateQueries({ queryKey: queryKeys.issues(activeJobId) })
+        void qc.invalidateQueries({ queryKey: queryKeys.job(activeJobId), exact: true })
+        void qc.invalidateQueries({ queryKey: queryKeys.issues(activeJobId), exact: true })
+        if (needsDetailInvalidation) {
+          needsDetailInvalidation = false
+          void qc.invalidateQueries({ queryKey: queryKeys.stale(activeJobId), exact: true })
+          void qc.invalidateQueries({ queryKey: queryKeys.bookMemory(activeJobId), exact: true })
+          void qc.invalidateQueries({ queryKey: queryKeys.qeSummary(activeJobId), exact: true })
+          void qc.invalidateQueries({ queryKey: ['jobs', activeJobId, 'blocks'] })
+        }
         if (needsJobsInvalidation) {
           needsJobsInvalidation = false
-          void qc.invalidateQueries({ queryKey: queryKeys.jobs })
+          void qc.invalidateQueries({ queryKey: queryKeys.jobs, exact: true })
         }
       }, 250)
     }
@@ -189,14 +221,14 @@ export function MissionControl() {
             fixed: Number(frame.payload.fixed ?? 0),
             blockId: String(frame.payload.block_id ?? ''),
           })
-          scheduleInvalidate(false)
+          scheduleInvalidate(false, false)
         } else if (frame.kind === 'repair_finished') {
           const attempted = Number(frame.payload.attempted ?? 0)
           const fixed = Number(frame.payload.fixed ?? 0)
           const remaining = Number(frame.payload.remaining ?? 0)
           setRepairProgress(null)
           setLastRepairResult({ jobId: activeJobId, attempted, fixed, remaining })
-          scheduleInvalidate(true)
+          scheduleInvalidate(true, true)
           const prevSeen = seenRepairFinishSeqByJobRef.current[activeJobId] ?? 0
           const isHistoricalReplay = afterSeq === 0 && Date.now() - openedAt < 1000
           if (frame.seq > prevSeen) {
@@ -222,13 +254,17 @@ export function MissionControl() {
         } else if (
           frame.kind === 'job_status' ||
           frame.kind === 'work_completed' ||
+          frame.kind === 'work_planned' ||
+          frame.kind === 'work_released' ||
+          frame.kind === 'tm_prefilled' ||
+          frame.kind === 'block_updated' ||
           frame.kind === 'cascade_escalated' ||
           frame.kind === 'incremental_recompile_planned' ||
           frame.kind === 'book_memory_updated' ||
           frame.kind === 'qe_scored' ||
           frame.kind === 'artifact_exported'
         ) {
-          scheduleInvalidate(true)
+          scheduleInvalidate(true, true)
         }
       },
       () => {
@@ -680,53 +716,15 @@ export function MissionControl() {
                   />
                 </div>
 
-                {stalePlan && stalePlan.stale_blocks > 0 ? (
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-indigo-500/35 bg-indigo-500/10 px-3.5 py-2.5 text-xs">
-                    <div className="text-indigo-950 dark:text-indigo-200">
-                      <span className="font-semibold">
-                        {isZh
-                          ? `内容寻址增量检测：${stalePlan.stale_blocks} 个块已过期`
-                          : `Incremental diff: ${stalePlan.stale_blocks} stale block(s)`}
-                      </span>
-                      <span className="ml-1.5 text-muted-foreground">
-                        {isZh
-                          ? `（将直接复用 ${stalePlan.unchanged_blocks}/${stalePlan.total_translatable} 个未受影响块，零浪费）`
-                          : `(reuses ${stalePlan.unchanged_blocks}/${stalePlan.total_translatable} unchanged blocks)`}
-                      </span>
-                    </div>
-                    <Button
-                      size="sm"
-                      className="h-7 text-xs"
-                      disabled={recompileMutation.isPending || isRunning}
-                      onClick={() =>
-                        recompileMutation.mutate(
-                          { execute: true },
-                          {
-                            onSuccess: (plan) =>
-                              toast.push(
-                                isZh
-                                  ? `已启动增量重编译：仅重译 ${plan.stale_blocks} 块（${plan.scheduled_work_units ?? 0} 个工作单元）`
-                                  : `Incremental recompile started: ${plan.stale_blocks} block(s) in ${plan.scheduled_work_units ?? 0} work unit(s)`,
-                                'success'
-                              ),
-                            onError: (err) => toast.push(err.message, 'error'),
-                          }
-                        )
-                      }
-                    >
-                      {recompileMutation.isPending ? (
-                        <Loader2 className="size-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="size-3.5" />
-                      )}
-                      {isZh
-                        ? `一键增量重译 (${stalePlan.stale_blocks})`
-                        : `Incremental Recompile (${stalePlan.stale_blocks})`}
-                    </Button>
-                  </div>
-                ) : null}
+                <StaleRecompileBanner
+                  jobId={summary.job.job_id}
+                  stalePlan={stalePlan}
+                  isRunning={isRunning}
+                  isZh={isZh}
+                  className="mt-4"
+                />
 
-                <div className="mt-4 flex flex-wrap gap-2 border-t border-border/70 pt-4">
+                <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-border/70 pt-4">
                   <Button variant="secondary" size="sm" asChild>
                     <Link to={`/jobs/${encodeURIComponent(summary.job.job_id)}/review`}>
                       <SplitSquareVertical />
@@ -741,15 +739,47 @@ export function MissionControl() {
                       <ArrowUpRight />
                     </Link>
                   </Button>
-                  {sysInfo?.strong_model ? (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={cascadeMutation.isPending || isRunning}
-                      onClick={() =>
-                        cascadeMutation.mutate(
-                          {},
-                          {
+                  {sysInfo?.strong_model || providers.length > 0 ? (
+                    <div className="inline-flex flex-wrap items-center gap-1.5">
+                      {providers.length > 0 ? (
+                        <Select value={cascadeTarget} onValueChange={setCascadeTarget}>
+                          <SelectTrigger className="h-8 w-44 text-xs">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {sysInfo?.strong_model ? (
+                              <SelectItem value="__auto__">
+                                {isZh ? `默认强模型 (${sysInfo.strong_model})` : `Default (${sysInfo.strong_model})`}
+                              </SelectItem>
+                            ) : (
+                              <SelectItem value="__auto__">
+                                {isZh ? '自动选择强模型供应商' : 'Auto strong provider'}
+                              </SelectItem>
+                            )}
+                            {providers.map((p) => (
+                              <SelectItem key={p.name} value={p.name}>
+                                {p.name} · {p.model}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                      ) : null}
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={cascadeMutation.isPending || isRunning}
+                        onClick={() => {
+                          const fallbackProv =
+                            providers.find((p) => !p.is_default)?.name ?? providers[0]?.name
+                          const payload =
+                            cascadeTarget !== '__auto__'
+                              ? { strong_provider: cascadeTarget }
+                              : sysInfo?.strong_model
+                                ? {}
+                                : fallbackProv
+                                  ? { strong_provider: fallbackProv }
+                                  : {}
+                          cascadeMutation.mutate(payload, {
                             onSuccess: (rep) =>
                               toast.push(
                                 isZh
@@ -758,19 +788,17 @@ export function MissionControl() {
                                 'success'
                               ),
                             onError: (err) => toast.push(err.message, 'error'),
-                          }
-                        )
-                      }
-                    >
-                      {cascadeMutation.isPending ? (
-                        <Loader2 className="size-3.5 animate-spin" />
-                      ) : (
-                        <Sparkles className="size-3.5" />
-                      )}
-                      {isZh
-                        ? `强模型精修 (${sysInfo.strong_model})`
-                        : `Cascade Polish (${sysInfo.strong_model})`}
-                    </Button>
+                          })
+                        }}
+                      >
+                        {cascadeMutation.isPending ? (
+                          <Loader2 className="size-3.5 animate-spin" />
+                        ) : (
+                          <Sparkles className="size-3.5" />
+                        )}
+                        {isZh ? '强模型精修' : 'Cascade Polish'}
+                      </Button>
+                    </div>
                   ) : null}
                 </div>
               </Card>
@@ -793,7 +821,7 @@ export function MissionControl() {
                 </TabsList>
 
                 <TabsContent value="memory">
-                  <BookMemoryPanel jobId={summary.job.job_id} isZh={isZh} />
+                  <BookMemoryPanel key={summary.job.job_id} jobId={summary.job.job_id} isZh={isZh} />
                 </TabsContent>
 
                 <TabsContent value="deliverables">
@@ -809,8 +837,8 @@ export function MissionControl() {
                             onValueChange={(v) => {
                               const nextFmt = v as ExportFormat
                               setExportFormat(nextFmt)
-                              if (nextFmt !== 'pdf' && layout.startsWith('facsimile')) {
-                                setLayout('single')
+                              if (nextFmt !== 'pdf' && effectiveLayout.startsWith('facsimile')) {
+                                setJobLayout('single')
                               }
                             }}
                           >
@@ -832,16 +860,8 @@ export function MissionControl() {
                             {isZh ? '排版' : 'Layout'}
                           </span>
                           <Select
-                            value={
-                              layout === 'single' && exportFormat === 'pdf'
-                                ? resolveDefaultExportLayout(
-                                    summary.job.source_format,
-                                    summary.job.config,
-                                    Boolean(sysInfo?.facsimile_available)
-                                  )
-                                : layout
-                            }
-                            onValueChange={(v) => setLayout(v as LayoutVariant)}
+                            value={effectiveLayout}
+                            onValueChange={(v) => setJobLayout(v as LayoutVariant)}
                           >
                             <SelectTrigger className="h-8 w-48 text-xs">
                               <SelectValue />
@@ -850,7 +870,7 @@ export function MissionControl() {
                               <SelectItem value="single">{isZh ? '单栏出版（Typst）' : 'Single Column (Typst)'}</SelectItem>
                               <SelectItem value="two-col">{isZh ? '双栏学术（Typst）' : 'Two-Column (Typst)'}</SelectItem>
                               <SelectItem value="bilingual">{isZh ? '双语对照（Typst）' : 'Bilingual (Typst)'}</SelectItem>
-                              {exportFormat === 'pdf' && summary.job.source_format.toLowerCase() === 'pdf' ? (
+                              {exportFormat === 'pdf' && isPdfSource ? (
                                 <>
                                   <SelectItem value="facsimile" disabled={!sysInfo?.facsimile_available}>
                                     {isZh ? '原版保真（BabelDOC）' : 'Facsimile (BabelDOC)'}
@@ -871,18 +891,10 @@ export function MissionControl() {
                           size="sm"
                           disabled={exportMutation.isPending}
                           onClick={() => {
-                            const effLayout =
-                              layout === 'single' && exportFormat === 'pdf'
-                                ? resolveDefaultExportLayout(
-                                    summary.job.source_format,
-                                    summary.job.config,
-                                    Boolean(sysInfo?.facsimile_available)
-                                  )
-                                : layout
                             exportMutation.mutate(
                               {
                                 export_format: exportFormat,
-                                layout: effLayout,
+                                layout: effectiveLayout,
                                 allow_issues: allowIssues,
                               },
                               {

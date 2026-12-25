@@ -486,6 +486,22 @@ export function SystemDoctorView() {
               />
               <DoctorMetric label="UBT_PDF_PARSER" value={info?.pdf_parser_default ?? 'auto'} mono />
               <DoctorMetric
+                label="Stage-B Cascade"
+                value={
+                  info?.cascade_enabled && info?.strong_model
+                    ? `${info.strong_model} (QE < ${(info.cascade_qe_threshold ?? 0.88).toFixed(2)}, max ${Math.round((info.cascade_max_fraction ?? 0.15) * 100)}%)`
+                    : info?.cascade_enabled
+                      ? isZh
+                        ? '已开启（可在建单或任务总控指定强模型供应商）'
+                        : 'Enabled (select strong provider per job or set UBT_STRONG_MODEL)'
+                      : isZh
+                        ? '已关闭'
+                        : 'Disabled'
+                }
+                tone={info?.cascade_enabled && info?.strong_model ? 'ok' : 'skip'}
+                mono={Boolean(info?.strong_model)}
+              />
+              <DoctorMetric
                 label="UBT_DATA_DIR"
                 value={info?.data_dir ?? '—'}
                 mono
@@ -510,11 +526,11 @@ export function SystemDoctorView() {
                 <span>
                   {info?.auth_enabled
                     ? isZh
-                      ? '当前服务器已启用 Token 保护。'
-                      : 'This server currently enforces API token authentication.'
+                      ? '当前服务器已启用服务访问令牌（UBT_API_TOKEN）保护。'
+                      : 'This server currently enforces UBT_API_TOKEN authentication.'
                     : isZh
-                      ? '当前服务器绑定在本地回环地址且未强制 Token。'
-                      : 'Server is bound to loopback without mandatory token.'}
+                      ? '当前服务器绑定在本地回环地址且未强制服务访问令牌。'
+                      : 'Server is bound to loopback without mandatory UBT_API_TOKEN.'}
                 </span>
               </div>
 
@@ -525,7 +541,7 @@ export function SystemDoctorView() {
                     type="password"
                     value={tokenInput}
                     onChange={(e) => setTokenInput(e.target.value)}
-                    placeholder="Bearer token"
+                    placeholder={isZh ? '输入 UBT_API_TOKEN 服务访问令牌…' : 'UBT_API_TOKEN value…'}
                     className="pl-9 font-mono text-xs"
                   />
                 </div>
