@@ -78,6 +78,7 @@ from ubt.engine import (
     ExportResult,
     GlossaryCandidate,
     IncrementalRecompilePlan,
+    MockLlmClient,
     OpenAICompatibleClient,
     Settings,
     SubmitWorkResult,
@@ -791,19 +792,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         job = await engine.store.run(engine.store.get_job, job_id)
         if job is None:
             raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
-        resolved = await engine.store.run(
-            engine.resolve_strong_llm_client,
-            target_lang=job.target_lang,
-            dry_run=body.dry_run,
-            strong_provider_name=body.strong_provider,
-            strong_model=body.strong_model,
-        )
-        if resolved is None:
-            raise HTTPException(
-                status_code=400,
-                detail="No strong model configured (pass strong_model, strong_provider, or set UBT_STRONG_MODEL)",
+        if body.dry_run:
+            strong_client: Any = MockLlmClient(job.target_lang)
+            strong_conc = 1
+            strong_name = body.strong_model or cfg.strong_model or "mock-strong"
+        else:
+            resolved = await engine.store.run(
+                engine.resolve_strong_llm_client,
+                target_lang=job.target_lang,
+                dry_run=False,
+                strong_provider_name=body.strong_provider,
+                strong_model=body.strong_model,
             )
-        strong_client, strong_conc, strong_name = resolved
+            if resolved is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="No strong model configured (pass strong_model, strong_provider, or set UBT_STRONG_MODEL)",
+                )
+            strong_client, strong_conc, strong_name = resolved
         try:
             return await engine.run_cascade_polish(
                 job_id,

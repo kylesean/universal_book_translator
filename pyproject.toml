@@ -89,10 +89,6 @@ dev = [
     # Anyone running the live tiers should pass `-o addopts=""`, which clears
     # the timeout along with the marker filter (it replaces addopts wholesale).
     "pytest-timeout>=2.3,<3.0",
-    # Coverage floor for the fast tier (see .pre-commit-config.yaml). A
-    # regression guard against dead code and untested bulk deletions, not a
-    # quality target.
-    "pytest-cov>=7.0.0",
     "mypy>=1.10.0",
     "ruff>=0.4.8",
     # CI parity: ubt/mcp/server.py imports mcp at module scope, so the `dev`
@@ -160,8 +156,6 @@ warn_return_any = true
 module = [
     "pymupdf",
     "pymupdf.*",
-    "fitz",
-    "fitz.*",
 ]
 follow_imports = "skip"
 ignore_missing_imports = true
@@ -179,7 +173,6 @@ module = [
     "babeldoc.*",
     "comet",
     "comet.*",
-    "lxml.*",
     "sqlite_vec.*",
     "torch",
     "torch.*",

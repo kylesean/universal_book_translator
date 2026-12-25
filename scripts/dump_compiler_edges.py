@@ -2,7 +2,7 @@
 """UBT architecture layering & zero-cycle verification gate.
 
 Enforces the strict UBT layered DAG:
-  core (leaf) <- ir <- render <- formats <- store <- gates <- engine <- {cli, api, mcp}
+  core (leaf) <- ir <- render <- formats <- store <- gates <- engine <- {api, mcp} <- cli
 
 Exits non-zero if any upward/forbidden edge or top-level circular import SCC exists.
 """

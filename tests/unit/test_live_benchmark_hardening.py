@@ -14,11 +14,14 @@ from ubt.formats.registry import resolve_format
 from ubt.gates.invariants import check_completeness_and_language
 from ubt.ir import Block, HeadingPayload
 
+pytestmark = pytest.mark.fast
+
 
 def test_sanitize_source_for_llm_collapses_toc_dot_leaders() -> None:
     raw = "A.1 Setup . . . . . . . . . . . . . . . . . . . . 21"
     cleaned = _sanitize_source_for_llm(raw)
-    assert cleaned == "A.1 Setup  ... 21" or "..." in cleaned
+    assert "..." in cleaned
+    assert ". . . . ." not in cleaned
     assert len(cleaned) < len(raw)
     # Normal prose with ellipsis stays intact
     normal = "We test models... and measure latency."

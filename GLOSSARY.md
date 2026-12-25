@@ -12,10 +12,20 @@ UBT stores terminology locks in SQLite (`glossary_terms`), supporting both globa
 
 ```bash
 # Add or update a strict global term
-ubt glossary add "Transformer" "变换器" --strict --notes "Deep learning architecture"
+uv run ubt glossary upsert "Transformer" "变换器" --strict
 
 # List active terms
-ubt glossary list
+uv run ubt glossary list
+
+# Delete a term by ID
+uv run ubt glossary delete 1
+```
+
+After editing a glossary term on an already-translated job, run content-addressed incremental recompilation so ONLY affected blocks re-translate:
+
+```bash
+uv run ubt recompile <job_id>            # inspect stale blocks (milliseconds)
+uv run ubt recompile <job_id> --execute  # surgically re-translate ONLY stale blocks
 ```
 
 ## API & Web Console

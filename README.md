@@ -7,15 +7,16 @@
 ## Key Capabilities
 
 - **Five Document Formats**: Unified `FormatCodec` for **PDF**, **EPUB 3**, **DOCX**, **HTML**, and **Markdown**.
-  - **Unified Two-Mode PDF Semantic Parser (`auto` / `vision` / `fast`)**: Multimodal VLM vision parsing (`vision`) with native protocol presets for **MinerU 2.5**, **PaddleOCR-VL-1.6**, **GLM-OCR**, and **DeepSeek-OCR 2** (including `colspan`/`rowspan` HTML `<table>` + OTSL conversion, grounded figure `bbox` cropping, single-page fallback escalation, and **cross-page paragraph stitching & continuation table merging**); fast local PyMuPDF two-column extractor (`fast`) for lightweight digital PDFs; and automatic routing (`auto`) with zero PyTorch/Paddle/vLLM bloat.
+  - **Unified PDF Semantic Parser (`auto` / `facsimile` / `vision` / `fast`)**: Single-source **BabelDOC canonical IL** (`facsimile`, 100% exact paragraph alignment in an isolated crash/memory subprocess sandbox); multimodal VLM vision parsing (`vision`) with native presets for **MinerU 2.5**, **PaddleOCR-VL-1.6**, **GLM-OCR**, and **DeepSeek-OCR 2** (HTML/OTSL tables, grounded figure `bbox` cropping, cross-page paragraph stitching); fast local PyMuPDF two-column extractor (`fast`); and automatic routing (`auto`) with zero PyTorch/Paddle/vLLM core bloat.
   - **Dual-Engine PDF Delivery (`reflow` Typst + Offline MiTeX / `facsimile` BabelDOC)**:
-    - **Publication Reflow (`single`, `two-col`, `bilingual`)**: Editorial Chinese/Latin book & paper theme featuring optical Latin + Noto Serif/Sans CJK font pairing, `cjk-latin-spacing: auto`, Booktabs three-line tables, running headers/footers, crisp framed figures, and **offline vendored MiTeX (`@local/mitex:0.2.8`, Rust/WASM)** taking over LaTeX math compilation (with batched Typst probing and graceful fallback).
-    - **Original-Layout Facsimile (`facsimile`, `facsimile-bilingual`)**: Optional **BabelDOC** (`uv sync --extra facsimile`, AGPL-3.0) overlay engine reusing UBT's verified AST translations, Book Memory, and Review Workbench edits with zero duplicate LLM calls to produce 1:1 layout-preserving mono or side-by-side bilingual PDFs — auto-recommended during preflight for multi-column / visual-rich digital PDFs.
+    - **Publication Reflow (`single`, `two-col`, `bilingual`)**: Editorial Chinese/Latin book & paper theme featuring Noto Serif/Sans CJK font pairing, `cjk-latin-spacing: auto`, Booktabs three-line tables, native `#outline` TOC replacement, crisp framed figures, and **offline vendored MiTeX (`@local/mitex:0.2.8`, Rust/WASM)** compiling LaTeX math natively inside Typst.
+    - **Original-Layout Facsimile (`facsimile`, `facsimile-bilingual`)**: Optional **BabelDOC** (`uv sync --extra facsimile`, AGPL-3.0) overlay engine running inside an isolated subprocess sandbox with graceful Typst reflow fallback (reporting `fallback_used`), reusing UBT's verified AST translations, Book Memory, and Review Workbench edits with zero duplicate LLM calls.
     - Plus native **EPUB 3**, **HTML5**, **Markdown**, and **DOCX** deliverables.
-- **Unified `WorkUnit` Engine + Shared Book Memory (LLM + MCP)**:
-  - **Pre-Translation Book Memory**: Deterministic heuristic pre-scan at job creation + optional single-pass LLM pre-scan producing whole-book/chapter summaries, style guide, and a shared dynamic entity & terminology ledger — injected into `system_prefix` (preserving Prefix Prompt Caching) and per-chapter `ClaimedWorkPackage` context for both LLM workers and external MCP Agents.
-  - Built-in OpenAI-compatible LLM workers use strict JSON Schema Structured Outputs, Prefix Prompt Caching, exact + sqlite-vec fuzzy Translation Memory (TM), exponential backoff, and gate-driven targeted repair.
-  - External AI Agents (Claude Code, Codex, Cursor, etc.) drive the exact same lease-protected `book_memory -> claim_work -> submit_work -> verify_and_export` workflow over **MCP stdio**.
+- **Unified `WorkUnit` Engine, Fast/Strong Cascade & Content-Addressed Incremental Recompile**:
+  - **Pre-Translation Book Memory**: Deterministic heuristic pre-scan at job creation + optional single-pass LLM pre-scan producing whole-book/chapter summaries, style guide, and a shared dynamic entity & terminology ledger — injected into `system_prefix` (preserving Prefix Prompt Caching) and per-chapter `ClaimedWorkPackage` context.
+  - **Type-Aware Planner & 3-Tier Fast/Strong LLM Cascade**: Heterogeneous packing keeps prose, headings, TOC blocks, and large tables cleanly separated; Stage-A fast model translates at high concurrency while optional Stage-B strong model (`--strong-model` / `UBT_STRONG_MODEL`) polishes gate failures, headings/TOC, and riskiest QE blocks in one grouped pass with zero-regression guards.
+  - **Content-Addressed Incremental Recompilation (`ubt recompile` / `ubt_recompile_stale`)**: Every block hashes its effective inputs (`source + target_lang + profile + matched glossary + Book Memory entities + chapter summary`). Updating a glossary term or entity diffs fingerprints in <1 ms and surgically re-translates ONLY affected blocks (reusing 95%+ unchanged blocks at zero LLM cost).
+  - External AI Agents (Claude Code, Codex, Cursor, etc.) drive the exact same lease-protected workflow over **13-tool MCP stdio**.
 - **Objective Hard-Invariant Gates (+ Non-Blocking Advisories)**:
   - **Blocking Hard Invariants**:
     1. `completeness_and_language` — catches empty/missing translations, `U+FFFD` corruption, new repetition loops, and extreme truncation/duplication (zero regex exemptions).
@@ -42,7 +43,7 @@ Source Document (PDF / EPUB / DOCX / HTML / MD)
 Immutable Document AST (ubt/ir/) + Content-Addressed BlobStore (<job_dir>/blobs/<sha256>)
   │
   ▼  2. Persist & Plan (ubt/store/)
-Normalized SQLite WAL Store (single-writer async actor: jobs, blocks, work_units, gate_results, artifacts, glossary, tm, providers, events)
+Normalized SQLite WAL Store (schema v5, 12 tables: jobs, documents, blocks, work_units, gate_results, artifacts, glossary_terms, tm_entries, providers, book_memory, qe_scores, events)
   │
   ▼  3. Translate & Repair (ubt/engine/)
 Unified TranslationEngine: Exact TM Pre-fill ─► WorkUnit Leases (LLM Structured Outputs OR MCP Agent) ─► Targeted Repair
@@ -122,10 +123,10 @@ The Web Console provides six integrated views backed by `/api` REST + SSE endpoi
 
 ---
 
-## CLI (8 Orthogonal Commands)
+## CLI (10 Orthogonal Commands)
 
 ```bash
-# 1. Translate a document (--dry-run performs a 0-cost deterministic mock run)
+# 1. Translate a document (--dry-run performs a 0-cost deterministic mock run; --strong-model enables Stage-B cascade)
 uv run ubt translate book.pdf --to zh --format pdf --layout bilingual --dry-run
 
 # 2. Inspect all jobs or a single job's progress & gate issues
@@ -135,33 +136,42 @@ uv run ubt status <job_id> --json
 # 3. Re-export an existing job into another format or layout
 uv run ubt export <job_id> --format epub --layout single
 
-# 4. Manage strict or preferred glossary terms
+# 4. Content-addressed incremental diff & surgical re-translation of stale blocks
+uv run ubt recompile <job_id>
+uv run ubt recompile <job_id> --execute --format pdf
+
+# 5. Run tiered semantic Quality Estimation (QE) & list highest-risk blocks
+uv run ubt qe <job_id> --backend auto
+
+# 6. Manage strict or preferred glossary terms
 uv run ubt glossary upsert "Self-attention" "自注意力"
 uv run ubt glossary list
+uv run ubt glossary delete 1
 
-# 5. Start the REST + SSE server and Web Console
+# 7. Start the REST + SSE server and Web Console
 uv run ubt serve --host 127.0.0.1 --port 8000
 
-# 6. Launch the 10-tool MCP stdio server for external AI Agents
+# 8. Launch the 13-tool MCP stdio server for external AI Agents
 uv run ubt mcp
 
-# 7. Initialize or inspect workspace settings (secrets redacted)
+# 9. Initialize or inspect workspace settings (secrets redacted)
 uv run ubt config init
 uv run ubt config show
 
-# 8. Diagnose runtime prerequisites (non-zero exit on failure)
+# 10. Diagnose runtime prerequisites (non-zero exit on failure)
 uv run ubt doctor --json
 ```
 
 ---
 
-## MCP Agent Server (12 Tools)
+## MCP Agent Server (13 Tools)
 
-External AI Agents can operate UBT directly over stdio (`uv run ubt mcp`) using 12 orthogonal tools:
+External AI Agents can operate UBT directly over stdio (`uv run ubt mcp`) using 13 orthogonal tools:
 
 - **Job Lifecycle**: `ubt_create_job`, `ubt_run_llm_job`, `ubt_list_jobs`, `ubt_job_status`
 - **Shared Book Memory**: `ubt_book_memory` (inspect, LLM pre-scan, update summaries/style guide, or dynamically upsert entities/terms shared with LLM workers)
 - **Tiered QE Review**: `ubt_qe_review` (run Layer 0/1/2 semantic QE scoring, inspect riskiest blocks, or AI-refine high-risk blocks)
+- **Incremental Recompilation**: `ubt_recompile_stale` (`inspect` / `plan` / `execute` surgical re-translation of stale blocks after glossary or Book Memory updates)
 - **Lease-Protected Translation Loop**: `ubt_claim_work`, `ubt_submit_work`
 - **Review & Verification**: `ubt_list_issues`, `ubt_edit_block`, `ubt_verify_and_export`
 - **Terminology**: `ubt_glossary`
@@ -198,10 +208,12 @@ Settings are loaded from environment variables (or `.env`) with the `UBT_` prefi
 | `UBT_WORK_UNIT_MAX_CHARS` | `3500` | Target character budget per work unit (`200`–`20000`). |
 | `UBT_MAX_REPAIR_ROUNDS` | `2` | Automated gate-driven repair passes (`0`–`5`). |
 | `UBT_ENABLE_BOOK_MEMORY_PRESCAN` | `true` | Run LLM pre-translation Book Memory scan before WorkUnit #0. |
-| `UBT_PDF_PARSER` | `auto` | Default PDF parser mode (`auto`, `vision`, `fast`). |
-| `UBT_VLM_ENDPOINT` | *(none)* | Optional OpenAI-compatible Vision VLM endpoint for `vision`/`auto` PDF parsing. |
-| `UBT_VLM_MODEL` | *(none)* | Model identifier for Vision VLM PDF parsing. |
-| `UBT_VLM_API_KEY` | *(none)* | Optional API key (`SecretStr`) for Vision VLM endpoint. |
+| `UBT_PDF_PARSER` | `auto` | Default PDF parser mode (`auto`, `facsimile`, `vision`, `fast`). |
+| `UBT_VLM_ENDPOINT` / `UBT_VLM_MODEL` / `UBT_VLM_API_KEY` | *(none)* | OpenAI-compatible Vision VLM endpoint, model, and key for `vision`/`auto` PDF parsing. |
+| `UBT_VLM_PRESET` | `auto` | Protocol preset (`auto`, `mineru`, `paddleocr`, `glm_ocr`, `deepseek_ocr`, `generic`). |
+| `UBT_VLM_FALLBACK_ENDPOINT` / `UBT_VLM_FALLBACK_MODEL` | *(none)* | Optional secondary VLM for single-page truncation fallback. |
+| `UBT_STRONG_MODEL` / `UBT_STRONG_API_BASE` / `UBT_STRONG_API_KEY` | *(none)* | Optional Stage-B strong model for fast/strong cascade polish. |
+| `UBT_CASCADE_ENABLED` / `UBT_CASCADE_QE_THRESHOLD` / `UBT_CASCADE_MAX_FRACTION` | `true` / `0.88` / `0.15` | Stage-B strong-model cascade toggle, QE threshold, and budget cap. |
 | `UBT_REQUEST_TIMEOUT_S` | `120.0` | Per-request LLM HTTP timeout in seconds (`5`–`600`). |
 | `UBT_API_HOST` / `UBT_API_PORT` | `127.0.0.1` / `8000` | API server bind address and port. |
 | `UBT_API_TOKEN` | *(none)* | Bearer / session token (mandatory when binding outside loopback). |

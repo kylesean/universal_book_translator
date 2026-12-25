@@ -1,30 +1,19 @@
 # UBT Operator Console & Review Workbench
 
-Frontend for **Universal Book Translator (UBT)**: a local-first Single Page Application (SPA) designed as an operator cockpit and post-editing workbench for high-fidelity bilingual book translation.
+Frontend for **Universal Book Translator (UBT)**: a local-first React 19 Single Page Application (SPA) designed as an operator cockpit and post-editing workbench for high-fidelity book and paper translation.
 
 ---
 
 ## Architecture & Views
 
-The console is built with **React 19**, **TypeScript**, **Vite**, **Tailwind CSS**,
-and **shadcn/ui** primitives (Radix UI + CVA). The application shell is an inset
-sidebar with a mobile Sheet drawer and a command palette; Geist and Geist Mono
-are self-hosted. Route-level code splitting keeps each workbench independent.
+Built with **React 19**, **TypeScript**, **Vite**, **Tailwind CSS**, **TanStack Query**, **Zustand**, and **shadcn/ui** primitives (Radix UI + CVA). API contracts are generated directly from FastAPI OpenAPI (`web/openapi.json` → `web/src/api/generated-types.ts`).
 
-- **Wizard (`src/views/wizard`)**: Document drag-and-drop ingest, instant preflight inspection, budget estimation, and profile/preset configuration.
-- **Mission Control (`src/views/mission-control`)**: Real-time compilation monitor with live SSE progress, stage indicators, a live activity timeline derived from progress frames, and artifact download / re-export.
-- **Review Workbench (`src/views/review`)**: Professional CAT-style review interface with bilingual comparison, MQM / MTQE error flagging, continuous bilingual proofing (`view=flow`), live editing with ledger writeback under writer lock, and TM recycling.
-- **Quality Gate (`src/views/quality-gate`)**: Verification report viewer displaying FastPass metrics, formula validation, and delivery verdicts.
-- **Language Assets (`src/views/language-assets`)**: Shared glossary and translation-memory browser, editor, and importer.
-- **Doctor (`src/views/doctor`)**: Environment, toolchain (Typst, pdfium, etc.), and provider connection health checks.
-
-`/wizard` is the only translation intake. UBT is a translation compiler and
-proofing console, not a consumer e-reader: finished books are previewed or
-downloaded from the Quality Gate's deliverables.
-
-Reusable application components live in `src/components/ui`. Components installed
-through the shadcn CLI keep their registry names and structure; page-specific
-composition stays in the view that owns it.
+- **New Job Wizard (`src/views/wizard`)**: Drag-and-drop upload or sandboxed local path, instant preflight inspection, PDF parser routing (`auto` / `facsimile` / `vision` / `fast`), and provider selection.
+- **Mission Control (`src/views/mission-control`)**: Live SSE progress telemetry (including `cascade_escalated` and `incremental_recompile_planned`), **content-addressed incremental recompile banner**, **Book Memory & Term Candidates panel**, Stage-B strong-model cascade polish trigger, and unified deliverable export/preview.
+- **Review Workbench (`src/views/review`)**: Virtualized CAT-style editor with side-by-side source PDF page preview, KaTeX math rendering, tiered QE risk sorting with inline error-span highlights, one-click AI Refine, and reading-flow mode.
+- **Quality Gate (`src/views/quality-gate`)**: Hard-invariant gate verdicts, inline quick post-edit, multi-format/layout export (Typst reflow + BabelDOC facsimile with graceful fallback notice), and CSP-sandboxed deliverable preview drawer.
+- **Language Assets (`src/views/language-assets`)**: Global and job-scoped glossary CRUD (CSV/JSON import/export) and Translation Memory search/eviction, automatically flagging stale blocks for incremental recompile.
+- **System Doctor (`src/views/doctor`)**: Runtime prerequisite diagnostics (Python, PyMuPDF, Typst, bundled MiTeX, BabelDOC sandbox, QE engine, VLM parser, strong-model cascade), multi-provider CRUD + live `/v1/models` probe, and `UBT_API_TOKEN` security status.
 
 ---
 
@@ -32,50 +21,38 @@ composition stays in the view that owns it.
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) (>= 20)
-- [pnpm](https://pnpm.io/) (>= 9)
+- [Bun](https://bun.sh/) (>= 1.2)
+- Backend server running locally via `uv run ubt serve`
 
 ### Running Dev Server
 
 1. Start the backend API server:
    ```bash
-   uv run ubt console --port 8000
+   uv run ubt serve --reload
    ```
 
-2. Start the Vite dev server:
+2. Start the Vite dev server (proxies `/api` to `http://127.0.0.1:8000`):
    ```bash
    cd web
-   pnpm install
-   pnpm dev
+   bun install
+   bun run dev
    ```
-
-Vite proxies data requests to `http://127.0.0.1:8000` (configured in
-`vite.config.ts`). `/jobs`, `/assets`, and `/system` are both SPA routes and API
-prefixes; the dev proxy bypasses backend proxying for browser HTML navigations so
-direct route loads serve the current SPA instead of a stale embedded bundle.
 
 ---
 
-## Building & Packaging
-
-The frontend is distributed as static assets embedded directly in the `ubt` Python package:
+## Building, Testing & Packaging
 
 ```bash
-# Build SPA and sync dist/ into ubt/api/static
-python scripts/build_console_assets.py
+cd web
+bun run lint    # oxlint check
+bun test        # unit tests
+bun run build   # tsc -b + vite production bundle -> web/dist
 ```
 
-FastAPI automatically serves these assets at `/` when `ubt console` or `ubt web` is invoked.
+During Python wheel packaging, `hatch_build.py` bundles `web/dist` directly into the `ubt` package, and `ubt serve` serves it automatically at `/`.
 
-### Linting & Type Checking
-
-```bash
-pnpm lint       # Fast oxlint check
-pnpm build      # tsc typecheck + vite production bundle
-```
-
-The production build must also be synced before it is served by FastAPI:
+To sync TypeScript API types after backend schema changes:
 
 ```bash
-python scripts/build_console_assets.py
+uv run python scripts/generate_api_types.py
 ```
